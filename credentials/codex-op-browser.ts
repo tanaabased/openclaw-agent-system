@@ -10,6 +10,7 @@ import { isCredentialValueValid, maximumCredentialBytes } from './types.ts';
 export interface EnrollmentOutcome {
   finding: AgentSystemLifecycleFinding;
   screen: EnrollmentScreen;
+  canRetry?: boolean;
 }
 
 interface Enrollment {
@@ -50,7 +51,7 @@ function stopped(code: string, message: string): AgentSystemLifecycleFinding {
   return { component: 'credentials', status: 'blocked', code, message };
 }
 
-/** Keep the original Install process alive until the operator submits, cancels or times out. */
+/** Keep one Install process and one expiry across all enrollment attempts. */
 export async function browserEnrollment(options: Enrollment): Promise<AgentSystemLifecycleFinding> {
   const path = '/' + randomBytes(32).toString('hex');
   const page = {
@@ -63,14 +64,21 @@ export async function browserEnrollment(options: Enrollment): Promise<AgentSyste
     respond(
       res,
       invalid ? 400 : 200,
-      enrollmentPage(page, invalid ? 'invalid' : 'entry', nonce),
+      enrollmentPage(page, invalid ? 'invalid' : 'entry', revision, nonce),
       true,
       nonce,
     );
   };
+  const showUsed = (res: ServerResponse) => respond(res, 409, enrollmentPage(page, 'used'), true);
+  const showResult = (res: ServerResponse, outcome: EnrollmentOutcome, canRetry: boolean) =>
+    respond(res, 200, enrollmentPage(page, outcome.screen, canRetry ? revision : undefined), true);
   const completed = Promise.withResolvers<AgentSystemLifecycleFinding>();
+  const expired = stopped('op-credential-input-expired', 'The 1Password enrollment link expired.');
   let origin: string;
-  let accepting = true;
+  let deadline: number;
+  let revision = 0;
+  let state: 'entry' | 'busy' | 'closed' | EnrollmentOutcome = 'entry';
+  const isExpired = () => performance.now() >= deadline;
   const server = createServer(
     { requestTimeout: 15_000, headersTimeout: 10_000 },
     async (req, res) => {
@@ -79,7 +87,8 @@ export async function browserEnrollment(options: Enrollment): Promise<AgentSyste
         if (req.url !== path || 'http://' + req.headers.host !== origin)
           return respond(res, 404, 'Link unavailable.');
         if (req.method === 'GET') {
-          return accepting ? showForm(res) : respond(res, 409, enrollmentPage(page, 'used'), true);
+          if (isExpired() || state === 'busy' || state === 'closed') return showUsed(res);
+          return state === 'entry' ? showForm(res) : showResult(res, state, true);
         }
         if (
           req.method !== 'POST' ||
@@ -87,37 +96,66 @@ export async function browserEnrollment(options: Enrollment): Promise<AgentSyste
           req.headers['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded'
         )
           return respond(res, 403, 'Request refused.');
-        if (!accepting) return respond(res, 409, enrollmentPage(page, 'used'), true);
+        if (isExpired() || state === 'busy' || state === 'closed') return showUsed(res);
+        const requestRevision = revision;
         const form = await readForm(req);
-        if (!accepting) return respond(res, 409, enrollmentPage(page, 'used'), true);
-        if (!form) return showForm(res, true);
+        // both queued requests and posts from old browser pages must miss the new attempt.
+        if (isExpired() || requestRevision !== revision) return showUsed(res);
+        if (!form) return state === 'entry' ? showForm(res, true) : showUsed(res);
+        if (form.get('revision') !== String(revision)) return showUsed(res);
         const action = form.get('action');
+
+        if (typeof state !== 'string') {
+          if (action === 'retry') {
+            state = 'entry';
+            revision += 1;
+            return showForm(res);
+          }
+          if (action === 'finish' && state.screen === 'cancelled') {
+            const outcome = { ...state, screen: 'finished' as const };
+            state = 'closed';
+            revision += 1;
+            showResult(res, outcome, false);
+            completed.resolve(outcome.finding);
+            return;
+          }
+          return showUsed(res);
+        }
+
         const token = action === 'import' ? options.environmentToken : form.get('token');
         if (
           action !== 'cancel' &&
           (!(action === 'save' || action === 'import') || !token || !isCredentialValueValid(token))
         )
           return showForm(res, true);
-        accepting = false;
+        state = 'busy';
+        revision += 1;
         submitted = true;
-        const result: EnrollmentOutcome =
+        const outcome: EnrollmentOutcome =
           action === 'cancel'
             ? {
                 screen: 'cancelled',
                 finding: stopped('op-credential-input-cancelled', 'Enrollment cancelled.'),
+                canRetry: true,
               }
             : await options.save(token!);
-        completed.resolve(result.finding);
-        respond(res, 200, enrollmentPage(page, result.screen), true);
+        const canRetry = Boolean(outcome.canRetry) && !isExpired();
+        state = canRetry ? outcome : 'closed';
+        showResult(res, outcome, canRetry);
+        if (!canRetry) completed.resolve(outcome.canRetry ? expired : outcome.finding);
       } catch {
-        if (req.aborted && accepting) return;
-        const result = stopped(
-          'op-credential-enrollment-incomplete',
-          'Enrollment could not be confirmed. Run Doctor to check the stored credential.',
-        );
-        if (submitted) completed.resolve(result);
+        if (req.aborted && !submitted) return;
+        if (submitted) {
+          state = 'closed';
+          completed.resolve(
+            stopped(
+              'op-credential-enrollment-incomplete',
+              'Enrollment could not be confirmed. Run Doctor to check the stored credential.',
+            ),
+          );
+        }
         if (!res.headersSent && !res.destroyed) {
-          respond(res, 500, enrollmentPage(page, submitted ? 'uncertain' : 'unavailable'), true);
+          respond(res, 500, enrollmentPage(page, submitted ? 'uncertain' : 'used'), true);
         }
       }
     },
@@ -131,17 +169,17 @@ export async function browserEnrollment(options: Enrollment): Promise<AgentSyste
       'Agent System could not open a temporary port on 127.0.0.1 for enrollment.',
     );
   }
-  const timer = setTimeout(
-    () => {
-      if (!accepting) return;
-      accepting = false;
-      server.closeAllConnections();
-      completed.resolve(
-        stopped('op-credential-input-expired', 'The 1Password enrollment link expired.'),
-      );
-    },
-    options.timeoutMs ?? 5 * 60_000,
-  );
+  const timeoutMs = options.timeoutMs ?? 5 * 60_000;
+  deadline = performance.now() + timeoutMs;
+  const timer = setTimeout(() => {
+    // let an admitted save settle; expiry prevents it from opening another attempt.
+    deadline = 0;
+    if (state === 'busy' || state === 'closed') return;
+    state = 'closed';
+    revision += 1;
+    server.closeAllConnections();
+    completed.resolve(expired);
+  }, timeoutMs);
   try {
     const address = server.address();
     if (!address || typeof address === 'string')

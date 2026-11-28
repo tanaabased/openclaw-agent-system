@@ -97,8 +97,12 @@ token, open **Connect 1Password** in the Install chat. The temporary local page
 shows the workspace and resources. Paste your service-account token or choose
 to import `OP_SERVICE_ACCOUNT_TOKEN` if Install inherited it. Agent System
 checks access, saves the token in macOS login Keychain or Linux Secret Service,
-and checks access again from storage. Return to the chat for the final Doctor
-report. Scheduled installs report missing access and leave enrollment to you.
+and checks access again from storage. If offered, choose **Enter token again**
+within your original five-minute window. **Cancel** discards your entry;
+**Finish and return to chat** ends enrollment and keeps completed setup. If
+stored access remains inconclusive after saving, Install stops without offering
+another attempt. Return to chat for your final Doctor report. Scheduled installs
+report missing access and leave enrollment to you.
 
 In unattended CI, bind the workspace first, then enroll explicitly before Install:
 
