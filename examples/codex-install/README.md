@@ -8,6 +8,7 @@ then unbind without changing the workspace manifests.
 
 - Packaged plugin installation and skill discovery, with explicit confirmation before persisting a workspace binding.
 - Read-only inspection and installation of applicable setup, preserving the OpenClaw-owned boundary and converged installed identity.
+- Browser retry through one packaged `connect-op` process, followed by confirmed Secret Service readback.
 - Packaged hooks loading the bound workspace and approving runtime invocations while leaving unrelated commands to normal approval, including paths containing spaces; safe unbinding with manifest preservation.
 
 ## What Does Not Belong Here
@@ -143,7 +144,7 @@ test ! -e "$plugin_data/instance/config.json"
 printf '%s\n' "$inspection" \
   | jq -e '.status == "inspected" and [.findings[] | select(.component == "setup") | [.stepId, .code]] == [["codex-tools-debug", "setup-healthy"], ["shared", "setup-drift"], ["codex-only", "setup-manual"], ["openclaw-only", "setup-not-applicable"]]'
 installed=$(node "$runtime" setup install --plugin-data "$plugin_data")
-jq -e '.storage.backend.type == "sqlite"' "$plugin_data/instance/config.json"
+test ! -e "$plugin_data/instance/config.json"
 printf '%s\n' "$installed" \
   | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .component == "agent-storage" and .status == "created") and .automations.status == "requires-fresh-inspection" and [.outcomes[] | select(.component == "setup") | [.stepId, .code]] == [["codex-tools-debug", "setup-unchanged"], ["shared", "setup-applied"], ["codex-only", "setup-applied"], ["openclaw-only", "setup-not-applicable"]]'
 export_file=$(printf '%s\n' "$installed" | jq -er '.outcomes[] | select(.code == "environment-export-created") | .message')
@@ -350,6 +351,15 @@ env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$pl
 env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data" </dev/null \
   | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-unchanged")'
 cmp "$plugin_data/workspace-binding.json" "$root/rebound-binding.expected.json"
+
+# should retry browser enrollment in one packaged connect process
+root="$TMPDIR/agent-system-codex-install"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+runtime="$plugin_root/dist/codex/codex-runtime.js"
+browser_data="$root/browser-plugin-data"
+node "$runtime" binding bind --plugin-data "$browser_data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/rebound" --confirm \
+  | jq -e '.status == "bound"'
+node "$GITHUB_WORKSPACE/examples/codex-install/browser-enrollment-fixture.mjs" "$runtime" "$browser_data"
 
 # should unbind without changing either workspace or manifest
 root="$TMPDIR/agent-system-codex-install"
