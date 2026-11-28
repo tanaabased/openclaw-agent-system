@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 
 import codexDispatchHandoff from '../agent/tasks/dispatch/codex-dispatch-handoff.ts';
 import installAgentSystem from '../cli/install.ts';
+import { createCliStyles } from '../cli/output.ts';
 import SetupLifecycleService from '../agent/lifecycle/setup-lifecycle.ts';
 import {
   bindCodexWorkspace,
@@ -94,7 +95,11 @@ describe('agent/codex-runtime', () => {
           truncated: false,
         }),
       });
-      for (const json of [false, true]) {
+      for (const { json, color } of [
+        { json: false, color: { NO_COLOR: '1' } },
+        { json: false, color: { FORCE_COLOR: '3' } },
+        { json: true, color: { FORCE_COLOR: '3' } },
+      ]) {
         const codex = spawnSync(
           process.execPath,
           [
@@ -108,7 +113,7 @@ describe('agent/codex-runtime', () => {
           ],
           {
             encoding: 'utf8',
-            env: { HOME: workspace, CODEX_HOME: workspace, NO_COLOR: '1', PATH: process.env.PATH },
+            env: { HOME: workspace, CODEX_HOME: workspace, PATH: process.env.PATH, ...color },
           },
         );
         let stdout = '',
@@ -117,6 +122,7 @@ describe('agent/codex-runtime', () => {
         await installAgentSystem({
           workspaceDir: workspace,
           json,
+          styles: createCliStyles(color),
           yes: true,
           manifestService: { loadForCommandDirectory: async () => loaded },
           installService: {
