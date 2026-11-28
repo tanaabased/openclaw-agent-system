@@ -8,11 +8,12 @@ import {
   readdir,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { clawHubSourceMaps, withoutClawHubSourceMapReference } from './clawhub-fallback.ts';
@@ -52,6 +53,7 @@ interface PluginManifest {
 interface RunOptions {
   env?: NodeJS.ProcessEnv;
   input?: string;
+  cwd?: string;
 }
 
 interface RunResult {
@@ -77,6 +79,7 @@ async function check<T>(label: string, action: () => T | Promise<T>): Promise<T>
 async function run(command: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
   const child = spawn(command, args, {
     env: options.env ?? process.env,
+    cwd: options.cwd,
     stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
   let output = '';
@@ -220,6 +223,7 @@ try {
     'dist/types/manifest/public.d.ts',
     'dist/memory-secret-provider-entry.js',
     'dist/codex/codex-runtime.js',
+    'dist/codex/agent-system.cjs',
     'dist/codex/op-sdk-core.cjs',
     'dist/codex/core_bg.wasm',
     'dist/codex/keyring.darwin-arm64.node',
@@ -454,6 +458,90 @@ try {
       assert.deepEqual(JSON.parse(result.output), {});
     },
   );
+
+  await check('run the installed shell launcher across a Codex plugin upgrade', async () => {
+    const home = join(temporaryRoot, 'cli profile');
+    const bin = join(temporaryRoot, 'user-bin');
+    const cache = join(home, 'plugins/cache/local/agent-system');
+    const manifest = JSON.parse(
+      await readFile(join(packageRoot, '.codex-plugin/plugin.json'), 'utf8'),
+    );
+    await mkdir(cache, { recursive: true });
+    await mkdir(bin, { mode: 0o700 });
+    // Codex owns the installed inventory. Use two revisions to exercise the packed
+    // launcher without accessing a real operator profile or running the desktop app.
+    const inventory = join(home, 'inventory.json');
+    await writeFile(
+      join(bin, 'codex'),
+      '#!/bin/sh\n[ "$*" = "plugin list --json" ] || exit 1\ncat "$CODEX_HOME/inventory.json"\n',
+      { mode: 0o755 },
+    );
+    async function select(version: string) {
+      await writeFile(
+        inventory,
+        JSON.stringify({
+          installed: [
+            {
+              name: 'agent-system',
+              marketplaceName: 'local',
+              version,
+              installed: true,
+              enabled: true,
+            },
+          ],
+        }),
+      );
+    }
+    await symlink(packageRoot, join(cache, manifest.version), 'dir');
+    await select(manifest.version);
+    const options = {
+      env: {
+        ...environment,
+        HOME: home,
+        CODEX_HOME: home,
+        PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+      },
+      cwd: temporaryRoot,
+    };
+    const metadata = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
+    const packaged = join(packageRoot, metadata.bin['agent-system']);
+    const cli = join(bin, 'agent-system');
+    const installation = await run(
+      process.execPath,
+      [packaged, 'install', '--launcher', '--json'],
+      options,
+    );
+    assert.equal(JSON.parse(installation.output).path, cli);
+    assert.equal((await run(cli, ['--version'], options)).output.trim(), manifest.version);
+    const binding = await run(cli, ['binding', 'inspect', '--json'], options);
+    assert.equal(JSON.parse(binding.output).status, 'unbound');
+    assert.equal(
+      JSON.parse(binding.output).path,
+      join(home, 'plugins/data/agent-system-local/workspace-binding.json'),
+    );
+
+    const conflict = join(home, 'other-bin');
+    await mkdir(conflict, { mode: 0o700 });
+    const unrelated = join(conflict, 'agent-system');
+    await writeFile(unrelated, '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+    await assert.rejects(
+      run(cli, ['install', '--launcher', '--destination', conflict], options),
+      /destination already exists/,
+    );
+    assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
+
+    const upgraded = join(cache, 'next-version');
+    await mkdir(join(upgraded, '.codex-plugin'), { recursive: true });
+    await writeFile(
+      join(upgraded, '.codex-plugin/plugin.json'),
+      JSON.stringify({ name: 'agent-system', version: 'next-version' }),
+    );
+    await mkdir(join(upgraded, 'dist/codex'), { recursive: true });
+    await writeFile(join(upgraded, 'dist/codex/codex-runtime.js'), "console.log('upgraded');");
+    await select('next-version');
+    await rm(join(cache, manifest.version));
+    assert.equal((await run(cli, ['--version'], options)).output.trim(), 'upgraded');
+  });
 
   await check(
     'resolve routing from packaged codex profiles without an openclaw gateway',

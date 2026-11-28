@@ -1,3 +1,4 @@
+import { createClackPrompter } from 'openclaw/plugin-sdk/setup-runtime';
 import { formatErrorMessage } from 'openclaw/plugin-sdk/error-runtime';
 
 import { AutomationError } from '../agent/automations/automation-errors.ts';
@@ -150,6 +151,7 @@ async function installAgentSystem(options: InstallAgentSystemOptions): Promise<v
     !(await confirmSetupInstall({
       ...options,
       runtime: 'openclaw',
+      prompt: options.prompt ?? ((input) => createClackPrompter(process.stderr).confirm(input)),
       setup: result.manifest.setup,
       setupHost: result.manifest.setupHost,
       workspaceDir: result.scope.workspaceDir,

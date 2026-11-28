@@ -1,7 +1,7 @@
 import type { Readable } from 'node:stream';
 
-import { S_STEP_SUBMIT } from '@clack/prompts';
-import { createClackPrompter, type WizardPrompter } from 'openclaw/plugin-sdk/setup-runtime';
+import { confirm, S_STEP_SUBMIT } from '@clack/prompts';
+import type { WizardPrompter } from 'openclaw/plugin-sdk/setup-runtime';
 import { wrapAnsi } from 'fast-wrap-ansi';
 
 import type {
@@ -126,7 +126,7 @@ export default async function confirmSetupInstall(options: SetupConsentOptions):
   ];
   options.output.writeStderr(`\n${lines.join('\n')}\n\n`);
   try {
-    const prompt = options.prompt ?? createClackPrompter(process.stderr).confirm;
+    const prompt = options.prompt ?? ((input) => confirm({ ...input, output: process.stderr }));
     const answer = await prompt({
       message: 'continue with installation?',
       initialValue: false,

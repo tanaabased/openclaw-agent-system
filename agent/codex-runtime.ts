@@ -58,16 +58,16 @@ import { RoutingError } from './models/model-routing.ts';
 import { AgentSystemLifecycleError } from '../core/lifecycle-registry.ts';
 import { createCodexSessionContext } from './codex-context.ts';
 import { codexOpCredential } from '../credentials/codex-op.ts';
-import OpCredentialInput, { type OpCredentialInputSource } from '../credentials/op-input.ts';
-import { opServiceAccountTokenEnvironmentVariable } from '../credentials/op-service.ts';
-import { CodexSetupError, inspectCodexSetup, installCodexSetup } from './lifecycle/codex-setup.ts';
+import type { OpCredentialInputSource } from '../credentials/op-input.ts';
+import enrollCodexOp from '../credentials/codex-op-enrollment.ts';
 import {
-  bindCodexWorkspace,
-  inspectCodexWorkspaceBinding,
-  previewCodexWorkspace,
-  unbindCodexWorkspace,
-  type CodexWorkspacePreview,
-} from './identity/codex-workspace-binding.ts';
+  CodexSetupError,
+  inspectCodexSetup,
+  installCodexSetup,
+  withCodexSetupSignal,
+} from './lifecycle/codex-setup.ts';
+import { codexBindingCommand, type BindingOptions } from './identity/codex-binding-command.ts';
+import runCodexOperator from '../cli/codex-operator.ts';
 
 interface SessionStartInput {
   hook_event_name?: unknown;
@@ -75,13 +75,6 @@ interface SessionStartInput {
 }
 
 const sessionStartSources = new Set(['startup', 'resume', 'clear', 'compact']);
-
-interface BindingOptions {
-  allowInactive: boolean;
-  confirm: boolean;
-  pluginData?: string;
-  workspace?: string;
-}
 
 function parsePluginData(args: string[]): string {
   if (args.length !== 2 || args[0] !== '--plugin-data' || !args[1]) {
@@ -115,40 +108,6 @@ function parseBindingOptions(args: string[]): BindingOptions {
     index += 1;
   }
   return options;
-}
-
-function summarizePreview(preview: CodexWorkspacePreview): Record<string, unknown> {
-  if (preview.status === 'invalid-workspace') return preview;
-  const manifest = preview.manifest;
-  if (manifest.status === 'unmanaged') {
-    return {
-      status: 'ready',
-      workspaceDir: preview.workspaceDir,
-      manifest: { status: 'missing' },
-    };
-  }
-  if (manifest.status === 'invalid') {
-    return {
-      status: 'ready',
-      workspaceDir: preview.workspaceDir,
-      manifest: {
-        status: 'invalid',
-        path: manifest.path,
-        diagnostics: manifest.diagnostics.map(({ code, message }) => ({ code, message })),
-      },
-    };
-  }
-  return {
-    status: 'ready',
-    workspaceDir: preview.workspaceDir,
-    manifest: {
-      status: 'valid',
-      path: manifest.path,
-      digest: manifest.digest,
-      agentId: manifest.manifest.agent.id,
-      diagnostics: manifest.diagnostics.map(({ code, message }) => ({ code, message })),
-    },
-  };
 }
 
 let materialInput: { route: string; input: Record<string, unknown>; argv?: string[] } | undefined;
@@ -199,54 +158,7 @@ async function runSessionStart(): Promise<void> {
 async function runBinding(args: string[]): Promise<void> {
   const action = args[0];
   if (!action) throw new Error('binding action is required');
-  const options = parseBindingOptions(args.slice(1));
-
-  if (action === 'preview') {
-    if (!options.workspace) throw new Error('--workspace is required');
-    if (options.pluginData || options.confirm || options.allowInactive) {
-      throw new Error('preview accepts only --workspace');
-    }
-    writeJson(summarizePreview(await previewCodexWorkspace(options.workspace)));
-    return;
-  }
-
-  if (!options.pluginData) throw new Error('--plugin-data is required');
-  if (action === 'inspect') {
-    if (options.workspace || options.confirm || options.allowInactive) {
-      throw new Error('inspect accepts only --plugin-data');
-    }
-    const inspection = await inspectCodexWorkspaceBinding(options.pluginData);
-    writeJson(
-      inspection.status === 'bound'
-        ? {
-            status: 'bound',
-            path: inspection.path,
-            binding: inspection.binding,
-            preview: summarizePreview(inspection.preview),
-          }
-        : inspection,
-    );
-    return;
-  }
-  if (action === 'bind') {
-    if (!options.workspace) throw new Error('--workspace is required');
-    if (!options.confirm) throw new Error('binding changes require --confirm');
-    const result = await bindCodexWorkspace(options.pluginData, options.workspace, {
-      allowInactive: options.allowInactive,
-    });
-    writeJson({ ...result, preview: summarizePreview(result.preview) });
-    return;
-  }
-  if (action === 'unbind') {
-    if (options.workspace || options.allowInactive) {
-      throw new Error('unbind accepts only --plugin-data and --confirm');
-    }
-    if (!options.confirm) throw new Error('binding changes require --confirm');
-    writeJson(await unbindCodexWorkspace(options.pluginData));
-    return;
-  }
-
-  throw new Error(`unsupported binding action: ${action}`);
+  writeJson(await codexBindingCommand(action, parseBindingOptions(args.slice(1))));
 }
 
 const codexCredentialUsage =
@@ -290,19 +202,7 @@ async function runCredentials(args: string[]): Promise<void> {
     }
   }
   if (!pluginData) throw new Error(codexCredentialUsage);
-  const name = environmentVariable ?? opServiceAccountTokenEnvironmentVariable;
-  const storeEnvironment = { ...process.env };
-  const token = source === 'environment' ? storeEnvironment[name] : undefined;
-  if (source === 'environment') delete storeEnvironment[name];
-  const input = new OpCredentialInput({
-    hostEnvironment: { [name]: token },
-    input: process.stdin,
-    output: process.stderr,
-  });
-  const credential = await codexOpCredential(pluginData, { input, storeEnvironment });
-  const result = credential
-    ? await credential.set(source, name)
-    : { status: 'skipped', code: 'codex-op-not-declared' };
+  const result = await enrollCodexOp(pluginData, source, environmentVariable);
   writeJson(result);
   if (result.status === 'blocked') process.exitCode = 1;
 }
@@ -324,20 +224,13 @@ async function runSetup(args: string[]): Promise<void> {
     throw new Error('expected setup inspect, install, connect-op or enroll-op');
   }
   const pluginData = parsePluginData(args.slice(1));
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  process.once('SIGINT', abort);
-  process.once('SIGTERM', abort);
-  try {
+  await withCodexSetupSignal(async (signal) => {
     writeJson(
       action === 'inspect'
-        ? await inspectCodexSetup(pluginData, controller.signal)
-        : await installCodexSetup(pluginData, controller.signal),
+        ? await inspectCodexSetup(pluginData, signal)
+        : await installCodexSetup(pluginData, signal),
     );
-  } finally {
-    process.off('SIGINT', abort);
-    process.off('SIGTERM', abort);
-  }
+  });
 }
 
 let failureScope: ReturnType<typeof workflowFailureScope> | undefined;
@@ -467,6 +360,8 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
     return;
   }
   assertCodexNodeVersion();
+  if (command === 'operator')
+    return runCodexOperator(parsePluginData(args.slice(1, 3)), args.slice(3));
   if (command === 'turn-context') {
     const pluginData = parsePluginData(args.slice(1));
     const source = await readStandardInput();

@@ -1,5 +1,5 @@
 import codexOpAssets from './codex-op-assets.ts';
-import { rm } from 'node:fs/promises';
+import { chmod, rm } from 'node:fs/promises';
 
 import { format, resolveConfig } from 'prettier';
 
@@ -16,6 +16,14 @@ await Bun.write(
 await codexOpAssets('dist/codex');
 
 const results = await Promise.all([
+  Bun.build({
+    entrypoints: ['cli/codex-launcher.ts'],
+    outdir: 'dist/codex',
+    target: 'node',
+    format: 'cjs',
+    naming: 'agent-system.cjs',
+    banner: '#!/usr/bin/env node',
+  }),
   Bun.build({
     entrypoints: ['manifest/public.ts'],
     outdir: 'dist',
@@ -80,6 +88,7 @@ if (results.some(({ success }) => !success)) {
   process.exit(1);
 }
 
+await chmod('dist/codex/agent-system.cjs', 0o755);
 await rm('dist/types', { recursive: true, force: true });
 const declarations = Bun.spawn(
   ['node', './node_modules/typescript/bin/tsc', '-p', 'manifest/tsconfig.build.json'],

@@ -26,6 +26,9 @@
     "openclaw-plugin",
     "tanaab"
   ],
+  "bin": {
+    "agent-system": "dist/codex/agent-system.cjs"
+  },
   "exports": {
     ".": "./dist/index.js",
     "./manifest": {

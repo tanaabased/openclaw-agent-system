@@ -23,6 +23,27 @@ npx --yes @tanaab/codex-tools install npm:@tanaab/openclaw-agent-system --dry-ru
 npx --yes @tanaab/codex-tools install npm:@tanaab/openclaw-agent-system
 ```
 
+To install the optional shell command after installing the plugin, run:
+
+```sh
+npm exec --yes --package=@tanaab/openclaw-agent-system -- agent-system install --launcher
+```
+
+The launcher uses `codex` and Node on your PATH. To choose its location, append
+`--destination /absolute/path/to/bin` for an existing directory you own. Add that
+directory to PATH yourself if needed. Select a profile with `CODEX_HOME` or put
+`--codex-home <directory>` before the command. For example:
+
+```sh
+agent-system binding preview --workspace ~/tanaab/me
+agent-system binding bind --workspace ~/tanaab/me --confirm
+agent-system install
+agent-system doctor --json
+```
+
+Use `agent-system --help` for commands and per-command help. Apply pending schedule
+changes with Agent System Install in Codex.
+
 <a id="development"></a>
 
 For source installation and cache refresh, see [Codex development](./DEVELOPMENT.md#codex).
@@ -107,12 +128,11 @@ report missing access and leave enrollment to you.
 In unattended CI, bind the workspace first, then enroll explicitly before Install:
 
 ```sh
-node "$runtime" credentials set op --plugin-data "$plugin_data" --from-env
-env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data"
+agent-system credentials set op --from-env
+env -u OP_SERVICE_ACCOUNT_TOKEN agent-system install
 ```
 
-Use the packaged `dist/codex/codex-runtime.js` and the same plugin data directory
-you used for binding. `--from-env` reads `OP_SERVICE_ACCOUNT_TOKEN` by default;
+`--from-env` reads `OP_SERVICE_ACCOUNT_TOKEN` by default;
 pass an environment variable name after it to select a different one. Use
 `--stdin` instead to read from standard input, or omit both options for a masked
 terminal prompt. Enrollment needs an available OS credential store in the runner
