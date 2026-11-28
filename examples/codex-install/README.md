@@ -8,6 +8,7 @@ then unbind without changing the workspace manifests.
 
 - Packaged plugin installation and skill discovery, with explicit confirmation before persisting a workspace binding.
 - Read-only inspection and installation of applicable setup, preserving the OpenClaw-owned boundary and converged installed identity.
+- Browser retry through one packaged `connect-op` process, followed by confirmed Secret Service readback.
 - Packaged hooks loading the bound workspace and approving runtime invocations while leaving unrelated commands to normal approval, including paths containing spaces; safe unbinding with manifest preservation.
 
 ## What Does Not Belong Here
@@ -19,7 +20,7 @@ then unbind without changing the workspace manifests.
 
 - Root `definitions` supplies explicit YAML merges for Codex setup steps; installed setup must preserve their runtime selection.
 
-- Direct checks need no model or provider credentials. Workspaces run in place; independent snapshots verify that shared manifests stay unchanged. Run only in GitHub Actions.
+- No model login is needed. The rebound workspace uses the shared disposable 1Password test environment to verify explicit enrollment and Secret Service reuse. Workspaces run in place; independent snapshots verify that shared manifests stay unchanged. Run only in GitHub Actions.
 - Session context includes the model-routing projection; one packaged resolution accepts an issue object and custom routing guidance. Source tests cover routing input, fallback, and override permutations.
 - The per-prompt hook supplies native thread/turn identities and uses existing native task/send receipts to supply usable task context. A native app-server check observes the packaged context at the model boundary for ordinary and delegated input. Delegated input can omit UserPromptSubmit, so SessionStart supplies the no-argument read-only recovery command; it returns the same usable context without a second dispatch call. Managed task/comment matching remains covered by component tests; unattended use of that lookup still requires the pilot.
 - Pending relocation: direct-assessment caller guards, quiet/debug setup diagnostics, missing-identity inspection and rename/rotation, inherited-pipe timeout, local-settings refresh, and inactive/replacement binding checks remain below.
@@ -143,9 +144,12 @@ test ! -e "$plugin_data/instance/config.json"
 printf '%s\n' "$inspection" \
   | jq -e '.status == "inspected" and [.findings[] | select(.component == "setup") | [.stepId, .code]] == [["codex-tools-debug", "setup-healthy"], ["shared", "setup-drift"], ["codex-only", "setup-manual"], ["openclaw-only", "setup-not-applicable"]]'
 installed=$(node "$runtime" setup install --plugin-data "$plugin_data")
-jq -e '.storage.backend.type == "sqlite"' "$plugin_data/instance/config.json"
+test ! -e "$plugin_data/instance/config.json"
 printf '%s\n' "$installed" \
   | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .component == "agent-storage" and .status == "created") and .automations.status == "requires-fresh-inspection" and [.outcomes[] | select(.component == "setup") | [.stepId, .code]] == [["codex-tools-debug", "setup-unchanged"], ["shared", "setup-applied"], ["codex-only", "setup-applied"], ["openclaw-only", "setup-not-applicable"]]'
+export_file=$(printf '%s\n' "$installed" | jq -er '.outcomes[] | select(.code == "environment-export-created") | .message')
+bash --noprofile --norc -ec '. "$1"; node -e "if (process.env.CODEX_SHELL_REGION !== \"example-region\") process.exit(1)"' bash "$export_file"
+node "$runtime" setup inspect --plugin-data "$plugin_data" | jq -e '.findings | any(.code == "environment-export-ready" and .status == "healthy")'
 # a fresh invocation loads the installed runtime before inspecting automation state.
 node "$runtime" automations inspect --plugin-data "$plugin_data" <<<'{}' | jq -e '.status == "aligned"'
 test -f "$GITHUB_WORKSPACE/examples/codex-install/workspace/.codex-shared"
@@ -281,6 +285,12 @@ cmp "$root/workspace.expected.yaml" "$GITHUB_WORKSPACE/examples/codex-install/wo
 cmp "$root/local.expected.yaml" "$GITHUB_WORKSPACE/examples/codex-install/workspace/agent.local.yaml"
 rm "$GITHUB_WORKSPACE/examples/codex-install/workspace/agent.local.yaml"
 
+# should skip interactive enrollment when the bound workspace has no declared 1password resources
+root="$TMPDIR/agent-system-codex-install"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+node "$plugin_root/dist/codex/codex-runtime.js" setup connect-op --plugin-data "$root/plugin-data" \
+  | jq -e '.status == "skipped" and .code == "codex-op-not-declared"'
+
 # should preserve the active binding when a workspace has no agent manifest
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
@@ -319,11 +329,37 @@ node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_W
 node "$runtime" binding inspect --plugin-data "$plugin_data" \
   | jq -e --arg workspace "$workspace" '.status == "bound" and .binding.workspaceDir == $workspace and .preview.manifest.agentId == "codex-example-rebound"'
 
-# should report the outstanding credential on a fresh unattended install
+# should report completed setup alongside pending credentials on unattended install
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
 if report=$(node "$plugin_root/dist/codex/codex-runtime.js" setup install --plugin-data "$root/plugin-data" </dev/null 2>&1); then exit 1; fi
-jq -e '.code == "codex-op-binding-missing" or .code == "codex-op-binding-inaccessible"' <<<"$report"
+jq -e '.code == "codex-op-binding-missing" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-applied") and (has("automations") | not)' <<<"$report"
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$root/plugin-data" \
+  | jq -e 'any(.findings[]; .stepId == "codex-config" and .status == "healthy") and any(.findings[]; .code == "codex-op-binding-missing" and .status == "blocked")'
+
+# should enroll explicitly and reuse the stored credential for repeated unattended installs
+set -o pipefail
+root="$TMPDIR/agent-system-codex-install"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+runtime="$plugin_root/dist/codex/codex-runtime.js"
+plugin_data="$root/plugin-data"
+cp "$plugin_data/workspace-binding.json" "$root/rebound-binding.expected.json"
+node "$runtime" credentials set op --plugin-data "$plugin_data" --from-env </dev/null \
+  | jq -e '.status == "healthy" and .code == "codex-op-binding-ready"'
+env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data" </dev/null \
+  | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-unchanged")'
+env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data" </dev/null \
+  | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-unchanged")'
+cmp "$plugin_data/workspace-binding.json" "$root/rebound-binding.expected.json"
+
+# should retry browser enrollment in one packaged connect process
+root="$TMPDIR/agent-system-codex-install"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+runtime="$plugin_root/dist/codex/codex-runtime.js"
+browser_data="$root/browser-plugin-data"
+node "$runtime" binding bind --plugin-data "$browser_data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/rebound" --confirm \
+  | jq -e '.status == "bound"'
+node "$GITHUB_WORKSPACE/examples/codex-install/browser-enrollment-fixture.mjs" "$runtime" "$browser_data"
 
 # should unbind without changing either workspace or manifest
 root="$TMPDIR/agent-system-codex-install"

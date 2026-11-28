@@ -1,6 +1,6 @@
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation from '../storage/codex-storage.ts';
-import { initializeCodexStorage } from '../codex-configuration.ts';
+import { upgradeCodexConfiguration } from '../codex-configuration.ts';
 import { storageLifecycles } from '../storage/storage-lifecycle.ts';
 import { delimiter } from 'node:path';
 import { codexInstanceStore } from '../tasks/dispatch/codex-assignment-claims.ts';
@@ -17,9 +17,15 @@ import {
 } from '../identity/codex-workspace-binding.ts';
 import SetupLifecycleService from './setup-lifecycle.ts';
 import createSetupCommandRunner, { type SetupProcessRunner } from './setup-runner.ts';
-import type { AgentSystemLifecycleFinding } from '../../core/lifecycle-registry.ts';
+import {
+  AgentSystemLifecycleError,
+  type AgentSystemLifecycleFinding,
+  type AgentSystemLifecycleReconcileResult,
+} from '../../core/lifecycle-registry.ts';
 import type { AgentSetupCommand } from '../../manifest/setup-schema.ts';
 import { githubNotificationRuntimeDiagnostics } from '../../channels/github/notification-policy.ts';
+import createEnvironmentExportLifecycle from '../../environment/export-lifecycle.ts';
+import { resolveWorkspaceEnvironment } from '../../environment/service.ts';
 
 interface CodexSetupSnapshot {
   agentId: string;
@@ -51,6 +57,9 @@ export class CodexSetupError extends Error {
   constructor(
     readonly code: string,
     message: string,
+    readonly partialInstall?: AgentSystemLifecycleReconcileResult & {
+      findings: AgentSystemLifecycleFinding[];
+    },
   ) {
     super(message);
   }
@@ -159,19 +168,48 @@ async function runtime(
       }
     },
   };
-  const storage = storageLifecycles(codexStorageLocation(pluginData), (backend) =>
-    initializeCodexStorage(pluginData, backend),
-  );
-  return { context, lifecycle, selected, storage };
+  const storage = storageLifecycles(codexStorageLocation(pluginData, selected.manifest.manifest));
+  const environmentExport = createEnvironmentExportLifecycle({
+    target: () => ({
+      root: pluginData,
+      owner: [
+        'codex',
+        selected.bindingPath,
+        selected.workspaceDir,
+        selected.agentId,
+        selected.credentialScope ?? '',
+      ],
+    }),
+    async resolve(input) {
+      const environment = input.manifest.environment!;
+      const names = new Set([...environment.export!.variables, ...(environment.required ?? [])]);
+      const exportManifest = {
+        ...input.manifest,
+        environment: {
+          ...environment,
+          set: Object.fromEntries(
+            Object.entries(environment.set ?? {}).filter(([name]) => names.has(name)),
+          ),
+        },
+      };
+      const credential = await codexOpCredential(pluginData, dependencies.op);
+      return resolveWorkspaceEnvironment(exportManifest, input.workspaceDir, {
+        hostEnvironment: baseEnvironment,
+        ...(credential && {
+          opEnvironmentService: {
+            load: () =>
+              credential.loadBindingEnvironment(selected.manifestDigest, names, input.signal),
+          },
+        }),
+      });
+    },
+  });
+  return { context, environmentExport, lifecycle, selected, storage };
 }
 
 async function opFindings(pluginData: string, dependencies: CodexSetupDependencies) {
-  const findings: AgentSystemLifecycleFinding[] = [];
-  for (const scope of ['binding', 'installation'] as const) {
-    const credential = await codexOpCredential(pluginData, scope, dependencies.op);
-    if (credential) findings.push(await credential.inspect());
-  }
-  return findings;
+  const credential = await codexOpCredential(pluginData, dependencies.op);
+  return credential ? [await credential.inspect()] : [];
 }
 
 /** inspect standalone setup and desired/saved automation state without applying repairs. */
@@ -180,7 +218,11 @@ export async function inspectCodexSetup(
   signal?: AbortSignal,
   dependencies: CodexSetupDependencies = {},
 ) {
-  const { context, lifecycle, selected, storage } = await runtime(pluginData, signal, dependencies);
+  const { context, environmentExport, lifecycle, selected, storage } = await runtime(
+    pluginData,
+    signal,
+    dependencies,
+  );
   const notificationDiagnostics = githubNotificationRuntimeDiagnostics(
     context.manifest.github?.notifications,
     'codex',
@@ -206,6 +248,10 @@ export async function inspectCodexSetup(
           ]
         : []),
       ...(await lifecycle.inspect(context)),
+      ...(await environmentExport.inspect(context)).map<AgentSystemLifecycleFinding>((finding) => ({
+        ...finding,
+        component: environmentExport.id,
+      })),
       ...(await Promise.all(storage.map((database) => database.inspect(context)))).flat(),
       ...(await instanceIdentity(codexInstanceStore(pluginData)).inspect!(context)).map(
         (finding) => ({ ...finding, component: 'instance-identity' }),
@@ -229,15 +275,20 @@ export async function installCodexSetup(
   signal?: AbortSignal,
   dependencies: CodexSetupDependencies = {},
 ) {
-  const { context, lifecycle, selected, storage } = await runtime(pluginData, signal, dependencies);
+  const { context, environmentExport, lifecycle, selected, storage } = await runtime(
+    pluginData,
+    signal,
+    dependencies,
+  );
   const notificationDiagnostics = githubNotificationRuntimeDiagnostics(
     context.manifest.github?.notifications,
     'codex',
   );
-  for (const finding of await opFindings(pluginData, dependencies)) {
-    if (finding.status === 'blocked') throw new CodexSetupError(finding.code, finding.message);
-  }
+  const blockedCredentials = (await opFindings(pluginData, dependencies)).filter(
+    (finding) => finding.status === 'blocked',
+  );
   await context.assertCurrent();
+  await upgradeCodexConfiguration(pluginData);
   const result = await lifecycle.reconcile(context);
   for (const database of storage) {
     await context.assertCurrent();
@@ -247,6 +298,38 @@ export async function installCodexSetup(
   result.outcomes.push(
     ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
   );
+  const exportSettings = context.manifest.environment?.export;
+  const bindingBlocked = blockedCredentials.some(({ code }) =>
+    code.startsWith('codex-op-binding-'),
+  );
+  if (exportSettings && (!exportSettings.variables.length || !bindingBlocked)) {
+    try {
+      const exported = await environmentExport.reconcile(context);
+      result.outcomes.push(
+        ...exported.outcomes.map((outcome) => ({ ...outcome, component: environmentExport.id })),
+      );
+    } catch (error) {
+      if (!(error instanceof AgentSystemLifecycleError)) throw error;
+      const finding = {
+        code: error.code,
+        component: error.component,
+        message: error.rawMessage,
+        status: 'blocked' as const,
+      };
+      throw new CodexSetupError(error.code, error.rawMessage, {
+        ...result,
+        findings: [...blockedCredentials, finding],
+      });
+    }
+  }
+  // local setup does not receive enrolled credentials; do not hand off to automation sync when blocked.
+  const [blocker] = blockedCredentials;
+  if (blocker) {
+    throw new CodexSetupError(blocker.code, blocker.message, {
+      ...result,
+      findings: blockedCredentials,
+    });
+  }
   // Setup may replace this runtime. Automation inspection and sync must load the installed code.
   return {
     status: 'requires-native-app-sync' as const,

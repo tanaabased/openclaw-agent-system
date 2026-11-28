@@ -62,10 +62,10 @@ import { AutomationError } from '../agent/automations/automation-errors.ts';
 import BoundCommandService from '../agent/bound-command-service.ts';
 import AgentCommandAuthority from '../agent/command-authority.ts';
 import AgentDoctorService from '../agent/lifecycle/doctor-service.ts';
-import AgentEnvironmentService from '../environment/service.ts';
+import AgentEnvironmentService, { resolveWorkspaceEnvironment } from '../environment/service.ts';
+import createEnvironmentExportLifecycle from '../environment/export-lifecycle.ts';
 import AgentInstallService from '../agent/lifecycle/install-service.ts';
 import createSessionDispatchCredential from '../credentials/session-dispatch-runtime.ts';
-import openClawNativeMaterial from '../agent/tasks/context/openclaw-native-material.ts';
 import createSessionDispatchLifecycle from '../agent/lifecycle/session-dispatch-lifecycle.ts';
 import createCollaborationLifecycleContribution from '../agent/lifecycle/collaboration-lifecycle.ts';
 import AgentLifecycleApproval from '../agent/lifecycle/lifecycle-approval.ts';
@@ -567,19 +567,6 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
         return { nativeId: admitted.run.jobId, assertCurrent };
       },
       api,
-      async (scope, input, assertCurrent) => {
-        await assertCurrent();
-        if (!scope.sessionKey || !scope.sessionId)
-          throw new Error('material-native-caller-required');
-        return sessionDispatch.use({ assertCurrent }, (request) =>
-          openClawNativeMaterial(
-            request,
-            { sessionKey: scope.sessionKey!, sessionId: scope.sessionId! },
-            'agent_system_intake',
-            input,
-          ),
-        );
-      },
     ),
     ...gitCapability.tools,
     ...githubCapability.tools,
@@ -790,6 +777,19 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     ...gitCapability.lifecycleContributions,
     ...githubCapability.lifecycleContributions,
     ...googleCapability.lifecycleContributions,
+    createEnvironmentExportLifecycle({
+      target: ({ manifest }) => ({
+        root: privateStateRoot ?? api.runtime.state.resolveStateDir(),
+        owner: ['openclaw', api.runtime.state.resolveStateDir(), manifest.agent.id.toLowerCase()],
+      }),
+      resolve: ({ manifest, workspaceDir, signal }) =>
+        resolveWorkspaceEnvironment(
+          manifest,
+          workspaceDir,
+          { hostEnvironment: process.env, opEnvironmentService },
+          { fresh: true, signal },
+        ),
+    }),
     createSessionDispatchLifecycle(sessionDispatch),
     instanceIdentity(instanceStore),
     intakeV2.contribution(),

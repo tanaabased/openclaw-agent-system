@@ -93,9 +93,30 @@ native automations. Doctor inspects readiness without changing settings or runni
 
 If the bound manifest declares a 1Password Environment or a `from-op` value,
 Doctor checks access and Install reuses a valid token. For a missing or rejected
-token, run the enrollment command from Install in your own terminal. Enter the
-service-account token at the masked prompt, then rerun Install. Codex stores it
-in macOS login Keychain or Linux Secret Service.
+token, open **Connect 1Password** in the Install chat. The temporary local page
+shows the workspace and resources. Paste your service-account token or choose
+to import `OP_SERVICE_ACCOUNT_TOKEN` if Install inherited it. Agent System
+checks access, saves the token in macOS login Keychain or Linux Secret Service,
+and checks access again from storage. If offered, choose **Enter token again**
+within your original five-minute window. **Cancel** discards your entry;
+**Finish and return to chat** ends enrollment and keeps completed setup. If
+stored access remains inconclusive after saving, Install stops without offering
+another attempt. Return to chat for your final Doctor report. Scheduled installs
+report missing access and leave enrollment to you.
+
+In unattended CI, bind the workspace first, then enroll explicitly before Install:
+
+```sh
+node "$runtime" credentials set op --plugin-data "$plugin_data" --from-env
+env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data"
+```
+
+Use the packaged `dist/codex/codex-runtime.js` and the same plugin data directory
+you used for binding. `--from-env` reads `OP_SERVICE_ACCOUNT_TOKEN` by default;
+pass an environment variable name after it to select a different one. Use
+`--stdin` instead to read from standard input, or omit both options for a masked
+terminal prompt. Enrollment needs an available OS credential store in the runner
+session. Install does not import tokens from the job environment.
 
 To add account-default setup, have your bound workspace's root `AGENTS.md` point to
 its setup guide. Codex Binding follows that guide after binding and when you request
