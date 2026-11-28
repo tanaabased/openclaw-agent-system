@@ -148,16 +148,23 @@ export async function codexOpCredential(
   }
   async function check() {
     await assertCurrent();
-    if (!store) return { finding: finding(scope, 'inaccessible', true), canEnroll: false };
+    if (!store)
+      return {
+        state: 'inaccessible' as const,
+        finding: finding(scope, 'inaccessible', true),
+        canEnroll: false,
+      };
     const result = await service.validate(target.owner, target.requirements, {
       allowEnvironmentFallback: false,
     });
     await assertCurrent();
-    if (result.status === 'valid') return { finding: finding(scope, 'ready'), canEnroll: false };
+    if (result.status === 'valid')
+      return { state: 'ready' as const, finding: finding(scope, 'ready'), canEnroll: false };
     const diagnostic = result.diagnostics[0];
     const state = classify(diagnostic);
     const localStore = diagnostic?.providerDiagnostic?.operation === 'credential-resolve';
     return {
+      state,
       finding: finding(scope, state, localStore),
       canEnroll: state === 'missing' || state === 'rejected',
     };
@@ -165,7 +172,11 @@ export async function codexOpCredential(
   async function inspect() {
     return (await check()).finding;
   }
-  async function save(token: string, storeId: string): Promise<EnrollmentOutcome> {
+  async function save(
+    token: string,
+    storeId: string,
+    fromBrowser = false,
+  ): Promise<EnrollmentOutcome> {
     await assertCurrent();
     const manager = new OpCredentialManager({
       credentialService: credentials,
@@ -183,10 +194,7 @@ export async function codexOpCredential(
       const state = classify(result);
       const localStore = code.startsWith('credential-');
       if (code === 'op-credential-mutation-uncertain' || code.endsWith('-write-uncertain')) {
-        return {
-          screen: 'uncertain',
-          finding: unconfirmedSave(),
-        };
+        return fromBrowser ? checkAfterSave() : unconfirmedSave();
       }
       const accessDenied =
         providerDiagnostic?.classification === 'permission' ||
@@ -201,19 +209,40 @@ export async function codexOpCredential(
               ? 'rejected'
               : 'unavailable',
         finding: finding(scope, state, localStore),
+        canRetry: true,
       };
     }
+    if (fromBrowser) return checkAfterSave();
     const stored = await inspect();
     return stored.status === 'healthy'
       ? { screen: 'connected', finding: stored }
-      : { screen: 'uncertain', finding: unconfirmedSave() };
+      : unconfirmedSave();
   }
-  function unconfirmedSave(): AgentSystemLifecycleFinding {
+  async function checkAfterSave(): Promise<EnrollmentOutcome> {
+    try {
+      const stored = await check();
+      if (stored.finding.status === 'healthy')
+        return { screen: 'connected', finding: stored.finding };
+      if (stored.canEnroll)
+        return {
+          screen: stored.state === 'missing' ? 'stored-missing' : 'stored-rejected',
+          finding: stored.finding,
+          canRetry: true,
+        };
+    } catch {
+      // unreadable or changed ownership cannot establish that another save is safe.
+    }
+    return unconfirmedSave();
+  }
+  function unconfirmedSave(): EnrollmentOutcome {
     return {
-      component: 'credentials',
-      status: 'blocked',
-      code: 'op-credential-mutation-uncertain',
-      message: 'The credential save could not be confirmed. Run Doctor before trying again.',
+      screen: 'uncertain',
+      finding: {
+        component: 'credentials',
+        status: 'blocked',
+        code: 'op-credential-mutation-uncertain',
+        message: 'The credential save could not be confirmed. Run Doctor before trying again.',
+      },
     };
   }
   async function readAndSave(
@@ -270,10 +299,11 @@ export async function codexOpCredential(
         onReady,
         save: async (token) => {
           const current = await check();
-          if (current.canEnroll) return save(token, store.id);
+          if (current.canEnroll) return save(token, store.id, true);
           return {
             screen: current.finding.status === 'healthy' ? 'connected' : 'unavailable',
             finding: current.finding,
+            canRetry: current.finding.status !== 'healthy',
           };
         },
       });
