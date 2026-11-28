@@ -19,6 +19,22 @@ import { Readable } from 'node:stream';
 import OpCredentialInput from '../credentials/op-input.ts';
 import { opFixture } from './codex-op-process-fixture.ts';
 
+function enrollmentBody(html: string, action: string, token?: string) {
+  const revision = /name="revision" value="(\d+)"/u.exec(html)?.[1];
+  assert.ok(revision, 'enrollment actions are available');
+  const body = new URLSearchParams({ revision, action });
+  if (token !== undefined) body.set('token', token);
+  return body;
+}
+
+function submitEnrollment(url: string, html: string, action: string, token?: string) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { origin: new URL(url).origin },
+    body: enrollmentBody(html, action, token),
+  });
+}
+
 describe('standalone codex 1password enrollment', () => {
   let root: string;
   let data: string;
@@ -192,7 +208,7 @@ setup-agent:
     assert.equal(await readFile(path, 'utf8'), snapshot);
   });
 
-  it('connects through the local page and verifies stored access before continuing Install', async () => {
+  it('connects through the local page and verifies stored access before continuing install', async () => {
     await bind(
       'environment: {op: [shared-id], set: {PRIVATE: {from-op: "op://private/item/password"}}}',
     );
@@ -222,20 +238,41 @@ setup-agent:
       );
       assert.equal(html.includes('value="import"'), action === 'import');
       assert.doesNotMatch(html + url, /fixture-token|fixture-(private|shared)-value/u);
-      const body = new URLSearchParams(
-        action === 'import' ? { action } : { action, token: 'fixture-token' },
-      );
+      const body = enrollmentBody(html, action, action === 'save' ? 'fixture-token' : undefined);
       assert.equal(
         (await fetch(url, { method: 'POST', headers: { origin: 'https://other.invalid' }, body }))
           .status,
         403,
       );
       assert.equal(entries.size, 0);
-      const result = await fetch(url, {
-        method: 'POST',
-        headers: { origin: new URL(url).origin },
-        body,
-      });
+      let entry = html;
+      if (action === 'save') {
+        for (const token of ['', 'invalid\0input']) {
+          const invalid = await submitEnrollment(url, entry, 'save', token);
+          assert.equal(invalid.status, 400);
+          entry = await invalid.text();
+          assert.match(entry, /role="alert".*Enter a valid service account token/u);
+        }
+        const failed = await submitEnrollment(url, entry, 'save', 'rejected-token');
+        assert.equal(failed.status, 200);
+        const screen = await failed.text();
+        assert.match(screen, /Token rejected/u);
+        assert.match(screen, /Enter token again/u);
+        assert.doesNotMatch(screen, /rejected-token/u);
+        assert.equal(entries.size, 0);
+        const retry = await submitEnrollment(url, screen, 'retry');
+        assert.equal(retry.status, 200);
+        const blank = await retry.text();
+        assert.match(blank, /name="token" type="password" autocomplete="off" required>/u);
+        assert.equal((await submitEnrollment(url, entry, 'save', 'fixture-token')).status, 409);
+        entry = blank;
+      }
+      const result = await submitEnrollment(
+        url,
+        entry,
+        action,
+        action === 'save' ? 'fixture-token' : undefined,
+      );
       assert.equal(result.status, 200);
       assert.equal((await completed).code, 'codex-op-binding-ready');
       verifyRestart();
@@ -261,43 +298,53 @@ setup-agent:
     await credential.enroll();
     const [id] = entries.keys();
     entries.set(id!, 'old-rejected');
-    for (const action of ['cancel', 'import']) {
-      const opened = Promise.withResolvers<string>();
-      const completed = credential.enrollInBrowser(opened.resolve, {
-        OP_SERVICE_ACCOUNT_TOKEN: 'invalid-candidate',
-      });
-      const url = await Promise.race([
-        opened.promise,
-        completed.then((finding) => assert.fail(finding.code)),
-      ]);
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { origin: new URL(url).origin },
-        body: new URLSearchParams({ action }),
-      });
-      const finding = await completed;
-      assert.equal(
-        finding.code,
-        action === 'cancel' ? 'op-credential-input-cancelled' : 'codex-op-binding-rejected',
-      );
-      const screen = await response.text();
-      assert.ok(screen.includes(action === 'cancel' ? 'Connection cancelled' : 'Token rejected'));
-      assert.doesNotMatch(
-        screen + JSON.stringify(finding),
-        /invalid-candidate|old-rejected|fixture-token/u,
-      );
-      assert.equal(entries.get(id!), 'old-rejected');
-    }
+    const opened = Promise.withResolvers<string>();
+    const completed = credential.enrollInBrowser(opened.resolve, {
+      OP_SERVICE_ACCOUNT_TOKEN: 'invalid-candidate',
+    });
+    const url = await Promise.race([
+      opened.promise,
+      completed.then((finding) => assert.fail(finding.code)),
+    ]);
+    const entry = await (await fetch(url)).text();
+    const rejected = await (await submitEnrollment(url, entry, 'import')).text();
+    assert.match(rejected, /Token rejected/u);
+    const retry = await (await submitEnrollment(url, rejected, 'retry')).text();
+    const cancelled = await (await submitEnrollment(url, retry, 'cancel')).text();
+    assert.match(cancelled, /Connection cancelled/u);
+    assert.match(cancelled, /Enter token again/u);
+    assert.match(cancelled, /Finish and return to chat/u);
+    const newEntry = await (await submitEnrollment(url, cancelled, 'retry')).text();
+    assert.match(newEntry, /name="token" type="password" autocomplete="off" required>/u);
+    assert.equal((await submitEnrollment(url, cancelled, 'finish')).status, 409);
+    const readyToFinish = await (await submitEnrollment(url, newEntry, 'cancel')).text();
+    const finished = await (await submitEnrollment(url, readyToFinish, 'finish')).text();
+    assert.match(finished, /Enrollment finished/u);
+    assert.doesNotMatch(finished, /Enter token again/u);
+    const finding = await completed;
+    assert.equal(finding.code, 'op-credential-input-cancelled');
+    assert.doesNotMatch(
+      rejected + cancelled + finished + JSON.stringify(finding),
+      /invalid-candidate|old-rejected|fixture-token/u,
+    );
+    assert.equal(entries.get(id!), 'old-rejected');
+    await assert.rejects(fetch(url));
   });
 
-  it('keeps candidate rejection, a refused save and unconfirmed readback distinct', async () => {
+  it('distinguishes confirmed failures from stored access after uncertain writes', async () => {
     await bind('environment: {op: [shared-id]}');
     for (const scenario of [
-      { name: 'access', title: 'More access needed', writes: 0 },
-      { name: 'refused', title: 'Token could not be saved', writes: 1 },
-      { name: 'readback', title: 'Save could not be confirmed', writes: 1 },
+      { failure: 'access', title: 'More access needed', writes: 0, retry: true },
+      { failure: 'verification', title: 'Access could not be verified', writes: 0, retry: true },
+      { failure: 'refused', title: 'Token could not be saved', writes: 1, retry: true },
+      { failure: 'missing', title: 'No stored credential found', writes: 1, retry: true },
+      { failure: 'rejected', title: 'Stored credential rejected', writes: 1, retry: true },
+      { failure: 'inconclusive', title: 'Save could not be confirmed', writes: 1, retry: false },
+      { failure: 'working', title: '1Password connected', writes: 1, retry: false },
     ]) {
       let writes = 0;
+      let readAfterWrite = false;
+      entries.clear();
       const fixtureStore = op.store!;
       const credential = (await codexOpCredential(data, {
         ...op,
@@ -305,27 +352,36 @@ setup-agent:
           ...fixtureStore,
           async write(key, token) {
             writes += 1;
-            if (scenario.name === 'refused') {
-              return {
-                status: 'unavailable',
-                code: 'credential-keychain-write-failed',
-                message: 'fixture-private-error',
-              };
-            }
-            return fixtureStore.write(key, token);
+            if (scenario.failure === 'working') await fixtureStore.write(key, token);
+            return {
+              status: 'unavailable',
+              code:
+                scenario.failure === 'refused'
+                  ? 'credential-keychain-write-failed'
+                  : 'credential-keychain-write-uncertain',
+              message: 'fixture-private-error',
+            };
           },
           async read(key) {
-            if (scenario.name === 'readback' && writes) return { status: 'missing' };
+            if (writes) {
+              readAfterWrite = true;
+              if (scenario.failure === 'rejected')
+                return { status: 'found', value: 'old-rejected' };
+              if (scenario.failure === 'inconclusive')
+                return { status: 'unavailable', code: 'locked', message: 'fixture-private-error' };
+            }
             return fixtureStore.read(key);
           },
         },
         async createClient(...args) {
           const client = await op.createClient!(...args);
-          if (scenario.name !== 'access') return client;
+          if (scenario.failure !== 'access' && scenario.failure !== 'verification') return client;
           return {
             ...client,
             async getVariables() {
-              throw Object.assign(new Error('fixture-private-error'), { httpStatus: 403 });
+              throw Object.assign(new Error('fixture-private-error'), {
+                httpStatus: scenario.failure === 'access' ? 403 : 503,
+              });
             },
           };
         },
@@ -333,18 +389,20 @@ setup-agent:
       const opened = Promise.withResolvers<string>();
       const completed = credential.enrollInBrowser(opened.resolve);
       const url = await Promise.race([opened.promise, completed.then((f) => assert.fail(f.code))]);
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { origin: new URL(url).origin },
-        body: new URLSearchParams({ action: 'save', token: 'fixture-token' }),
-      });
-      const finding = await completed;
-      const screen = await response.text();
-      assert.equal(finding.status, 'blocked');
-      assert.equal(writes, scenario.writes);
+      const html = await (await fetch(url)).text();
+      const screen = await (await submitEnrollment(url, html, 'save', 'fixture-token')).text();
       assert.ok(screen.includes(`<h1>${scenario.title}</h1>`));
-      assert.doesNotMatch(screen, /fixture-token|fixture-private-error/u);
-      if (scenario.name === 'readback') assert.match(screen, /Run Doctor.*before trying again/u);
+      assert.equal(screen.includes('Enter token again'), scenario.retry);
+      assert.doesNotMatch(screen, /fixture-token|old-rejected|fixture-private-error/u);
+      assert.equal(readAfterWrite, writes > 0 && scenario.failure !== 'refused');
+      if (scenario.retry) {
+        const entry = await (await submitEnrollment(url, screen, 'retry')).text();
+        const cancelled = await (await submitEnrollment(url, entry, 'cancel')).text();
+        await submitEnrollment(url, cancelled, 'finish');
+      }
+      const finding = await completed;
+      assert.equal(finding.status, scenario.failure === 'working' ? 'healthy' : 'blocked');
+      assert.equal(writes, scenario.writes);
     }
   });
 
@@ -373,12 +431,8 @@ setup-agent:
       },
     });
     const url = await Promise.race([opened.promise, completed.then((f) => assert.fail(f.code))]);
-    const post = (action: string) =>
-      fetch(url, {
-        method: 'POST',
-        headers: { origin: new URL(url).origin },
-        body: new URLSearchParams({ action, token: 'fixture-token' }),
-      });
+    const entry = await (await fetch(url)).text();
+    const post = (action: string) => submitEnrollment(url, entry, action, 'fixture-token');
     const first = post('save');
     try {
       await started.promise;
@@ -397,19 +451,23 @@ setup-agent:
     assert.equal((await completed).code, 'fixture-ready');
   });
 
-  it('expires an unused local link without saving', async () => {
-    let url = '';
-    const result = await browserEnrollment({
+  it('expires the original link even when the operator reopens token entry', async () => {
+    const opened = Promise.withResolvers<string>();
+    const completed = browserEnrollment({
       label: 'workspace',
       requirements: { environmentIds: [], secrets: [] },
-      onReady: (ready) => {
-        url = ready;
-      },
-      timeoutMs: 30,
+      onReady: opened.resolve,
+      timeoutMs: 500,
       save: () => assert.fail('unexpected save'),
     });
-    assert.equal(result.code, 'op-credential-input-expired');
-    await assert.rejects(fetch(url));
+    const url = await Promise.race([opened.promise, completed.then((f) => assert.fail(f.code))]);
+    const entry = await (await fetch(url)).text();
+    const cancelled = await (await submitEnrollment(url, entry, 'cancel')).text();
+    const retry = await submitEnrollment(url, cancelled, 'retry');
+    assert.equal(retry.status, 200);
+    const retryEntry = await retry.text();
+    assert.equal((await completed).code, 'op-credential-input-expired');
+    await assert.rejects(submitEnrollment(url, retryEntry, 'save', 'fixture-token'));
   });
 
   it('uses only the new binding for shared values after a switch and reports missing grants', async () => {

@@ -1,7 +1,16 @@
 import type { OpEnvironmentRequirements } from '../environment/op-requirements.ts';
 
 export type EnrollmentScreen =
-  'connected' | 'cancelled' | 'rejected' | 'access' | 'store' | 'uncertain' | 'unavailable';
+  | 'connected'
+  | 'cancelled'
+  | 'finished'
+  | 'rejected'
+  | 'access'
+  | 'store'
+  | 'uncertain'
+  | 'unavailable'
+  | 'stored-missing'
+  | 'stored-rejected';
 
 interface EnrollmentPage {
   label: string;
@@ -9,7 +18,7 @@ interface EnrollmentPage {
   canImport: boolean;
 }
 
-const retry = 'Run Install again for a fresh link.';
+const restart = 'Run Install again for a fresh link.';
 const results = {
   connected: {
     icon: 'check',
@@ -28,33 +37,58 @@ const results = {
     title: 'Token rejected',
     description:
       '1Password rejected this service account token. The submitted token was not saved.',
-    next: 'Check the token, then run Install again for a fresh link.',
+    advice: 'Check your service account token.',
+    next: restart,
   },
   access: {
     icon: 'alert',
     title: 'More access needed',
     description:
       'The token could not access all the requested resources. The submitted token was not saved.',
-    next: 'Check the service account’s grants and the requested resources, then run Install again.',
+    advice: 'Check your service account’s grants and requested resources.',
+    next: restart,
   },
   store: {
     icon: 'alert',
     title: 'Token could not be saved',
     description: 'The device’s credential store could not save the token.',
-    next: 'Check that macOS Keychain or Linux Secret Service is available, then run Install again.',
+    advice: 'Check whether macOS Keychain or Linux Secret Service is available.',
+    next: restart,
   },
   uncertain: {
     icon: 'alert',
     title: 'Save could not be confirmed',
-    description: 'Agent System could not confirm whether the stored credential works.',
-    next: 'Run Doctor to check the stored credential before trying again.',
+    description:
+      'Agent System could not confirm stored access. Another save is not available in this session.',
+    next: 'Run Doctor to check stored access before trying again.',
   },
   unavailable: {
     icon: 'alert',
     title: 'Access could not be verified',
     description:
       'Agent System could not complete the access check. The submitted token was not saved.',
-    next: 'Check connectivity and the workspace setup. ' + retry,
+    advice: 'Check connectivity and your workspace setup.',
+    next: restart,
+  },
+  finished: {
+    icon: 'minus',
+    title: 'Enrollment finished',
+    description: 'Your completed setup steps are saved.',
+    next: 'Run Install again when you’re ready to connect.',
+  },
+  'stored-missing': {
+    icon: 'alert',
+    title: 'No stored credential found',
+    description:
+      'After an unconfirmed save, Agent System checked stored access and found no token.',
+    next: restart,
+  },
+  'stored-rejected': {
+    icon: 'alert',
+    title: 'Stored credential rejected',
+    description:
+      'After an unconfirmed save, Agent System checked stored access. Your saved token could not access all requested resources.',
+    next: restart,
   },
 } as const;
 
@@ -223,9 +257,11 @@ const pendingScript = `
 export function enrollmentPage(
   options: EnrollmentPage,
   view: EnrollmentScreen | 'entry' | 'invalid' | 'used',
+  revision?: number,
   nonce?: string,
 ) {
   const label = escapeHtml(options.label);
+  const revisionField = `<input type="hidden" name="revision" value="${revision}">`;
   let title: string;
   let content: string;
   if (view === 'entry' || view === 'invalid') {
@@ -242,11 +278,12 @@ export function enrollmentPage(
 <details><summary>Requested access <span class="workspace">${label}</span></summary><dl>${disclosure}</dl></details>
 <p>Agent System checks access before saving the token in this device’s credential store.
 <a href="https://developer.1password.com/docs/service-accounts/get-started/" target="_blank" rel="noreferrer">Create a service account</a></p>
-${view === 'invalid' ? '<p role="alert">Enter a valid service account token to try again.</p>' : ''}
-<form id="save-token" method="post" autocomplete="off">
-<label>Service account token<input name="token" type="password" autocomplete="off" required></label>
+<form id="save-token" method="post" autocomplete="off" novalidate>
+${revisionField}
+<label>Service account token<input name="token" type="password" autocomplete="off" required${view === 'invalid' ? ' aria-invalid="true" aria-describedby="token-error"' : ''}></label>
+${view === 'invalid' ? '<p id="token-error" role="alert">Enter a valid service account token to try again.</p>' : ''}
 </form>
-<form id="other-action" method="post"></form>
+<form id="other-action" method="post">${revisionField}</form>
 <div class="actions">
 <button class="primary" form="save-token" name="action" value="save">Verify and save</button>
 <button form="other-action" name="action" value="cancel">Cancel</button>
@@ -264,12 +301,22 @@ ${options.canImport ? '<button class="import" form="other-action" name="action" 
             next: 'Check your Install chat before starting another attempt.',
           }
         : results[view];
+    const actions =
+      revision === undefined
+        ? ''
+        : `<p>You can try again before your original link expires.</p>
+<form method="post" class="actions">
+${revisionField}
+<button class="primary" name="action" value="retry">Enter token again</button>
+${view === 'cancelled' ? '<button name="action" value="finish">Finish and return to chat</button>' : ''}
+</form>`;
     title = result.title;
     content = `<div class="symbol ${result.icon}">${icon(result.icon)}</div>
 <h1>${title}</h1>
 <p><strong>${label}</strong></p>
 <p>${result.description}</p>
-<div class="return">${icon('messages')}<div><strong>Return to your Install chat</strong><p>${result.next}</p></div></div>`;
+${'advice' in result ? `<p>${result.advice}</p>` : ''}
+${actions || `<div class="return">${icon('messages')}<div><strong>Return to your Install chat</strong><p>${result.next}</p></div></div>`}`;
   }
   return `<!doctype html>
 <html lang="en">
