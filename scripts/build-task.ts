@@ -1,3 +1,4 @@
+import { codexLauncherBanner } from '../agent/identity/codex-shell-launcher.ts';
 import codexOpAssets from './codex-op-assets.ts';
 import { chmod, rm } from 'node:fs/promises';
 
@@ -22,7 +23,7 @@ const results = await Promise.all([
     target: 'node',
     format: 'cjs',
     naming: 'agent-system.cjs',
-    banner: '#!/usr/bin/env node',
+    banner: codexLauncherBanner,
   }),
   Bun.build({
     entrypoints: ['manifest/public.ts'],

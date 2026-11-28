@@ -23,21 +23,15 @@ npx --yes @tanaab/codex-tools install npm:@tanaab/openclaw-agent-system --dry-ru
 npx --yes @tanaab/codex-tools install npm:@tanaab/openclaw-agent-system
 ```
 
-To install the optional shell command after installing the plugin, run:
+Run **Agent System Codex Binding** in Codex and confirm the workspace. Binding also
+places `agent-system` in a user-owned directory on PATH. If the launcher is missing
+or shadowed, run Doctor in Codex, follow its PATH guidance, and rerun Binding for
+the same workspace. You can specify a destination directory when binding.
+
+The shell command uses `codex` and Node on PATH. It follows the enabled plugin in
+`CODEX_HOME`, which defaults to `~/.codex`. From any directory, run:
 
 ```sh
-npm exec --yes --package=@tanaab/openclaw-agent-system -- agent-system install --launcher
-```
-
-The launcher uses `codex` and Node on your PATH. To choose its location, append
-`--destination /absolute/path/to/bin` for an existing directory you own. Add that
-directory to PATH yourself if needed. Select a profile with `CODEX_HOME` or put
-`--codex-home <directory>` before the command. For example:
-
-```sh
-agent-system binding preview --workspace ~/tanaab/me
-agent-system binding bind --workspace ~/tanaab/me --confirm
-agent-system install
 agent-system doctor --json
 ```
 

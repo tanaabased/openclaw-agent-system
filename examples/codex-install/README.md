@@ -51,11 +51,10 @@ cp "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml" "$root/rebound.
 # should install a shell launcher and discover the profile binding from another directory
 root="$TMPDIR/agent-system-codex-install"
 mkdir -p "$root/user-bin"
-node "$root/package/package/dist/codex/agent-system.cjs" install --launcher --destination "$root/user-bin"
 export PATH="$root/user-bin:$PATH"
 cd "$TMPDIR"
-agent-system binding inspect --json | jq -e '.status == "unbound"'
-agent-system binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.preview.manifest.agentId == "codex-example"'
+node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.launcher.code == "launcher-ready"'
+agent-system binding inspect --json | jq -e '.preview.manifest.agentId == "codex-example"'
 agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
 
 # should preview a valid workspace without persisting a binding

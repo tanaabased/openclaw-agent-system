@@ -1,3 +1,4 @@
+import { doctorStatus } from '../../core/lifecycle-presentation.ts';
 import type AgentSystemLifecycleRegistry from '../../core/lifecycle-registry.ts';
 import type AgentSystemToolRegistry from '../../api/registry.ts';
 import type { resolveToolExecutable } from '../../api/cli-runner.ts';
@@ -68,11 +69,7 @@ export default class AgentDoctorService {
     return {
       agentId: input.manifest.agent.id,
       findings,
-      status: findings.some(({ status }) => status === 'blocked')
-        ? 'blocked'
-        : findings.some(({ status }) => status === 'drift')
-          ? 'drift'
-          : 'healthy',
+      status: doctorStatus(findings),
       workspaceDir: input.workspaceDir,
     };
   }

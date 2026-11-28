@@ -87,6 +87,10 @@ function parseBindingOptions(args: string[]): BindingOptions {
   const options: BindingOptions = { allowInactive: false, confirm: false };
   for (let index = 0; index < args.length; index += 1) {
     const option = args[index];
+    if (option === '--launcher') {
+      options.launcher = true;
+      continue;
+    }
     if (option === '--confirm') {
       if (options.confirm) throw new Error('--confirm may be supplied only once');
       options.confirm = true;
@@ -97,12 +101,17 @@ function parseBindingOptions(args: string[]): BindingOptions {
       options.allowInactive = true;
       continue;
     }
-    if (option !== '--plugin-data' && option !== '--workspace') {
+    if (option !== '--plugin-data' && option !== '--workspace' && option !== '--destination') {
       throw new Error(`unsupported binding option: ${option ?? ''}`);
     }
     const value = args[index + 1];
     if (!value || value.startsWith('--')) throw new Error(`${option} requires a value`);
-    const key = option === '--plugin-data' ? 'pluginData' : 'workspace';
+    const key =
+      option === '--plugin-data'
+        ? 'pluginData'
+        : option === '--destination'
+          ? 'destination'
+          : 'workspace';
     if (options[key] !== undefined) throw new Error(`${option} may be supplied only once`);
     options[key] = value;
     index += 1;

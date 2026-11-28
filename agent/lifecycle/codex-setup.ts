@@ -1,3 +1,4 @@
+import { inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation from '../storage/codex-storage.ts';
 import { upgradeCodexConfiguration } from '../codex-configuration.ts';
@@ -253,6 +254,7 @@ export async function inspectCodexSetup(
     manifestDigest: selected.manifestDigest,
     intake,
     findings: [
+      await inspectCodexLauncher(),
       ...(await opFindings(pluginData, dependencies)),
       ...(await inspectCodexPickup(pluginData, dependencies)),
       ...(intake.storage && intake.storage.level !== 'normal'

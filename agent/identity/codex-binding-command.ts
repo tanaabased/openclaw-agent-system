@@ -1,3 +1,4 @@
+import { bindCodexLauncher } from './codex-shell-launcher.ts';
 import {
   bindCodexWorkspace,
   inspectCodexWorkspaceBinding,
@@ -9,6 +10,8 @@ import {
 export interface BindingOptions {
   allowInactive: boolean;
   confirm: boolean;
+  launcher?: boolean;
+  destination?: string;
   pluginData?: string;
   workspace?: string;
 }
@@ -48,6 +51,8 @@ function summarizePreview(preview: CodexWorkspacePreview) {
 }
 
 export async function codexBindingCommand(action: string, options: BindingOptions) {
+  if ((options.launcher || options.destination) && action !== 'bind')
+    throw new Error('launcher installation requires a confirmed bind');
   if (action === 'preview') {
     if (!options.workspace) throw new Error('--workspace is required');
     if (options.pluginData || options.confirm || options.allowInactive) {
@@ -77,7 +82,13 @@ export async function codexBindingCommand(action: string, options: BindingOption
     const result = await bindCodexWorkspace(options.pluginData, options.workspace, {
       allowInactive: options.allowInactive,
     });
-    return { ...result, preview: summarizePreview(result.preview) };
+    return {
+      ...result,
+      preview: summarizePreview(result.preview),
+      ...(result.status === 'bound' && (options.launcher || options.destination)
+        ? { launcher: await bindCodexLauncher(options.destination) }
+        : {}),
+    };
   }
   if (action === 'unbind') {
     if (options.workspace || options.allowInactive) {

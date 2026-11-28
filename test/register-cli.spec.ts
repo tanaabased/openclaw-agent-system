@@ -875,7 +875,7 @@ describe('cli/register', () => {
       install.helpInformation(),
       /including\s+required\s+session\s+dispatch\s+enrollment/u,
     );
-    assert.match(doctor.helpInformation(), /inspect agent system agent/u);
+    assert.equal(doctor.alias(), 'status');
     assert.match(
       set.helpInformation(),
       /read OP_SERVICE_ACCOUNT_TOKEN from the process environment/u,

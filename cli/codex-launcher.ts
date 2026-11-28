@@ -13,14 +13,7 @@ interface InstalledPlugin {
 }
 
 async function main(args: string[]) {
-  let home = process.env.CODEX_HOME || join(homedir(), '.codex');
-  if (args[0] === '--codex-home') {
-    args.shift();
-    const value = args.shift();
-    if (!value || value.startsWith('-')) throw new Error('--codex-home requires a directory');
-    home = value;
-  }
-  home = resolve(home);
+  const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
   const env = { ...process.env, CODEX_HOME: home };
   let installed: InstalledPlugin[];
   try {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -506,15 +507,21 @@ try {
     const metadata = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
     const packaged = join(packageRoot, metadata.bin['agent-system']);
     const cli = join(bin, 'agent-system');
-    const installation = await run(
-      process.execPath,
-      [packaged, 'install', '--launcher', '--json'],
-      options,
-    );
-    assert.equal(JSON.parse(installation.output).path, cli);
+    const workspace = join(home, 'workspace');
+    await mkdir(workspace);
+    await writeFile(join(workspace, 'agent.yaml'), 'schema-version: 1\nagent: {id: example}\n');
+    const bind = ['binding', 'bind', '--workspace', workspace, '--confirm', '--json'];
+    const npmBin = join(temporaryRoot, 'npm-exec', 'node_modules', '.bin');
+    await mkdir(npmBin, { recursive: true });
+    await symlink(packaged, join(npmBin, 'agent-system'));
+    const installation = await run(process.execPath, [packaged, ...bind], {
+      ...options,
+      env: { ...options.env, PATH: npmBin + ':' + options.env.PATH },
+    });
+    assert.equal(JSON.parse(installation.output).launcher.path, cli);
     assert.equal((await run(cli, ['--version'], options)).output.trim(), manifest.version);
     const binding = await run(cli, ['binding', 'inspect', '--json'], options);
-    assert.equal(JSON.parse(binding.output).status, 'unbound');
+    assert.equal(JSON.parse(binding.output).status, 'bound');
     assert.equal(
       JSON.parse(binding.output).path,
       join(home, 'plugins/data/agent-system-local/workspace-binding.json'),
@@ -524,11 +531,66 @@ try {
     await mkdir(conflict, { mode: 0o700 });
     const unrelated = join(conflict, 'agent-system');
     await writeFile(unrelated, '#!/bin/sh\nexit 9\n', { mode: 0o755 });
-    await assert.rejects(
-      run(cli, ['install', '--launcher', '--destination', conflict], options),
-      /destination already exists/,
+    const collided = JSON.parse(
+      (await run(cli, [...bind, '--destination', conflict], options)).output,
+    );
+    assert.equal(collided.status, 'bound');
+    assert.equal(collided.launcher.code, 'launcher-install-failed');
+    assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
+
+    await rm(cli);
+    const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
+    const data = join(home, 'plugins/data/agent-system-local');
+    const inspect = async () =>
+      JSON.parse(
+        (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], options))
+          .output,
+      );
+    assert.ok(
+      (await inspect()).findings.some(
+        (finding: { code: string }) => finding.code === 'launcher-missing',
+      ),
+    );
+    await assert.rejects(access(cli));
+    await run(
+      process.execPath,
+      [
+        runtime,
+        'binding',
+        'bind',
+        '--plugin-data',
+        data,
+        '--workspace',
+        workspace,
+        '--confirm',
+        '--launcher',
+      ],
+      options,
+    );
+    assert.ok(
+      (await inspect()).findings.some(
+        (finding: { code: string }) => finding.code === 'launcher-ready',
+      ),
+    );
+    const shadowed = {
+      ...options,
+      env: { ...options.env, PATH: conflict + ':' + options.env.PATH },
+    };
+    const report = JSON.parse(
+      (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], shadowed))
+        .output,
+    );
+    assert.ok(
+      report.findings.some(
+        (finding: { code: string; message: string }) =>
+          finding.code === 'launcher-shadowed' && finding.message.includes(unrelated),
+      ),
     );
     assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
+    await chmod(cli, 0o600);
+    const repaired = JSON.parse((await run(process.execPath, [packaged, ...bind], options)).output);
+    assert.equal(repaired.launcher.code, 'launcher-ready');
+    assert.deepEqual(repaired.binding, JSON.parse(binding.output).binding);
 
     const upgraded = join(cache, 'next-version');
     await mkdir(join(upgraded, '.codex-plugin'), { recursive: true });
@@ -710,7 +772,9 @@ try {
       (await setup('inspect', '--plugin-data', pluginData)).output,
     ) as { findings?: Array<{ code?: string; stepId?: string }> };
     assert.deepEqual(
-      setupInspection.findings?.map(({ code, stepId }) => ({ code, stepId })),
+      setupInspection.findings
+        ?.filter((item) => !item.code?.startsWith('launcher-'))
+        .map(({ code, stepId }) => ({ code, stepId })),
       [
         { code: 'setup-drift', stepId: 'shared' },
         { code: 'setup-not-applicable', stepId: 'openclaw-only' },
