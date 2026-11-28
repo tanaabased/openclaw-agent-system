@@ -40,7 +40,8 @@ openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE"
 openclaw-aimock prepare --scenario openclaw-issue-pickup
 openclaw config set models.mode merge
 openclaw config set memory.search.enabled false --strict-json
-openclaw config set skills.workshop.autonomous.mode off
+openclaw config set plugins.entries.skill-workshop.config.autonomous.mode off
+openclaw config get plugins.entries.skill-workshop.config.autonomous.mode --json | jq -e '. == "off"'
 openclaw config set plugins.entries.memory-core.config.dreaming.enabled false --strict-json
 openclaw config set plugins.entries.codex.config.appServer.args '["-c","openai_base_url=\"http://127.0.0.1:4010/v1\"","app-server","--listen","stdio://"]' --strict-json
 mkdir -p "$HOME/.ssh"

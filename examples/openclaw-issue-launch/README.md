@@ -33,7 +33,8 @@ same-repository draft PR through an authorized update to that original PR.
 # should prepare the packed plugin and strict manual-launch fixture
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --needs-ssh-key --yolo
 openclaw-aimock prepare --scenario openclaw-issue-launch
-openclaw config set skills.workshop.autonomous.mode off
+openclaw config set plugins.entries.skill-workshop.config.autonomous.mode off
+openclaw config get plugins.entries.skill-workshop.config.autonomous.mode --json | jq -e '. == "off"'
 openclaw config set plugins.entries.memory-core.config.dreaming.enabled false --strict-json
 
 # should prepare the isolated ssh fixture and run-specific key title
