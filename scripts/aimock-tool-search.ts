@@ -102,6 +102,23 @@ export function normalizeToolSearchRequest(
       (message.tool_calls ?? []).map((call) => [call.id, call] as const),
     ),
   );
+  // A clipped earlier result cannot serve as execution evidence. Do not ignore
+  // the latest result or malformed envelopes without a host clipping marker.
+  const lastResult = messages.findLastIndex(({ role }) => role === 'tool');
+  const clippedHistory = new Set(
+    messages
+      .slice(0, Math.max(0, lastResult))
+      .flatMap(({ role, tool_call_id, content }) =>
+        role === 'tool' &&
+        tool_call_id &&
+        calls.get(tool_call_id)?.function.name === dispatch &&
+        /^⚠️ \[\.\.\. middle content omitted — showing head and tail \.\.\.\]$/mu.test(
+          getTextContent(content) ?? '',
+        )
+          ? [tool_call_id]
+          : [],
+      ),
+  );
   function unwrap(callId: string, argumentText: string, content: string) {
     const args = parse(argumentText);
     const name = discoveredIds.get(String(args.id));
@@ -172,10 +189,15 @@ export function normalizeToolSearchRequest(
     messages: request.messages.flatMap((message, index) => {
       // openclaw may truncate old tool envelopes; retain them as context, not execution proof.
       if (index < historyLength) return [message];
-      if (message.role === 'tool' && message.tool_call_id?.startsWith(discoveryPrefix)) return [];
+      if (
+        message.role === 'tool' &&
+        (message.tool_call_id?.startsWith(discoveryPrefix) ||
+          clippedHistory.has(message.tool_call_id ?? ''))
+      )
+        return [];
       if (message.role === 'assistant') {
         const toolCalls = message.tool_calls?.filter(
-          (call) => !call.id.startsWith(discoveryPrefix),
+          (call) => !call.id.startsWith(discoveryPrefix) && !clippedHistory.has(call.id),
         );
         if (message.tool_calls?.length && !toolCalls?.length) return [];
         return [

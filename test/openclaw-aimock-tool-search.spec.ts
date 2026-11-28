@@ -334,6 +334,20 @@ describe('scripts/aimock-tool-search', () => {
     assert.equal(normalized.messages.at(-2)!.tool_calls![0]!.function.name, 'read');
     assert.equal(normalized.messages.at(-1)!.content, 'current result');
 
+    const clippedHistory = structuredClone(input);
+    clippedHistory.messages.at(-1)!.content = truncated;
+    append(
+      clippedHistory,
+      { toolCalls: [{ ...call.toolCalls[0]!, id: 'call_later_read' }] },
+      {
+        tool: { id: 'openclaw:read', name: 'read' },
+        result: { content: [{ type: 'text', text: 'later verified result' }] },
+      },
+    );
+    const afterClipping = normalizeToolSearchRequest(clippedHistory).messages;
+    assert.equal(afterClipping.at(-1)!.content, 'later verified result');
+    assert.ok(!afterClipping.slice(history.length).some((m) => m.tool_call_id === 'call_read'));
+
     const missingDiscovery = structuredClone(input);
     missingDiscovery.messages.splice(history.length + 1, 2);
     assert.throws(() => normalizeToolSearchRequest(missingDiscovery), /discovered tool/u);

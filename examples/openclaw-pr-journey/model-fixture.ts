@@ -248,7 +248,9 @@ export function nativePlanResponse(
   if (obstacle) return obstacle;
   assert.equal(composed.status, 'composition-ready');
   const skill = (composed.selection as { skill: { path: string } }).skill;
-  if (!skillRead) return call('plan-reply-skill', 'read', { path: skill.path });
+  // The fixture authors a fixed candidate; it only needs to verify the selected skill is readable.
+  // Keep this result small so host history projection retains the wrapped read envelope.
+  if (!skillRead) return call('plan-reply-skill', 'read', { path: skill.path, limit: 12 });
   const candidate = result('native-plan-candidate');
   if (!candidate)
     return dispatch('native-plan-candidate', {

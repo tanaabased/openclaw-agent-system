@@ -199,11 +199,17 @@ const fixtures: Fixture[] = [
     match: {
       model: /^gpt-5\.4-nano$/u,
       hasToolResult: true,
-      predicate: (request) =>
-        traceOpenClawAIMockToolResults('openclaw-runtimes', request.messages, [
+      predicate: (request) => {
+        const failure = codexExecResult(request)?.text.match(
+          /^Runtime probe failed at (resolve-fixture-root|check-runtime-environment|read-managed-git-identity|verify-managed-git-identity|verify-cross-agent-denial|verify-operator-command-denial|verify-no-approval-side-effects|write-verification-receipt) \(exit ([0-9]{1,3})\)\r?$/mu,
+        );
+        if (failure)
+          process.stderr.write(`Runtime probe failed at ${failure[1]} (exit ${failure[2]})\n`);
+        return traceOpenClawAIMockToolResults('openclaw-runtimes', request.messages, [
           { id: codexExecCall, name: 'exec_command' },
           ...codexPollCalls.map((id) => ({ id, name: 'write_stdin' })),
-        ]),
+        ]);
+      },
     },
     response: {},
   },

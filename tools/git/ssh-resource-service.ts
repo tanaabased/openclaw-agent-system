@@ -184,6 +184,7 @@ export default class GitSshResourceService {
       if (failure) throw failure;
     };
 
+    let stage = 'resolve SSH helpers';
     try {
       if (!request.authentication && !request.signing) {
         throw new Error('no SSH resources requested');
@@ -202,6 +203,7 @@ export default class GitSshResourceService {
         resolveEnvironment: scope.resolveEnvironment,
         workspaceDir: scope.workspaceDir,
       };
+      stage = 'load configured key sources';
       const authenticationKeys = request.authentication
         ? await this.#loadPrivateKeys(request.authentication.privateKeys, sourceContext)
         : [];
@@ -211,6 +213,7 @@ export default class GitSshResourceService {
       if (request.signing && signingKeys.length !== 1) {
         throw new Error('signing source returned an unexpected key count');
       }
+      stage = 'prepare private temporary directory';
       const resourceDirectory = this.#dependencies.createTemporaryDirectory
         ? await this.#dependencies.createTemporaryDirectory()
         : await mkdtemp(join(tmpdir(), 'as-ssh-'));
@@ -251,6 +254,7 @@ export default class GitSshResourceService {
       let authenticationPublicKeys: string[] = [];
       if (request.authentication) {
         const requestedSocketPath = join(resourceDirectory, 'a');
+        stage = 'start authentication agent';
         authenticationAgent = await this.#startAgent({
           environment,
           executable: sshAgent,
@@ -262,6 +266,7 @@ export default class GitSshResourceService {
           ...environment,
           SSH_AUTH_SOCK: authenticationSocketPath,
         };
+        stage = 'load authentication keys';
         await addPrivateKeys(authenticationKeys, authenticationEnvironment);
         authenticationPublicKeys = await listPublicKeys(authenticationEnvironment);
       }
@@ -269,6 +274,7 @@ export default class GitSshResourceService {
       let signingSocketPath: string | undefined;
       if (request.signing) {
         const requestedSocketPath = join(resourceDirectory, 's');
+        stage = 'start signing agent';
         signingAgent = await this.#startAgent({
           environment,
           executable: sshAgent,
@@ -277,10 +283,12 @@ export default class GitSshResourceService {
         });
         signingSocketPath = signingAgent.socketPath;
         const signingEnvironment = { ...environment, SSH_AUTH_SOCK: signingSocketPath };
+        stage = 'load signing key';
         await addPrivateKeys(signingKeys, signingEnvironment);
         const keys = await listPublicKeys(signingEnvironment);
         if (keys.length !== 1) throw new Error('signing agent returned an unexpected key count');
       }
+      stage = 'write private SSH configuration';
       const identityPaths: string[] = [];
       for (const [index, publicKey] of authenticationPublicKeys.entries()) {
         const path = join(resourceDirectory, `k${index}.pub`);
@@ -352,7 +360,7 @@ export default class GitSshResourceService {
       if (error instanceof AgentSystemToolError) throw error;
       throw new AgentSystemToolError(
         'credential_unavailable',
-        'Git SSH authentication or signing resources could not be prepared.',
+        `Git SSH resources could not be prepared (failed to ${stage}).`,
       );
     }
   }
