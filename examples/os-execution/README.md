@@ -37,6 +37,7 @@ mkdir -p "$TMPDIR/os execution"
 cp -R "$GITHUB_WORKSPACE/examples/os-execution/source" "$TMPDIR/os execution/source"
 cp -R "$GITHUB_WORKSPACE/examples/os-execution/peer" "$TMPDIR/os execution/peer"
 cd "$TMPDIR/os execution/source"
+pwd -P > .fixture-expected-cwd
 openclaw agent-system install
 cd "$TMPDIR/os execution/peer"
 openclaw agent-system install

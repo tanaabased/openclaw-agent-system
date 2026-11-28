@@ -37,13 +37,16 @@ function controls(request: ChatCompletionRequest): boolean {
   return !!searchTool(request) && !!dispatcher(request);
 }
 
-function currentMessages(request: ChatCompletionRequest) {
-  return request.messages.slice(
-    Math.max(
-      0,
-      request.messages.findLastIndex((message) => message.role === 'user'),
-    ),
+function isTurnInput(message: ChatCompletionRequest['messages'][number]) {
+  if (message.role !== 'user') return false;
+  const text = getTextContent(message.content)?.trimStart() ?? '';
+  return !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
+    text.startsWith(prefix),
   );
+}
+
+function currentMessages(request: ChatCompletionRequest) {
+  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isTurnInput)));
 }
 
 function discoveryResult(request: ChatCompletionRequest) {
@@ -241,7 +244,7 @@ export default function withToolSearch(scenario: OpenClawAIMockScenario): OpenCl
     response: (request) => ({
       toolCalls: [
         {
-          id: `${discoveryPrefix}${request.messages.filter((message) => message.role === 'user').length}`,
+          id: `${discoveryPrefix}${request.messages.filter(isTurnInput).length}`,
           name: searchTool(request)!,
           arguments: JSON.stringify({ queries: names.map((query) => ({ query, limit: 1 })) }),
         },

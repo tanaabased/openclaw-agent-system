@@ -323,8 +323,14 @@ describe('scripts/aimock-tool-search', () => {
       tool: { id: 'openclaw:read', name: 'read' },
       result: { content: [{ type: 'text', text: 'current result' }] },
     });
+    input.messages.push({
+      role: 'user',
+      content: 'OpenClaw runtime context:\nCurrent runtime facts.\nEnd OpenClaw runtime context.',
+    });
     const normalized = normalizeToolSearchRequest(input);
     assert.deepEqual(normalized.messages.slice(0, history.length), history);
+    assert.equal(normalized.messages.pop()?.role, 'user');
+    input.messages.pop();
     assert.equal(normalized.messages.at(-2)!.tool_calls![0]!.function.name, 'read');
     assert.equal(normalized.messages.at(-1)!.content, 'current result');
 

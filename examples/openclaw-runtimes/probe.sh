@@ -7,8 +7,8 @@ case "$runtime" in
   codex)
     expected='Runtime Codex <runtime-codex@example.invalid>'
     peer=openclaw
-    test -n "$CODEX_HOME"
-    test -n "$CODEX_THREAD_ID"
+    : "${CODEX_HOME:?hosted Codex exec did not receive CODEX_HOME}"
+    : "${CODEX_THREAD_ID:?hosted Codex exec did not receive CODEX_THREAD_ID}"
     ;;
   openclaw)
     expected='Runtime OpenClaw <runtime-openclaw@example.invalid>'
