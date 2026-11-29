@@ -22,7 +22,9 @@ describe('declared tool execution', () => {
       spawnSync(
         process.execPath,
         [
-          resolve('dist/codex/codex-runtime.js'),
+          '--import',
+          'tsx',
+          resolve('agent/codex-runtime.ts'),
           'operator',
           '--plugin-data',
           data,
