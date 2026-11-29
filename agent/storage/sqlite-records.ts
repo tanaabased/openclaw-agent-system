@@ -28,7 +28,13 @@ function match(table: SQLiteTable, filter: object, exact: boolean) {
   return and(
     ...fields.map(([name, value]) => {
       const column = columns.find(([field]) => field === name)?.[1];
-      if (!column || typeof value !== 'string' || !value) throw new Error('invalid storage key');
+      if (
+        !column ||
+        (name === 'position'
+          ? !Number.isSafeInteger(value) || value < 0
+          : typeof value !== 'string' || !value)
+      )
+        throw new Error('invalid storage key');
       return eq(column, value);
     }),
   );

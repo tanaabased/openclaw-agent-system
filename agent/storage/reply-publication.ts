@@ -20,9 +20,20 @@ export function stageReplyPublications(shared: DatabaseSync, agent: DatabaseSync
       add.run(key.publisher, key.target);
     }
   }
-  if (table.get('reply_drafts'))
-    collect(`SELECT value ->> '$.authorNodeId' AS publisher, value ->> '$.publication' AS publication
+  if (table.get('reply_drafts')) {
+    // Installation and agent databases may reach this migration in either order.
+    if (
+      agent
+        .prepare("SELECT 1 FROM pragma_table_info('reply_drafts') WHERE name='author_node_id'")
+        .get()
+    )
+      collect(
+        'SELECT author_node_id AS publisher, publication FROM reply_drafts WHERE attempted=1 OR receipt_node_id IS NOT NULL',
+      );
+    else
+      collect(`SELECT value ->> '$.authorNodeId' AS publisher, value ->> '$.publication' AS publication
       FROM reply_drafts WHERE value ->> '$.attempted' = 1 OR value ->> '$.receipt' IS NOT NULL`);
+  }
   if (table.get('dispatch_state'))
     collect(`SELECT effect.value ->> '$.accountId' AS publisher, effect.value ->> '$.publication' AS publication
       FROM dispatch_state, json_each(dispatch_state.value, '$.retirementEffects') effect

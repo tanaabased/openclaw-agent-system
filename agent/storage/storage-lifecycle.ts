@@ -1,3 +1,5 @@
+import type { ReplyDraft as Draft } from '../tasks/feedback/reply-store.ts';
+import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { DirectEntry } from './local-operation-rows.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
@@ -36,7 +38,7 @@ export interface StorageDatabase extends StorageSchema {
 }
 
 type DirectRow = AgentRows['directEntries'];
-type Draft = AgentRows['replyDrafts']['value'];
+
 export interface SessionStorage {
   workflowLockPath(family: AgentLockFamily, scope: string): string;
   hasReplyPublication(draft: Pick<Draft, 'authorNodeId' | 'publication'>): Promise<boolean>;
@@ -108,8 +110,9 @@ export interface BoundStorage {
         resetOwner: boolean,
         change: (current?: IntakeState) => { state?: IntakeState; result: T },
       ): Promise<T>;
+      saveNotificationReset(record: NotificationResetRecord): Promise<void>;
       beginNotificationReset(
-        record: AgentRows['notificationResets']['value'],
+        record: NotificationResetRecord,
         expected: IntakeState | undefined,
       ): Promise<void>;
       clearIntake(scope: string): Promise<void>;

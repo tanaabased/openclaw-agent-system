@@ -1,3 +1,4 @@
+import { Value } from 'typebox/value';
 import {
   directRow,
   directValue,
@@ -9,6 +10,19 @@ import {
   sidebarValue,
   type DirectEntry,
 } from './local-operation-rows.ts';
+import {
+  draftRow,
+  draftValue,
+  claimRow,
+  claimValue,
+  resetRow,
+  resourceRow,
+} from './recovery-rows.ts';
+import { draftSchema, type ReplyDraft } from '../tasks/feedback/reply-store.ts';
+import {
+  notificationResetSchema,
+  type NotificationResetRecord,
+} from '../notification-reset-state.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import {
   intakeRecordRow,
@@ -46,7 +60,7 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
@@ -74,6 +88,7 @@ import {
   intakeRecords,
   intakeState,
   notificationResets,
+  notificationResetResources,
 } from './schema.ts';
 import {
   assignmentClaims,
@@ -81,7 +96,10 @@ import {
   managedRepositories,
   sidebarPlacements,
 } from './installation-schema.ts';
-import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
+import {
+  assignmentClaimSchema,
+  type AssignmentClaimState,
+} from '../tasks/dispatch/assignment-claim-store.ts';
 import type {
   BoundStorage,
   SidebarPlacementChange,
@@ -96,6 +114,52 @@ import {
   type AgentSystemLifecycleFinding,
   type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
+
+// Check the complete legacy records before splitting them. The runtime validators also cover
+// retained receipts and recovery payloads that SQLite would otherwise copy without inspecting.
+function checkRecoveryMigration(client: DatabaseSync, pending: readonly { name: string }[]) {
+  function check(
+    table: 'reply_drafts' | 'notification_resets' | 'assignment_claims',
+    code: string,
+    valid: (row: Record<string, unknown>, value: unknown) => boolean,
+  ) {
+    if (!client.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))
+      return;
+    for (const row of client.prepare(`SELECT * FROM ${table}`).iterate()) {
+      let value: unknown;
+      try {
+        value = JSON.parse(String(row.value));
+      } catch {
+        value = undefined;
+      }
+      if (!valid(row, value))
+        throw new AgentSystemLifecycleError(
+          table === 'assignment_claims' ? 'agent-system-storage' : 'agent-storage',
+          code,
+          `invalid legacy ${table} record (${[row.scope && 'scope=' + row.scope, row.id && 'id=' + row.id].filter(Boolean).join(', ')})`,
+        );
+    }
+  }
+  if (pending.some((m) => m.name.endsWith('_extract-replies-and-notification-resets'))) {
+    check(
+      'reply_drafts',
+      'reply-state-invalid',
+      (row, value) => Value.Check(draftSchema, value) && value.id === row.id,
+    );
+    check(
+      'notification_resets',
+      'notification-reset-state-invalid',
+      (row, value) => Value.Check(notificationResetSchema, value) && value.scope === row.scope,
+    );
+  }
+  if (pending.some((m) => m.name.endsWith('_extract-assignment-claims')))
+    check(
+      'assignment_claims',
+      'assignment-claim-state-invalid',
+      (row, value) =>
+        Value.Check(assignmentClaimSchema, value) && /^[a-f0-9]{64}$/.test(String(row.id)),
+    );
+}
 
 class SqliteDatabase {
   readonly path: string;
@@ -391,6 +455,7 @@ class SqliteDatabase {
       try {
         const pending = this.pendingMigrations(client);
         this.checkWorkflowRecords(client);
+        checkRecoveryMigration(client, pending);
         if (pending.length)
           return {
             component,
@@ -451,6 +516,7 @@ class SqliteDatabase {
         db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
         const remaining = this.pendingMigrations(db.$client);
         this.checkWorkflowRecords(db.$client);
+        checkRecoveryMigration(db.$client, remaining);
         if (remaining.length) migrate(db, { migrationsFolder: this.migrationsFolder });
       } else this.checkWorkflowRecords(db.$client);
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
@@ -565,6 +631,30 @@ function saveOrderedRows(
       .run();
 }
 
+function saveResetResources(tx: Transaction, record: NotificationResetRecord) {
+  const table = notificationResetResources;
+  const scopeKey = eq(table.scope, record.scope);
+  const stored = new Map(
+    tx
+      .select()
+      .from(table)
+      .where(scopeKey)
+      .all()
+      .map((row) => [row.position, row]),
+  );
+  for (const [position, resource] of record.resources.entries()) {
+    const row = resourceRow(record.scope, position, resource);
+    if (!isDeepStrictEqual(row, stored.get(position)))
+      tx.insert(table)
+        .values(row)
+        .onConflictDoUpdate({ target: [table.scope, table.position], set: row })
+        .run();
+  }
+  tx.delete(table)
+    .where(and(scopeKey, gte(table.position, record.resources.length)))
+    .run();
+}
+
 class SqliteAgentStore extends SqliteDatabase {
   constructor(
     location: SqliteInstallation,
@@ -627,9 +717,7 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  hasReplyPublication(
-    draft: Pick<AgentRows['replyDrafts']['value'], 'authorNodeId' | 'publication'>,
-  ) {
+  hasReplyPublication(draft: Pick<ReplyDraft, 'authorNodeId' | 'publication'>) {
     return this.shared.hasReplyPublication(
       replyPublicationKey(draft.authorNodeId, draft.publication),
     );
@@ -770,18 +858,13 @@ class SqliteAgentStore extends SqliteDatabase {
 
   async readReplies(scope: string) {
     const { replyDrafts } = await this.read({ replyDrafts: { scope } });
-    return replyDrafts
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(({ id, value }) => {
-        if (value?.id !== id) throw new Error('reply-state-invalid');
-        return value;
-      });
+    return replyDrafts.sort((a, b) => a.id.localeCompare(b.id)).map(draftValue);
   }
 
   saveReplies(
     scope: string,
     expected: ReadonlyMap<string, string>,
-    changed: AgentRows['replyDrafts']['value'][],
+    changed: ReplyDraft[],
     removed: string[],
     checkSelection: boolean,
   ) {
@@ -820,7 +903,12 @@ class SqliteAgentStore extends SqliteDatabase {
             : ids.filter((id) => expected.has(id)).length;
           if (
             rows.length !== expectedCount ||
-            rows.some(({ id, value }) => expected.get(id) !== JSON.stringify(value))
+            rows.some((row) => {
+              const before = expected.get(row.id);
+              return (
+                before === undefined || !isDeepStrictEqual(draftValue(row), JSON.parse(before))
+              );
+            })
           )
             throw new Error('reply-draft-conflict');
           for (const { action, publisher, target } of publications) {
@@ -839,11 +927,12 @@ class SqliteAgentStore extends SqliteDatabase {
             }
           }
           for (const value of changed) {
+            const row = draftRow(scope, value);
             tx.insert(replyDrafts)
-              .values({ scope, id: value.id, value })
+              .values(row)
               .onConflictDoUpdate({
                 target: [replyDrafts.scope, replyDrafts.id],
-                set: { value },
+                set: row,
               })
               .run();
           }
@@ -975,17 +1064,32 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  beginNotificationReset(
-    record: AgentRows['notificationResets']['value'],
-    expected: IntakeState | undefined,
-  ) {
+  saveNotificationReset(record: NotificationResetRecord) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const row = resetRow(record);
+          tx.insert(notificationResets)
+            .values(row)
+            .onConflictDoUpdate({ target: notificationResets.scope, set: row })
+            .run();
+          saveResetResources(tx, record);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  beginNotificationReset(record: NotificationResetRecord, expected: IntakeState | undefined) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
           if (!isDeepStrictEqual(readIntake(tx, record.scope), expected))
             throw new Error('notification-reset-preview-changed');
-          tx.insert(notificationResets).values({ scope: record.scope, value: record }).run();
+          tx.insert(notificationResets).values(resetRow(record)).run();
+          saveResetResources(tx, record);
         },
         { behavior: 'immediate' },
       ),
@@ -1142,7 +1246,7 @@ class SqliteInstallationStore extends SqliteDatabase {
             if (!before && after) {
               const inserted = tx
                 .insert(assignmentClaims)
-                .values({ id, value: after })
+                .values(claimRow(id, after))
                 .onConflictDoNothing()
                 .run();
               if (!inserted.changes) throw new Error('claim-checkpoint-conflict');
@@ -1151,9 +1255,9 @@ class SqliteInstallationStore extends SqliteDatabase {
 
             const key = eq(assignmentClaims.id, id);
             const current = tx.select().from(assignmentClaims).where(key).get();
-            if (!current || !isDeepStrictEqual(current.value, before))
+            if (!current || !isDeepStrictEqual(claimValue(current), before))
               throw new Error('claim-checkpoint-conflict');
-            if (after) tx.update(assignmentClaims).set({ value: after }).where(key).run();
+            if (after) tx.update(assignmentClaims).set(claimRow(id, after)).where(key).run();
             else tx.delete(assignmentClaims).where(key).run();
           }
         },

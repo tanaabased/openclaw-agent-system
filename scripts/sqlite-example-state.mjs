@@ -1,9 +1,11 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { draftValue } from '../agent/storage/recovery-rows.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/node-sqlite';
 import { eq } from 'drizzle-orm';
 import {
+  replyDrafts,
   intakeRecords,
   intakeState,
   dispatchRecords,
@@ -30,8 +32,8 @@ export function readExampleState(kind, stateRoot) {
     const db = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
     try {
       if (kind === 'replies') {
-        for (const row of db.prepare('SELECT value FROM reply_drafts ORDER BY rowid').all())
-          result.push(JSON.parse(row.value));
+        for (const row of drizzle({ client: db }).select().from(replyDrafts).all())
+          result.push(draftValue(row));
         continue;
       }
       if (!['intake', 'dispatch', 'provider'].includes(kind))

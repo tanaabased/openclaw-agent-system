@@ -14,7 +14,10 @@ import type { RegistrationPayload } from './automation-rows.ts';
 import type { ThreadRecord } from '../automations/automation-threads.ts';
 import type { Ledger as CodexAutomationLedger } from '../automations/codex-automation-snapshot.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
-import type { NotificationResetRecord } from '../notification-reset-state.ts';
+import type {
+  NotificationResetRecord,
+  NotificationResetResource,
+} from '../notification-reset-state.ts';
 import type { ImplementationEntry } from '../tasks/implementation/implementation-entry-state.ts';
 import type { NativeRetirementEntry } from '../tasks/retirement/native-retirement.ts';
 import type { StoredPathProjection } from '../../paths/projection-store.ts';
@@ -29,9 +32,39 @@ function recordColumns<Value>() {
   };
 }
 
-export const replyDrafts = sqliteTable('reply_drafts', recordColumns<ReplyDraft>(), (table) => [
-  primaryKey({ columns: [table.scope, table.id] }),
-]);
+export const replyDrafts = sqliteTable(
+  'reply_drafts',
+  {
+    scope: text().notNull(),
+    id: text().notNull(),
+    turnId: text('turn_id').notNull(),
+    inputId: text('input_id').notNull(),
+    authorLogin: text('author_login').notNull(),
+    authorNodeId: text('author_node_id').notNull(),
+    ownerId: text('owner_id'),
+    publication: text(),
+    attempted: integer({ mode: 'boolean' }),
+    receiptNodeId: text('receipt_node_id'),
+    receiptDatabaseId: integer('receipt_database_id'),
+    value: text({ mode: 'json' })
+      .$type<
+        Omit<
+          ReplyDraft,
+          | 'id'
+          | 'turnId'
+          | 'inputId'
+          | 'authorLogin'
+          | 'authorNodeId'
+          | 'ownerId'
+          | 'publication'
+          | 'attempted'
+          | 'receipt'
+        >
+      >()
+      .notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.scope, table.id] })],
+);
 
 function scopedState<Value>(name: string) {
   return sqliteTable(
@@ -119,7 +152,53 @@ export const dispatchState = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.scope] })],
 );
-export const notificationResets = scopedState<NotificationResetRecord>('notification_resets');
+export const notificationResets = sqliteTable('notification_resets', {
+  scope: text().primaryKey().notNull(),
+  resetId: text('reset_id').notNull(),
+  runtime: text({ enum: ['codex', 'openclaw'] }).notNull(),
+  agentId: text('agent_id').notNull(),
+  workspace: text().notNull(),
+  phase: text().$type<NotificationResetRecord['phase']>().notNull(),
+  purge: integer({ mode: 'boolean' }).notNull(),
+  fresh: integer({ mode: 'boolean' }),
+  createdAt: integer('created_at').notNull(),
+  baselineAt: integer('baseline_at'),
+  value: text({ mode: 'json' })
+    .$type<
+      Omit<
+        NotificationResetRecord,
+        | 'scope'
+        | 'id'
+        | 'runtime'
+        | 'agentId'
+        | 'workspace'
+        | 'phase'
+        | 'purge'
+        | 'fresh'
+        | 'createdAt'
+        | 'baselineAt'
+        | 'resources'
+      >
+    >()
+    .notNull(),
+});
+export const notificationResetResources = sqliteTable(
+  'notification_reset_resources',
+  {
+    scope: text()
+      .notNull()
+      .references(() => notificationResets.scope, { onDelete: 'cascade' }),
+    position: integer().notNull(),
+    resourceId: text('resource_id').notNull(),
+    kind: text().$type<NotificationResetResource['kind']>().notNull(),
+    state: text().$type<NotificationResetResource['state']>().notNull(),
+    identity: text().notNull(),
+    value: text({ mode: 'json' })
+      .$type<Omit<NotificationResetResource, 'id' | 'kind' | 'state' | 'identity'>>()
+      .notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope, t.position] })],
+);
 export const githubIdentityPins = sqliteTable(
   'github_identity_pins',
   {

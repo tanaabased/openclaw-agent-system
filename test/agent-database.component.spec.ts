@@ -1,3 +1,8 @@
+import NotificationResetStore, {
+  type NotificationResetRecord,
+} from '../agent/notification-reset-state.ts';
+import { claimValue } from '../agent/storage/recovery-rows.ts';
+import { automationHash } from '../agent/automation-hash.ts';
 import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
@@ -28,6 +33,26 @@ function bind(root: string, agentId: string, schemas = schemaRoot) {
     },
     agentId,
   );
+}
+
+function sampleDraft(id = 'a'.repeat(64)) {
+  return {
+    id,
+    turnId: 'turn',
+    inputId: 'input',
+    target: '{}',
+    privateText: 'keep me',
+    authorNodeId: 'U_owner',
+    authorLogin: 'owner',
+    configuration: 'b'.repeat(64),
+    selection: {
+      version: 1 as const,
+      requestedSkill: 'reply',
+      defaultSkill: true,
+      skill: { name: 'reply', path: '/reply', scope: 'fixture', digest: 'b'.repeat(64) },
+      observedAt: 1,
+    },
+  };
 }
 
 function sampleIntake(agentId: string, checkpoint: number): IntakeState {
@@ -389,8 +414,8 @@ describe('agent database', () => {
     try {
       db.prepare('INSERT INTO reply_drafts VALUES (?, ?, ?)').run(
         'chat',
-        'draft',
-        '{"body":"keep me"}',
+        sampleDraft().id,
+        JSON.stringify(sampleDraft()),
       );
     } finally {
       db.close();
@@ -405,10 +430,7 @@ describe('agent database', () => {
     assert.equal((await database.inspect()).status, 'healthy');
     const upgraded = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal(
-        upgraded.prepare('SELECT value FROM reply_drafts').get()?.value,
-        '{"body":"keep me"}',
-      );
+      assert.deepEqual(await database.readReplies('chat'), [sampleDraft()]);
       assert.equal(
         upgraded.prepare('SELECT count(*) AS n FROM automation_registrations').get()?.n,
         0,
@@ -500,8 +522,13 @@ describe('agent database', () => {
     await bind(root, 'first', oldSchemas).installation.install();
     const first = bind(root, 'first');
     const second = bind(root, 'second');
-    await first.agent.install();
-    await second.agent.install();
+    for (const name of await readdir(join(schemaRoot, 'migrations'))) {
+      if (!name.endsWith('_extract-replies-and-notification-resets'))
+        await cp(join(schemaRoot, 'migrations', name), join(oldSchemas, 'migrations', name), {
+          recursive: true,
+        });
+    }
+    for (const name of ['first', 'second']) await bind(root, name, oldSchemas).agent.install();
     const publication = (id: string) =>
       JSON.stringify({
         item: { lifecycleId: 'issue', repositoryNodeId: 'R_fixture', number: 1 },
@@ -522,12 +549,18 @@ describe('agent database', () => {
         }))
           add.run(
             'scope',
-            id,
-            JSON.stringify({ ...state, authorNodeId: publisher, publication: publication(id) }),
+            automationHash(id),
+            JSON.stringify({
+              ...sampleDraft(automationHash(id)),
+              ...state,
+              authorNodeId: publisher,
+              publication: publication(name + id),
+            }),
           );
         db.prepare('INSERT INTO dispatch_state(scope,value) VALUES (?, ?)').run(
           'scope',
           JSON.stringify({
+            scope: 'scope',
             retirementEffects: [
               { kind: 'comment', accountId: publisher, publication: publication('retired') },
             ],
@@ -537,12 +570,13 @@ describe('agent database', () => {
         db.close();
       }
     }
+    await first.agent.install();
     assert.equal((await first.installation.install()).status, 'updated');
     const read = async () =>
       (await second.installation.read({ replyPublications: { publisher } })).replyPublications;
     const rows = await read();
-    assert.equal(rows.length, 3);
-    const ids = ['pending', 'observed', 'retired'];
+    assert.equal(rows.length, 5);
+    const ids = ['firstpending', 'secondpending', 'firstobserved', 'secondobserved', 'retired'];
     const draft = (id: string, authorNodeId = publisher) => ({
       authorNodeId,
       publication: publication(id),
@@ -551,7 +585,7 @@ describe('agent database', () => {
       assert.equal(await second.agent.hasReplyPublication(draft(id)), true);
       assert.equal(await second.agent.hasReplyPublication(draft(id, 'U_other')), false);
     }
-    for (const id of ['ready', 'rejected'])
+    for (const id of ['firstready', 'secondready', 'firstrejected', 'secondrejected'])
       assert.equal(await second.agent.hasReplyPublication(draft(id)), false);
     assert.equal((await first.installation.install()).status, 'unchanged');
     assert.deepEqual(await read(), rows);
@@ -1030,6 +1064,127 @@ describe('agent database', () => {
       assert.equal((await pair.installation.install()).status, 'unchanged');
     } finally {
       a.close();
+      shared.close();
+    }
+  });
+
+  it('should preserve reset custody, child order and claim recovery across the upgrade', async () => {
+    const priorSchemas = join(root, 'batch-three');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(schemaRoot, chain))) {
+        if (name < '20261129233106')
+          await cp(join(schemaRoot, chain, name), join(priorSchemas, chain, name), {
+            recursive: true,
+          });
+      }
+    const prior = bind(root, 'receiver', priorSchemas),
+      current = bind(root, 'receiver');
+    await prior.agent.install();
+    await prior.installation.install();
+    const record: NotificationResetRecord = {
+      version: 1,
+      id: 'reset',
+      runtime: 'openclaw',
+      agentId: 'receiver',
+      workspace: '/work',
+      scope: 'scope',
+      purge: true,
+      fresh: false,
+      createdAt: 0,
+      baselineAt: 0,
+      phase: 'purge',
+      automation: 'schedule',
+      inventory: 'inventory',
+      resources: [
+        {
+          id: 'z',
+          kind: 'chat',
+          state: 'attempted',
+          description: 'first',
+          identity: 'thread',
+          custody: 'receipt',
+          details: ['keep'],
+        },
+        {
+          id: 'a',
+          kind: 'worktree',
+          state: 'preserved',
+          description: 'second',
+          identity: 'checkout',
+          details: [],
+        },
+      ],
+    };
+    const claim = {
+      instanceId: '79eb8e2a-c567-4f4b-a7f2-a080cb7ea694',
+      firstPass: 'first',
+      attempted: true,
+      commentId: 42,
+      winnerId: 43,
+      cleanupPending: false,
+      cleaned: false,
+      nativeReceipt: 'receipt',
+      recovery: { id: 'recover', predecessorReceipt: 'prior' },
+    };
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite')),
+      shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
+    const store = new NotificationResetStore(record.scope, current.agent);
+    try {
+      db.prepare('INSERT INTO notification_resets(scope,value) VALUES (?,?)').run(
+        record.scope,
+        JSON.stringify(record),
+      );
+      shared
+        .prepare('INSERT INTO assignment_claims(id,value) VALUES (?,?)')
+        .run(automationHash('claim'), JSON.stringify(claim));
+      db.exec("UPDATE notification_resets SET value=json_remove(value,'$.resources[0].identity')");
+      const history = db.prepare('SELECT * FROM __drizzle_migrations').all();
+      await assert.rejects(
+        current.agent.install(),
+        /invalid legacy notification_resets.*scope=scope/,
+      );
+      assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+      assert.equal(
+        JSON.parse(String(db.prepare('SELECT value FROM notification_resets').get()!.value))
+          .resources.length,
+        2,
+      );
+      db.prepare('UPDATE notification_resets SET value=?').run(JSON.stringify(record));
+      await current.agent.install();
+      await current.installation.install();
+      assert.deepEqual(await store.read(), record);
+      assert.deepEqual(
+        db
+          .prepare('SELECT resource_id FROM notification_reset_resources ORDER BY position')
+          .all()
+          .map((r) => r.resource_id),
+        ['z', 'a'],
+      );
+      assert.equal(
+        db
+          .prepare("SELECT json_type(value,'$.resources') AS nested FROM notification_resets")
+          .get()!.nested,
+        null,
+      );
+      assert.deepEqual(
+        (await current.installation.read({ assignmentClaims: {} })).assignmentClaims.map(
+          claimValue,
+        ),
+        [claim],
+      );
+      // Shrinking the inventory and removing the reset must release only its own custody.
+      await store.exclusive(async (saved, save) => {
+        saved!.resources = saved!.resources.slice(1);
+        await save(saved!);
+      });
+      assert.deepEqual((await store.read())!.resources, record.resources.slice(1));
+      await store.exclusive(async (_record, _save, remove) => remove());
+      assert.equal(
+        db.prepare('SELECT count(*) AS count FROM notification_reset_resources').get()!.count,
+        0,
+      );
+    } finally {
+      db.close();
       shared.close();
     }
   });

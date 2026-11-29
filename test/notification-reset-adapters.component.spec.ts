@@ -1179,7 +1179,7 @@ describe('agent/notification reset runtime adapters', () => {
     const pending = await agent.read({
       notificationResets: { scope: current.store.location.scope },
     });
-    assert.equal(pending.notificationResets[0]?.value.agentId, 'receiver');
+    assert.equal(pending.notificationResets[0]?.agentId, 'receiver');
     await assert.rejects(
       selectCodexTaskContext(pluginData, { codexHome }),
       /notification-reset-in-progress/u,
@@ -1497,7 +1497,7 @@ describe('agent/notification reset runtime adapters', () => {
     assert.equal(archives, missing ? 0 : 1);
     assert.equal(removals, 0);
     const pending = (await agent.read({ notificationResets: { scope } })).notificationResets[0];
-    assert.equal(pending?.value.phase, 'purge');
+    assert.equal(pending?.phase, 'purge');
     await assert.rejects(
       journal.exclusive(async () => {}),
       /notification-reset-in-progress/u,

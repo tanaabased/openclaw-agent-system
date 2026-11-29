@@ -1,5 +1,5 @@
 import type { Ledger } from '../automations/codex-automation-snapshot.ts';
-import { primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import type {
   AssignmentClaimRecord,
@@ -22,7 +22,16 @@ export const assignmentClaims = sqliteTable(
   'assignment_claims',
   {
     id: text().notNull(),
-    value: text({ mode: 'json' }).$type<AssignmentClaimRecord>().notNull(),
+    instanceId: text('instance_id').notNull(),
+    firstPass: text('first_pass').notNull(),
+    attempted: integer({ mode: 'boolean' }).notNull(),
+    commentId: integer('comment_id'),
+    winnerId: integer('winner_id'),
+    cleanupPending: integer('cleanup_pending', { mode: 'boolean' }),
+    cleaned: integer({ mode: 'boolean' }),
+    value: text({ mode: 'json' })
+      .$type<Pick<AssignmentClaimRecord, 'nativeReceipt' | 'recovery'>>()
+      .notNull(),
   },
   (table) => [primaryKey({ columns: [table.id] })],
 );
