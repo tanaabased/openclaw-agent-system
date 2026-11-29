@@ -63,6 +63,7 @@ export interface CodexAutomationPlan {
     settings?: AutomationThreadModelObservation;
   }[];
   unmanagedCount: number;
+  sidebarPlacement?: { status: 'unavailable'; code: 'automation-sidebar-inventory-required' };
   conversations?: {
     id: string;
     settings?: AutomationThreadModelObservation;

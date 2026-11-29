@@ -152,6 +152,14 @@ export default async function runCodexOperator(pluginData: string, args: string[
             : finding.code,
       });
     }
+    if (result.automations.sidebarPlacement)
+      findings.push({
+        component: 'automation-sidebar',
+        status: 'warning',
+        code: result.automations.sidebarPlacement.code,
+        message:
+          'sidebar placement was not checked; run Agent System Doctor in Codex to verify it.',
+      });
     if (result.automations.status !== 'aligned')
       findings.push({
         component: 'automations',

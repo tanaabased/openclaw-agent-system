@@ -61,6 +61,7 @@ async function resolveThreads(
   selected: Awaited<ReturnType<typeof snapshot>>,
   inputs: CodexAutomationInputs,
   apply = false,
+  doctorPlacement?: { unavailable: boolean; mismatched: Set<string> },
 ) {
   const jobs = selected.jobs.filter(
     (job) => job.runtimes.includes('codex') && automationThreadSelection(job, 'codex'),
@@ -79,11 +80,23 @@ async function resolveThreads(
       explicitIds.add(selection.exact!);
     }
   }
-  const sections = sidebarSections(inputs.nativeInventory);
+  let sections: ReturnType<typeof sidebarSections>;
+  try {
+    sections = sidebarSections(inputs.nativeInventory);
+  } catch (error) {
+    if (
+      !doctorPlacement ||
+      !(error instanceof Error) ||
+      error.message !== 'automation-sidebar-inventory-required'
+    )
+      throw error;
+    doctorPlacement.unavailable = true;
+    sections = [];
+  }
   const journals = new Map<string, CodexSidebarJournal>();
   const destinations = new Map<string, string | undefined>();
   const pendingGroups = new Set<string>();
-  for (const job of jobs) {
+  for (const job of doctorPlacement?.unavailable ? [] : jobs) {
     const selection = automationThreadSelection(job, 'codex')!;
     const group = selection.group!;
     if (journals.has(group)) continue;
@@ -167,7 +180,13 @@ async function resolveThreads(
     );
     const bindings = apply
       ? await threads.resolve(jobs, true)
-      : await threads.inspectSchedules(jobs);
+      : await threads.inspectSchedules(
+          jobs,
+          doctorPlacement &&
+            ((id, matches) => {
+              if (!doctorPlacement.unavailable && !matches) doctorPlacement.mismatched.add(id);
+            }),
+        );
     if (apply) {
       // retain the verified destination even when the chat was already correctly placed.
       for (const job of jobs) {
@@ -311,7 +330,11 @@ function forgetSchedules(ledger: Ledger, ids: Set<string>): Ledger {
   };
 }
 
-async function plan(selected: Awaited<ReturnType<typeof snapshot>>, inputs: CodexAutomationInputs) {
+async function plan(
+  selected: Awaited<ReturnType<typeof snapshot>>,
+  inputs: CodexAutomationInputs,
+  doctor = false,
+) {
   const { loaded, workspace, scope, codexHome, ledger } = selected;
   const jobs = selected.jobs;
   const requireComplete = Boolean(
@@ -366,8 +389,9 @@ async function plan(selected: Awaited<ReturnType<typeof snapshot>>, inputs: Code
   let threadSettings: AutomationThreadModelObservation | undefined;
   let threadCode: string | undefined;
   let threadAutomationId: string | undefined;
+  const placement = doctor ? { unavailable: false, mismatched: new Set<string>() } : undefined;
   try {
-    bindings = await resolveThreads(selected, inputs);
+    bindings = await resolveThreads(selected, inputs, false, placement);
   } catch (error) {
     if (error instanceof AutomationError || error instanceof CodexAutomationError)
       threadAutomationId = error.automationId;
@@ -475,6 +499,29 @@ async function plan(selected: Awaited<ReturnType<typeof snapshot>>, inputs: Code
       nativeInventory: inputs.nativeInventory,
     });
   }
+  if (placement?.unavailable) {
+    result.sidebarPlacement = {
+      status: 'unavailable',
+      code: 'automation-sidebar-inventory-required',
+    };
+  }
+  if (placement?.mismatched.size) {
+    result.findings = result.findings.map((finding) =>
+      placement.mismatched.has(finding.id) &&
+      ['automation-healthy', 'automation-disabled'].includes(finding.code)
+        ? { ...finding, code: 'automation-thread-group-drift' }
+        : finding,
+    );
+    for (const id of placement.mismatched) {
+      if (
+        !result.findings.some(
+          (finding) => finding.id === id && finding.code === 'automation-thread-group-drift',
+        )
+      )
+        result.findings.push({ id, code: 'automation-thread-group-drift' });
+    }
+    if (result.status === 'aligned') result.status = 'requires-native-app-sync';
+  }
   result.findings.push(...migration.findings);
   if (migration.awaitingConfirmation.length) {
     result.status = 'blocked';
@@ -502,9 +549,10 @@ export async function inspectCodexAutomations(
   pluginData: string,
   inputs: CodexAutomationInputs = {},
   dependencies: CodexAutomationDependencies = {},
+  { doctor = false } = {},
 ) {
   const selected = await snapshot(pluginData, dependencies);
-  const { result, saved } = await plan(selected, inputs);
+  const { result, saved } = await plan(selected, inputs, doctor);
   const owned = ownedCodexAutomations(selected.scope, saved, selected.ledger.records);
   return {
     ...result,

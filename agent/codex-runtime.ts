@@ -653,7 +653,9 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
       return;
     }
     if (action === 'inspect' || action === 'plan') {
-      writeJson(await inspectCodexAutomations(pluginData, inputs));
+      writeJson(
+        await inspectCodexAutomations(pluginData, inputs, {}, { doctor: action === 'inspect' }),
+      );
       return;
     }
     if (!nativeCaller) {
