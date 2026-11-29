@@ -48,6 +48,7 @@ import {
 } from './schema.ts';
 import {
   assignmentClaims,
+  codexLaunchers,
   instances,
   managedRepositories,
   sidebarPlacements,
@@ -848,6 +849,22 @@ class SqliteInstallationStore extends SqliteDatabase {
   );
   readonly read = this.records.read;
   readonly write = this.records.write;
+
+  async readCodexLauncher() {
+    try {
+      return await this.use(true, (db) => {
+        // Doctor may inspect installations that have not applied this migration.
+        const exists = db.$client
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'")
+          .get();
+        if (!exists) return;
+        return db.select().from(codexLaunchers).where(eq(codexLaunchers.id, 'launcher')).get()
+          ?.value;
+      });
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+    }
+  }
 
   async attachForReply(client: DatabaseSync) {
     await this.checkDirectory();

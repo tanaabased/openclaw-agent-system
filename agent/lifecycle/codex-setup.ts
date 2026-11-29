@@ -1,11 +1,7 @@
 import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declared-shims.ts';
-import {
-  codexLauncherLookup,
-  inspectCodexLauncher,
-  type CodexLauncherRecord,
-} from '../identity/codex-shell-launcher.ts';
+import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
-import codexStorageLocation from '../storage/codex-storage.ts';
+import codexStorageLocation, { codexLauncherStore } from '../storage/codex-storage.ts';
 import { upgradeCodexConfiguration } from '../codex-configuration.ts';
 import { storageLifecycles } from '../storage/storage-lifecycle.ts';
 import { delimiter } from 'node:path';
@@ -42,7 +38,6 @@ interface CodexSetupSnapshot {
   agentId: string;
   bindingPath: string;
   credentialScope?: string;
-  launcher?: CodexLauncherRecord;
   manifestDigest: string;
   manifestPath: string;
   workspaceDir: string;
@@ -116,7 +111,6 @@ export async function codexBindingSnapshot(
     agentId: loaded.manifest.agent.id,
     bindingPath: inspection.path,
     credentialScope: inspection.binding.credentialScope,
-    launcher: inspection.binding.launcher,
     workspaceDir: inspection.preview.workspaceDir,
     manifestPath: loaded.path,
     manifestDigest: loaded.digest,
@@ -278,7 +272,11 @@ export async function inspectCodexSetup(
   );
   const intake = await inspectCodexIntake(pluginData, dependencies);
   const environment = dependencies.baseEnvironment ?? process.env;
-  const launcher = await inspectCodexLauncher({ saved: selected.launcher, environment, signal });
+  // Storage health is reported separately; unrecorded launchers still use discovery.
+  const saved = await codexLauncherStore(pluginData, context.manifest)
+    .then((store) => store.readCodexLauncher())
+    .catch(() => undefined);
+  const launcher = await inspectCodexLauncher({ saved, environment, signal });
   const lookup = await codexLauncherLookup(launcher, environment.PATH, source === 'operator-cli');
   return {
     status: 'inspected' as const,
@@ -369,7 +367,7 @@ export async function installCodexSetup(
   );
   await context.assertCurrent();
   const shims = await reconcileCodexShims(pluginData, context.manifest, {
-    saved: selected.launcher,
+    saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
     environment: dependencies.baseEnvironment ?? process.env,
     signal,
   });

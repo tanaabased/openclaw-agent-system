@@ -4,6 +4,7 @@ import type {
   AssignmentClaimRecord,
   AssignmentClaimState,
 } from '../tasks/dispatch/assignment-claim-store.ts';
+import type { CodexLauncherRecord } from '../identity/codex-shell-launcher.ts';
 import type { SidebarState } from '../codex-sidebar-journal.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 
@@ -40,6 +41,11 @@ export const managedRepositories = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.root, t.id] })],
 );
+
+export const codexLaunchers = sqliteTable('codex_launchers', {
+  id: text().primaryKey(),
+  value: text({ mode: 'json' }).$type<CodexLauncherRecord>().notNull(),
+});
 
 // One logical GitHub comment for this publishing account, across all local agents.
 export const replyPublications = sqliteTable(

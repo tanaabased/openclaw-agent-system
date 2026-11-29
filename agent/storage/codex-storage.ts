@@ -1,4 +1,4 @@
-import { bindInstallationStore } from './backend.ts';
+import { bindInstallationStore, defaultStorageBackend } from './backend.ts';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import CodexSidebarJournal from '../codex-sidebar-journal.ts';
@@ -27,6 +27,13 @@ export default function codexStorageLocation(
     readInstallationBackend: backend,
     readAgentBackend: backend,
   };
+}
+
+export function codexLauncherStore(pluginData: string, manifest?: AgentManifest) {
+  return bindInstallationStore(
+    { sqliteInstallation: codexStorageLocation(pluginData, manifest) },
+    manifest?.storage?.backend ?? defaultStorageBackend,
+  );
 }
 
 export async function codexSidebarJournal(pluginData: string, profile: string, name: string) {

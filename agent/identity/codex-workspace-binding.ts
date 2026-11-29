@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 
-import type { CodexLauncherRecord } from './codex-shell-launcher.ts';
-
 import discoverManifest from '../../manifest/discover.ts';
 import { loadDiscoveredManifest, type AgentManifestLoadResult } from '../../manifest/load.ts';
 
@@ -13,7 +11,6 @@ const maximumBindingBytes = 16 * 1024;
 export interface CodexWorkspaceBinding {
   schemaVersion: 1;
   credentialScope?: string;
-  launcher?: CodexLauncherRecord;
   workspaceDir: string;
 }
 
@@ -66,7 +63,7 @@ function parseBinding(value: unknown): CodexWorkspaceBinding | undefined {
   if (!record(value)) return undefined;
   if (
     Object.keys(value).some(
-      (key) => !['schemaVersion', 'workspaceDir', 'credentialScope', 'launcher'].includes(key),
+      (key) => !['schemaVersion', 'workspaceDir', 'credentialScope'].includes(key),
     )
   )
     return undefined;
@@ -83,27 +80,10 @@ function parseBinding(value: unknown): CodexWorkspaceBinding | undefined {
   if (!isAbsolute(value.workspaceDir) || normalize(value.workspaceDir) !== value.workspaceDir) {
     return undefined;
   }
-  let launcher: CodexLauncherRecord | undefined;
-  if (value.launcher !== undefined) {
-    const candidate = value.launcher;
-    if (
-      !record(candidate) ||
-      Object.keys(candidate).some((key) => key !== 'path' && key !== 'sha256') ||
-      typeof candidate.path !== 'string' ||
-      !isAbsolute(candidate.path) ||
-      normalize(candidate.path) !== candidate.path ||
-      candidate.path.includes('\0') ||
-      typeof candidate.sha256 !== 'string' ||
-      !/^[a-f0-9]{64}$/u.test(candidate.sha256)
-    )
-      return undefined;
-    launcher = { path: candidate.path, sha256: candidate.sha256 };
-  }
   return {
     schemaVersion: 1,
     workspaceDir: value.workspaceDir,
     ...(credentialScope ? { credentialScope } : {}),
-    ...(launcher && { launcher }),
   };
 }
 
@@ -243,10 +223,7 @@ export async function readBoundCodexWorkspace(pluginData: string) {
 export async function bindCodexWorkspace(
   pluginData: string,
   workspaceDir: string,
-  options: {
-    allowInactive?: boolean;
-    installLauncher?(existing?: CodexLauncherRecord): Promise<CodexLauncherRecord | undefined>;
-  } = {},
+  options: { allowInactive?: boolean } = {},
 ): Promise<BindCodexWorkspaceResult> {
   const path = codexWorkspaceBindingPath(pluginData);
   const preview = await previewCodexWorkspace(workspaceDir);
@@ -256,14 +233,14 @@ export async function bindCodexWorkspace(
   }
 
   const existing = await inspectCodexWorkspaceBinding(pluginData);
-  const previous = existing.status === 'bound' ? existing.binding : undefined;
-  const launcher = (await options.installLauncher?.(previous?.launcher)) ?? previous?.launcher;
-  const binding: CodexWorkspaceBinding = {
-    ...(previous?.workspaceDir === preview.workspaceDir
-      ? previous
-      : { credentialScope: randomUUID(), schemaVersion: 1, workspaceDir: preview.workspaceDir }),
-    ...(launcher && { launcher }),
-  };
+  const binding: CodexWorkspaceBinding =
+    existing.status === 'bound' && existing.binding.workspaceDir === preview.workspaceDir
+      ? existing.binding
+      : {
+          credentialScope: randomUUID(),
+          schemaVersion: 1,
+          workspaceDir: preview.workspaceDir,
+        };
   const temporaryPath = join(dirname(path), `.${codexWorkspaceBindingFileName}.${randomUUID()}`);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   try {

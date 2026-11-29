@@ -113,6 +113,7 @@ export interface BoundStorage {
   installation: StorageDatabase &
     ScheduleLedgerStorage &
     WorkflowRecords<InstallationRows> & {
+      readCodexLauncher(): Promise<InstallationRows['codexLaunchers']['value'] | undefined>;
       saveAssignmentClaims(
         state: AssignmentClaimState,
         previous?: AssignmentClaimState,

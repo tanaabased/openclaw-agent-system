@@ -595,9 +595,21 @@ try {
     assert.deepEqual(repaired.binding, JSON.parse(binding.output).binding);
 
     const bindingPath = join(data, 'workspace-binding.json');
-    const { launcher: savedLauncher, ...legacyBinding } = repaired.binding;
-    assert.equal(savedLauncher.path, cli);
-    await writeFile(bindingPath, JSON.stringify(legacyBinding));
+    const legacyBinding = JSON.parse(await readFile(bindingPath, 'utf8'));
+    assert.deepEqual(Object.keys(legacyBinding).sort(), [
+      'credentialScope',
+      'schemaVersion',
+      'workspaceDir',
+    ]);
+    const databasePath = join(data, 'instance', 'agent-system.sqlite');
+    using database = new DatabaseSync(databasePath);
+    const savedLauncher = () =>
+      JSON.parse(String(database.prepare('SELECT value FROM codex_launchers').get()?.value)) as {
+        path: string;
+        sha256: string;
+      };
+    assert.equal(savedLauncher().path, cli);
+    database.exec('DELETE FROM codex_launchers');
     assert.equal(finding(await inspect(), 'launcher-ready')?.message, cli);
 
     const customBin = join(temporaryRoot, 'custom launcher bin');
@@ -606,8 +618,9 @@ try {
     const relocated = JSON.parse(
       (await run(cli, [...bind, '--destination', customBin], options)).output,
     );
-    assert.equal(relocated.binding.launcher.path, custom);
-    assert.equal(relocated.binding.credentialScope, legacyBinding.credentialScope);
+    assert.equal(relocated.launcher.path, custom);
+    assert.equal(savedLauncher().path, custom);
+    assert.deepEqual(JSON.parse(await readFile(bindingPath, 'utf8')), legacyBinding);
     const guiReport = await inspect();
     assert.equal(finding(guiReport, 'launcher-ready')?.message, custom);
     assert.equal(finding(guiReport, 'launcher-off-path')?.status, 'skipped');
@@ -615,7 +628,9 @@ try {
     await chmod(custom, 0o600);
     assert.equal(finding(await inspect(), 'launcher-unusable')?.status, 'drift');
     const repairedCustom = JSON.parse((await run(cli, bind, options)).output);
-    assert.equal(repairedCustom.binding.launcher.path, custom);
+    assert.equal(repairedCustom.launcher.path, custom);
+    assert.equal(savedLauncher().path, custom);
+    assert.deepEqual(JSON.parse(await readFile(bindingPath, 'utf8')), legacyBinding);
     assert.equal(finding(await inspect(), 'launcher-ready')?.message, custom);
     await run(cli, [...bind, '--destination', bin], options);
 
