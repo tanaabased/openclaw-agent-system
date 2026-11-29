@@ -1,3 +1,4 @@
+import { sidebarValue } from '../agent/storage/local-operation-rows.ts';
 import { bindIntakeStore } from '../agent/storage/backend.ts';
 import { sqliteDispatchPersistence } from '../agent/storage/dispatch-backend.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
@@ -1235,9 +1236,7 @@ describe('agent/notification reset runtime adapters', () => {
     assert.equal((await run()).status, 'complete');
     assert.deepEqual((await agent.read({ notificationResets: {} })).notificationResets, []);
     assert.deepEqual(
-      (await installation.read({ sidebarPlacements: {} })).sidebarPlacements.map(
-        ({ value }) => value,
-      ),
+      (await installation.read({ sidebarPlacements: {} })).sidebarPlacements.map(sidebarValue),
       [{ version: 1, name: 'AGENT SYSTEM', sectionId: 'group' }],
     );
     assert.ok((await current.store.read())!.baselineAt > 1);

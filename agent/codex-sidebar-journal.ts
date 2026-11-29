@@ -1,3 +1,4 @@
+import { sidebarValue } from './storage/local-operation-rows.ts';
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 
@@ -67,7 +68,8 @@ export default class CodexSidebarJournal {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
         return { sidebarPlacements: [] };
       });
-    return rows.sidebarPlacements[0]?.value;
+    const [row] = rows.sidebarPlacements;
+    return row && sidebarValue(row);
   }
   private decode(saved: unknown): SidebarState {
     const state = saved === undefined ? { version: 1, name: this.name } : saved;

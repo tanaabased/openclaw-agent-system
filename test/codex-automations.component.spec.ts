@@ -1700,9 +1700,7 @@ describe('agent/codex-automations', () => {
     await installation.install();
     const dependencies = { ...deps(), threadAdapter: adapter };
     await syncThreads(dependencies);
-    assert.ok(
-      (await installation.read({ sidebarPlacements: {} })).sidebarPlacements[0]?.value.sectionId,
-    );
+    assert.ok((await installation.read({ sidebarPlacements: {} })).sidebarPlacements[0]?.sectionId);
     await syncOne(dependencies);
     await manifest(declaration('desired'));
     const drift = await inspectCodexAutomations(pluginData, inputs(), dependencies);

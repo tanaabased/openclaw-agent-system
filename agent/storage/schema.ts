@@ -134,7 +134,15 @@ export const githubIdentityPins = sqliteTable(
 export const directEntries = sqliteTable(
   'direct_entries',
   {
-    ...recordColumns<ImplementationEntry | NativeRetirementEntry>(),
+    ...recordColumns<
+      | Omit<ImplementationEntry, 'id' | 'target' | 'repositoryId' | 'subjectId'>
+      | Omit<NativeRetirementEntry, 'digest' | 'at' | 'archived'>
+    >(),
+    implementationTarget: text('implementation_target'),
+    repositoryId: text('repository_id'),
+    subjectId: text('subject_id'),
+    attemptedAt: real('attempted_at'),
+    archived: integer({ mode: 'boolean' }),
     kind: text({ enum: ['implementation', 'native-retirement'] }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.scope, t.kind, t.id] })],
@@ -144,7 +152,16 @@ export const pickupEnrollments = sqliteTable(
   {
     runtime: text({ enum: ['openclaw', 'codex'] }).notNull(),
     scope: text().notNull(),
-    value: text({ mode: 'json' }).$type<PickupEnrollment>().notNull(),
+    enrollmentId: text('enrollment_id').notNull(),
+    instanceId: text('instance_id').notNull(),
+    nativeId: text('native_id'),
+    timezone: text().notNull(),
+    startedAt: integer('started_at').notNull(),
+    value: text({ mode: 'json' })
+      .$type<{
+        enrollment: Omit<PickupEnrollment['enrollment'], 'id' | 'scope' | 'runtime' | 'startedAt'>;
+      }>()
+      .notNull(),
   },
   (t) => [primaryKey({ columns: [t.runtime, t.scope] })],
 );

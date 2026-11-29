@@ -140,7 +140,7 @@ describe('agent/instance-identity', () => {
     const {
       instances: [row],
     } = await db.read({ instances: {} });
-    const damaged = { ...row!, value: { ...row!.value, instanceId: 'invalid' } };
+    const damaged = { ...row!, displayName: 'INVALID NAME' };
     await db.write([{ table: 'instances', action: 'save', row: damaged }]);
     const lifecycle = instanceIdentity(store);
     const context = {

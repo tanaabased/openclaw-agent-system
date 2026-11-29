@@ -1,3 +1,5 @@
+import type { DirectEntry } from './local-operation-rows.ts';
+import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { AgentLockFamily } from './workflow-lock.ts';
 import type { RegistrationLedger } from './automation-backend.ts';
@@ -46,12 +48,12 @@ export interface SessionStorage {
     removed: string[],
     checkSelection: boolean,
   ): Promise<void>;
-  readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectRow['value'][]>;
+  readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectEntry[]>;
   saveDirectEntries(
     scope: string,
     kind: DirectRow['kind'],
-    entries: DirectRow['value'][],
-    expected: DirectRow['value'][],
+    entries: DirectEntry[],
+    expected: DirectEntry[],
   ): Promise<void>;
 }
 
@@ -74,11 +76,9 @@ export interface BoundStorage {
     SessionStorage & {
       changePickupEnrollment(
         key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
-        change: (
-          current?: AgentRows['pickupEnrollments']['value'],
-        ) => AgentRows['pickupEnrollments']['value'],
-        validateCapacity?: (records: AgentRows['pickupEnrollments']['value'][]) => void,
-      ): Promise<AgentRows['pickupEnrollments']['value']>;
+        change: (current?: PickupEnrollment) => PickupEnrollment,
+        validateCapacity?: (records: PickupEnrollment[]) => void,
+      ): Promise<PickupEnrollment>;
       changeReport(
         id: string,
         change: (

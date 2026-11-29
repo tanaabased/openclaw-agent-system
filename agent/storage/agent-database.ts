@@ -1,4 +1,16 @@
 import {
+  directRow,
+  directValue,
+  instanceRow,
+  instanceValue,
+  pickupRow,
+  pickupValue,
+  sidebarRow,
+  sidebarValue,
+  type DirectEntry,
+} from './local-operation-rows.ts';
+import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
+import {
   intakeRecordRow,
   intakeStateRow,
   dispatchRecordRow,
@@ -617,10 +629,8 @@ class SqliteAgentStore extends SqliteDatabase {
 
   changePickupEnrollment(
     key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
-    change: (
-      current?: AgentRows['pickupEnrollments']['value'],
-    ) => AgentRows['pickupEnrollments']['value'],
-    validateCapacity?: (records: AgentRows['pickupEnrollments']['value'][]) => void,
+    change: (current?: PickupEnrollment) => PickupEnrollment,
+    validateCapacity?: (records: PickupEnrollment[]) => void,
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -636,23 +646,20 @@ class SqliteAgentStore extends SqliteDatabase {
               ),
             )
             .get();
-          const value = change(saved?.value);
+          const value = change(saved && pickupValue(saved));
+          const row = pickupRow(value);
+          if (row.runtime !== key.runtime || row.scope !== key.scope)
+            throw new IntakeError('issue-pickup-enrollment-conflict');
           tx.insert(pickupEnrollments)
-            .values({ ...key, value })
+            .values(row)
             .onConflictDoUpdate({
               target: [pickupEnrollments.runtime, pickupEnrollments.scope],
-              set: { value },
+              set: row,
             })
             .run();
           // A failed reservation rolls back this row along with the capacity check.
           if (validateCapacity)
-            validateCapacity(
-              tx
-                .select({ value: pickupEnrollments.value })
-                .from(pickupEnrollments)
-                .all()
-                .map((row) => row.value),
-            );
+            validateCapacity(tx.select().from(pickupEnrollments).all().map(pickupValue));
           return value;
         },
         { behavior: 'immediate' },
@@ -829,18 +836,14 @@ class SqliteAgentStore extends SqliteDatabase {
 
   async readDirectEntries(scope: string, kind: AgentRows['directEntries']['kind']) {
     const rows = await this.read({ directEntries: { scope, kind } });
-    return rows.directEntries.map(({ id, value }) => {
-      if (id !== ('id' in value ? value.id : value.digest))
-        throw new Error(kind + '-state-invalid');
-      return value;
-    });
+    return rows.directEntries.map(directValue);
   }
 
   saveDirectEntries(
     scope: string,
     kind: AgentRows['directEntries']['kind'],
-    entries: AgentRows['directEntries']['value'][],
-    expected: AgentRows['directEntries']['value'][],
+    entries: DirectEntry[],
+    expected: DirectEntry[],
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -858,24 +861,25 @@ class SqliteAgentStore extends SqliteDatabase {
             completed.archived &&
             saved.length === 1 &&
             saved[0]?.id === completed.digest &&
-            isDeepStrictEqual(saved[0].value, completed)
+            isDeepStrictEqual(directValue(saved[0]), completed)
           )
             return;
           const snapshot = new Map(
             expected.map((value) => [
               'id' in value ? value.id : value.digest,
-              JSON.stringify(value),
+              // A checkpoint may still have optional undefined properties; SQLite stored JSON.
+              JSON.parse(JSON.stringify(value)) as DirectEntry,
             ]),
           );
           if (
             saved.length !== snapshot.size ||
-            saved.some(({ id, value }) => JSON.stringify(value) !== snapshot.get(id))
+            saved.some((row) => !isDeepStrictEqual(directValue(row), snapshot.get(row.id)))
           )
             throw new Error(kind + '-entry-conflict');
           tx.delete(directEntries).where(key).run();
           for (const value of entries)
             tx.insert(directEntries)
-              .values({ scope, kind, id: 'id' in value ? value.id : value.digest, value })
+              .values(directRow(scope, kind, value))
               .run();
         },
         { behavior: 'immediate' },
@@ -1061,13 +1065,14 @@ class SqliteInstallationStore extends SqliteDatabase {
             .from(sidebarPlacements)
             .where(eq(sidebarPlacements.scope, scope))
             .get();
-          const { value, result } = change(current?.value);
+          const { value, result } = change(current && sidebarValue(current));
           if (value) {
+            const row = sidebarRow(scope, value);
             tx.insert(sidebarPlacements)
-              .values({ scope, value })
+              .values(row)
               .onConflictDoUpdate({
                 target: sidebarPlacements.scope,
-                set: { value },
+                set: row,
               })
               .run();
           }
@@ -1087,19 +1092,19 @@ class SqliteInstallationStore extends SqliteDatabase {
           const identities = tx.select().from(instances).limit(2).all();
           if (!previous) {
             if (identities.length) throw new Error('claim-checkpoint-conflict');
-            tx.insert(instances).values({ id: identity.instanceId, value: identity }).run();
+            tx.insert(instances).values(instanceRow(identity)).run();
           } else {
             const expected = omit(previous, 'claims');
             const current = identities[0];
             if (
               identities.length !== 1 ||
               current?.id !== expected.instanceId ||
-              !isDeepStrictEqual(current.value, expected)
+              !isDeepStrictEqual(instanceValue(current), expected)
             )
               throw new Error('claim-checkpoint-conflict');
             if (!isDeepStrictEqual(identity, expected))
               tx.update(instances)
-                .set({ id: identity.instanceId, value: identity })
+                .set(instanceRow(identity))
                 .where(eq(instances.id, expected.instanceId))
                 .run();
           }

@@ -11,7 +11,10 @@ export const instances = sqliteTable(
   'instances',
   {
     id: text().notNull(),
-    value: text({ mode: 'json' }).$type<Omit<AssignmentClaimState, 'claims'>>().notNull(),
+    displayName: text('display_name').notNull(),
+    value: text({ mode: 'json' })
+      .$type<Omit<AssignmentClaimState, 'claims' | 'instanceId' | 'displayName'>>()
+      .notNull(),
   },
   (table) => [primaryKey({ columns: [table.id] })],
 );
@@ -27,7 +30,9 @@ export const sidebarPlacements = sqliteTable(
   'sidebar_placements',
   {
     scope: text().notNull(),
-    value: text({ mode: 'json' }).$type<SidebarState>().notNull(),
+    name: text().notNull(),
+    sectionId: text('section_id'),
+    value: text({ mode: 'json' }).$type<Omit<SidebarState, 'sectionId' | 'name'>>().notNull(),
   },
   (table) => [primaryKey({ columns: [table.scope] })],
 );

@@ -859,6 +859,155 @@ describe('agent database', () => {
     }
   });
 
+  it('should upgrade local operations without changing enrollment ownership or pending receipts', async () => {
+    const oldSchemas = join(root, 'batch-two');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(schemaRoot, chain)))
+        if (name < '20261129220855')
+          await cp(join(schemaRoot, chain, name), join(oldSchemas, chain, name), {
+            recursive: true,
+          });
+    const prior = bind(root, 'receiver', oldSchemas);
+    await prior.agent.install();
+    await prior.installation.install();
+    const pair = bind(root, 'receiver');
+    const a = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    const shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
+    const identity = {
+      version: 1,
+      instanceId: 'first',
+      displayName: 'laptop',
+      retiredInstanceIds: ['earlier'],
+    };
+    const pending = {
+      owner: 'owner',
+      threadId: 'thread',
+      digest: 'digest',
+      kind: 'move',
+      beforeIds: [],
+      sectionId: 'dest',
+    };
+    const enrollment = {
+      instanceId: 'first',
+      timezone: 'UTC',
+      enrollment: {
+        agentId: 'receiver',
+        scope: 'scope',
+        runtime: 'openclaw',
+        id: 'job',
+        startedAt: 0,
+      },
+    };
+    const source = { turnId: 'turn', inputId: 'input' };
+    const implementation = {
+      id: 'impl',
+      target: 'issue',
+      repositoryId: 'repo',
+      subjectId: 'subject',
+      scope: 'local' as const,
+      checkout: { path: '/work', revision: 'rev', dirty: false },
+      authorization: source,
+      scopeSource: source,
+      caller: source,
+    };
+    const retirement = {
+      digest: 'retire',
+      at: 1.5,
+      archived: true as const,
+      source: 'chat',
+      ...source,
+    };
+    try {
+      shared
+        .prepare('INSERT INTO instances (id,value) VALUES (?,?)')
+        .run('wrong', JSON.stringify(identity));
+      shared
+        .prepare('INSERT INTO sidebar_placements (scope,value) VALUES (?,?)')
+        .run(
+          'sidebar',
+          JSON.stringify({ version: 1, name: 'Sidebar', sectionId: 'group', pending }),
+        );
+      a.prepare('INSERT INTO pickup_enrollments (runtime,scope,value) VALUES (?,?,?)').run(
+        'codex',
+        'scope',
+        JSON.stringify(enrollment),
+      );
+      const insert = a.prepare('INSERT INTO direct_entries (kind,scope,id,value) VALUES (?,?,?,?)');
+      insert.run('implementation', 'scope', implementation.id, JSON.stringify(implementation));
+      insert.run('native-retirement', 'scope', retirement.digest, JSON.stringify(retirement));
+      for (const [db, store] of [
+        [a, pair.agent],
+        [shared, pair.installation],
+      ] as const) {
+        const history = db.prepare('SELECT * FROM __drizzle_migrations').all();
+        const schema = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+        await assert.rejects(
+          store.install(),
+          (error: unknown) =>
+            error instanceof Error &&
+            error.cause instanceof Error &&
+            /payload_invalid/.test(error.cause.message),
+        );
+        assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+        assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), schema);
+      }
+      a.exec("UPDATE pickup_enrollments SET runtime='openclaw'");
+      shared.exec("UPDATE instances SET id='first'");
+      assert.equal((await pair.agent.install()).status, 'updated');
+      assert.equal((await pair.installation.install()).status, 'updated');
+      assert.deepEqual(await pair.agent.readDirectEntries('scope', 'implementation'), [
+        implementation,
+      ]);
+      assert.deepEqual(await pair.agent.readDirectEntries('scope', 'native-retirement'), [
+        retirement,
+      ]);
+      await pair.agent.saveDirectEntries(
+        'scope',
+        'implementation',
+        [{ ...implementation, target: 'new' }],
+        [implementation],
+      );
+      await assert.rejects(
+        pair.agent.saveDirectEntries('scope', 'implementation', [], [implementation]),
+        /entry-conflict/,
+      );
+      assert.equal(
+        a.prepare('SELECT implementation_target FROM direct_entries WHERE id=?').get('impl')
+          ?.implementation_target,
+        'new',
+      );
+      const [pickup] = (
+        await pair.agent.read({ pickupEnrollments: { runtime: 'openclaw', scope: 'scope' } })
+      ).pickupEnrollments;
+      assert.deepEqual(pickup, {
+        runtime: 'openclaw',
+        scope: 'scope',
+        instanceId: 'first',
+        timezone: 'UTC',
+        nativeId: null,
+        enrollmentId: 'job',
+        startedAt: 0,
+        value: { enrollment: { agentId: 'receiver' } },
+      });
+      const rows = await pair.installation.read({ instances: {}, sidebarPlacements: {} });
+      assert.deepEqual(rows.instances, [
+        {
+          id: 'first',
+          displayName: 'laptop',
+          value: { version: 1, retiredInstanceIds: ['earlier'] },
+        },
+      ]);
+      assert.deepEqual(rows.sidebarPlacements, [
+        { scope: 'sidebar', name: 'Sidebar', sectionId: 'group', value: { version: 1, pending } },
+      ]);
+      assert.equal((await pair.agent.install()).status, 'unchanged');
+      assert.equal((await pair.installation.install()).status, 'unchanged');
+    } finally {
+      a.close();
+      shared.close();
+    }
+  });
+
   it('should refuse to initialize another agent through a linked database', async () => {
     await bind(root, 'first').agent.install();
     await symlink(join(root, 'agents/first.sqlite'), join(root, 'agents/second.sqlite'));
