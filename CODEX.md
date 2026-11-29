@@ -35,8 +35,9 @@ The shell command uses `codex` and Node on PATH. It follows the enabled plugin i
 agent-system doctor --json
 ```
 
-Use `agent-system --help` for commands and per-command help. Apply pending schedule
-changes with Agent System Install in Codex.
+Use `agent-system --help` for commands and per-command help. If Terminal Doctor
+could not check sidebar placement, run Agent System Doctor in Codex to verify it.
+Use Agent System Install in Codex for confirmed drift, not for a skipped placement check.
 
 ### Run a declared CLI
 

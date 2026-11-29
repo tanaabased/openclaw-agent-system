@@ -309,6 +309,7 @@ export async function inspectCodexSetup(
       pluginData,
       dependencies.automationInputs,
       dependencies,
+      { doctor: true },
     ),
   };
 }

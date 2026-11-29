@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { runInNewContext } from 'node:vm';
 
 import codexDispatchHandoff from '../agent/tasks/dispatch/codex-dispatch-handoff.ts';
@@ -15,6 +16,96 @@ import {
 } from '../agent/identity/codex-workspace-binding.ts';
 
 describe('agent/codex-runtime', () => {
+  it('shows runnable standalone commands and binding status without corrupting colored help', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-help-'));
+    const data = join(root, 'plugin-data');
+    const runtime = resolve('dist/codex/codex-runtime.js');
+    const run = (args: string[], color = false) =>
+      spawnSync(process.execPath, [runtime, 'operator', '--plugin-data', data, ...args], {
+        encoding: 'utf8',
+        env: {
+          HOME: root,
+          CODEX_HOME: root,
+          PATH: process.env.PATH,
+          OP_SERVICE_ACCOUNT_TOKEN: 'fixture-token-not-for-display',
+          ...(color ? { FORCE_COLOR: '3' } : { NO_COLOR: '1' }),
+        },
+      });
+    const help = (args: string[], color = false) => {
+      const result = run(args, color);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '');
+      return result.stdout;
+    };
+    try {
+      const plain = help(['--help']);
+      assert.equal(help([]), plain);
+      assert.equal(help(['-h']), plain);
+      assert.equal(stripVTControlCharacters(plain), plain);
+      const colored = help(['--help'], true);
+      assert.notEqual(colored, plain);
+      assert.equal(stripVTControlCharacters(colored), plain);
+      assert.match(plain, /^usage: \[AGENT_SYSTEM_DEBUG=1\] agent-system \[command\] \[options\]/);
+      const [, commandList] = plain.split(/commands:\n|\nglobal options:/);
+      assert.deepEqual(
+        commandList!
+          .trim()
+          .split('\n')
+          .filter((line) => !line.startsWith('   '))
+          .map((line) => line.trim().split(/ {2,}/u)[0]),
+        [
+          'binding bind',
+          'binding inspect',
+          'binding preview',
+          'binding unbind',
+          'credentials set op',
+          'doctor',
+          'install',
+        ],
+      );
+      for (const name of [
+        'RUNNER_DEBUG',
+        'CI',
+        'NONINTERACTIVE',
+        'OP_SERVICE_ACCOUNT_TOKEN',
+        'NO_COLOR',
+        'FORCE_COLOR',
+      ]) {
+        assert.ok(plain.includes(name), name);
+      }
+      assert.doesNotMatch(plain, /CODEX_HOME|fixture-token-not-for-display/);
+      assert.match(plain, /binding:\n {2}unbound/);
+      assert.notEqual(run(['help']).status, 0);
+
+      for (const [args, flag] of [
+        [['binding', 'bind'], '--workspace'],
+        [['credentials', 'set', 'op'], '--from-env'],
+        [['status'], '--debug'],
+        [['install'], '--non-interactive'],
+      ] as const) {
+        const flags = [...args, '--help'];
+        const leaf = help(flags);
+        assert.ok(leaf.includes(flag), leaf);
+        assert.doesNotMatch(leaf, /doctor\|status|binding:\n|CODEX_HOME/);
+        assert.equal(stripVTControlCharacters(help(flags, true)), leaf);
+      }
+
+      const workspace = join(root, 'workspace');
+      await mkdir(workspace);
+      await writeFile(
+        join(workspace, 'agent.yaml'),
+        'schema-version: 1\nagent: {id: standalone}\n',
+      );
+      await bindCodexWorkspace(data, workspace);
+      assert.ok(help(['--help']).includes(`agent: standalone\n  workspace: ${workspace}`));
+
+      await writeFile(join(data, 'workspace-binding.json'), '{');
+      assert.match(help(['--help']), /binding:\n {2}unreadable/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('applies public setup selections and preserves confirmed binding and credential inputs', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-operator-'));
     const data = join(root, 'data');

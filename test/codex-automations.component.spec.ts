@@ -1557,9 +1557,17 @@ describe('agent/codex-automations', () => {
       ),
     );
     now++;
-    const expired = await inspectCodexAutomations(pluginData, inputs(), dependencies);
-    assert.equal(expired.status, 'aligned');
-    assert.ok(!expired.findings.some(({ code }) => code === 'automation-retired'));
+    assert.equal(
+      restoredDoctor.automations.findings.filter(({ code }) => code === 'automation-retired')
+        .length,
+      2,
+    );
+    const expired = await inspectCodexSetup(pluginData, undefined, {
+      ...dependencies,
+      automationInputs: inputs(),
+    });
+    assert.equal(expired.automations.status, 'aligned');
+    assert.ok(!expired.automations.findings.some(({ code }) => code === 'automation-retired'));
     assert.equal((await ownership()).bytes, confirmed.bytes);
     assert.deepEqual(
       (await readCodexAutomations(codexHome)).map(({ id }) => id),
@@ -1781,6 +1789,72 @@ describe('agent/codex-automations', () => {
     assert.equal(ready?.settingsUpdate, undefined);
   });
 
+  it('should preserve doctor schedule findings when sidebar placement cannot be checked', async () => {
+    const managed = job('    thread: {name: Review}\n');
+    await manifest(
+      managed + managed.replace('id: review', 'id: audit').replace('name: Review', 'name: Audit'),
+    );
+    const conversations = new Map<string, AutomationThread>();
+    const dependencies = {
+      ...deps(),
+      threadAdapter: {
+        async lookup(id) {
+          return conversations.get(id) ?? null;
+        },
+        async create(_record, save) {
+          const id = `thread-${conversations.size + 1}`;
+          await save(id);
+          conversations.set(id, { id });
+          return id;
+        },
+        async rename(id, name) {
+          conversations.get(id)!.name = name;
+        },
+      } satisfies AutomationThreadAdapter,
+    };
+    await syncThreads(dependencies);
+    await syncOne(dependencies, 'fixture-review');
+    await syncOne(dependencies, 'fixture-audit');
+
+    const doctor = (withSidebar: boolean) =>
+      inspectCodexSetup(pluginData, undefined, {
+        ...dependencies,
+        automationInputs: withSidebar ? inputs() : { projects },
+      });
+    const summarize = ({ findings }: Awaited<ReturnType<typeof doctor>>['automations']) =>
+      Object.fromEntries(findings.map(({ id, code }) => [id, code]));
+    const healthy = { review: 'automation-healthy', audit: 'automation-healthy' };
+
+    const full = (await doctor(true)).automations;
+    assert.equal(full.status, 'aligned');
+    assert.equal(full.sidebarPlacement, undefined);
+    assert.deepEqual(summarize(full), healthy);
+    const partial = (await doctor(false)).automations;
+    assert.equal(partial.status, 'aligned');
+    assert.deepEqual(partial.sidebarPlacement, {
+      status: 'unavailable',
+      code: 'automation-sidebar-inventory-required',
+    });
+    assert.deepEqual(summarize(partial), healthy);
+    assert.deepEqual(partial.actions, []);
+
+    const section = nativeInventory.sections.find(({ itemKeys }) =>
+      itemKeys.includes('codex:thread:local:thread-1'),
+    )!;
+    section.itemKeys = section.itemKeys.filter((key) => key !== 'codex:thread:local:thread-1');
+    const mismatch = (await doctor(true)).automations;
+    assert.equal(mismatch.status, 'requires-native-app-sync');
+    assert.deepEqual(summarize(mismatch), {
+      review: 'automation-thread-group-drift',
+      audit: 'automation-healthy',
+    });
+    assert.deepEqual(mismatch.actions, []);
+
+    const repairPlan = await inspectCodexAutomations(pluginData, { projects }, dependencies);
+    assert.equal(repairPlan.status, 'blocked');
+    assert.deepEqual(repairPlan.actions, []);
+  });
+
   it('should identify settings and thread failures while retaining full read-only codex evidence', async () => {
     await manifest(
       job(
@@ -1942,7 +2016,8 @@ describe('agent/codex-automations', () => {
         await manifest('');
         await syncOne();
       }
-      const dependencies = { ...deps(), automationInputs: inputs(), now: () => 1234 };
+      let now = 1234;
+      const dependencies = { ...deps(), automationInputs: inputs(), now: () => now };
       const before = await ownership();
       await manifest(job().replace('id: review', 'id: update'));
       await rm(join(codexHome, 'automations', 'fixture-native', 'automation.toml'));
@@ -1979,7 +2054,16 @@ describe('agent/codex-automations', () => {
       );
       assert.equal((await ownership()).bytes, final.bytes);
       assert.equal((await readCodexAutomations(codexHome)).length, 1);
-      const history = (await listCodexAutomations(pluginData, inputs(), deps())).jobs.find(
+      const doctorHasRetirement = async () =>
+        (await inspectCodexSetup(pluginData, undefined, dependencies)).automations.findings.some(
+          ({ id, code }) => id === 'review' && code === 'automation-retired',
+        );
+      now += 24 * 60 * 60 * 1000 - 1;
+      assert.equal(await doctorHasRetirement(), true);
+      now++;
+      assert.equal(await doctorHasRetirement(), false);
+      assert.equal((await ownership()).bytes, final.bytes);
+      const history = (await listCodexAutomations(pluginData, inputs(), dependencies)).jobs.find(
         ({ id }) => id === 'review',
       )!;
       assert.equal(history.retired, true);

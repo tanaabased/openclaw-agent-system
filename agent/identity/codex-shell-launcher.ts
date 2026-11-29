@@ -23,8 +23,12 @@ export const codexLauncherBanner = '#!/usr/bin/env node\n// Agent System profile
 const header = Buffer.from(codexLauncherBanner + '\n');
 const repair = 'rerun Agent System Codex Binding for the same workspace.';
 
-async function commandOnPath() {
-  for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+function defaultLauncherDirectories(home: string) {
+  return [join(home, '.local', 'bin'), join(home, 'bin')];
+}
+
+async function commandOnPath(searchPath = process.env.PATH ?? '') {
+  for (const directory of searchPath.split(delimiter)) {
     const path = resolve(directory, 'agent-system');
     try {
       await access(path, constants.X_OK);
@@ -51,13 +55,32 @@ async function matchesLauncher(path: string) {
   }
 }
 
-export async function inspectCodexLauncher(): Promise<
-  AgentSystemLifecycleFinding & { path?: string }
-> {
+export async function inspectCodexLauncher({
+  path: searchPath = process.env.PATH ?? '',
+  home = homedir(),
+}: { path?: string; home?: string } = {}): Promise<AgentSystemLifecycleFinding & { path?: string }> {
   const component = 'shell-launcher';
   try {
-    const path = await commandOnPath();
-    if (!path)
+    const path = await commandOnPath(searchPath);
+    if (!path) {
+      for (const directory of defaultLauncherDirectories(home)) {
+        const installed = join(directory, 'agent-system');
+        try {
+          if (!(await stat(installed)).isFile()) continue;
+          await access(installed, constants.X_OK);
+          if (!(await matchesLauncher(installed))) continue;
+        } catch {
+          // A candidate that cannot be verified is not an installed launcher.
+          continue;
+        }
+        return {
+          component,
+          status: 'drift',
+          code: 'launcher-off-path',
+          message: `agent-system is installed at ${installed} but is not on this process's PATH.`,
+          remediation: `add ${directory} to PATH in the environment that starts Codex, then restart Codex.`,
+        };
+      }
       return {
         component,
         status: 'drift',
@@ -65,6 +88,7 @@ export async function inspectCodexLauncher(): Promise<
         message: 'agent-system is missing from PATH.',
         remediation: 'add a user-owned bin directory to PATH, then ' + repair,
       };
+    }
     if (await matchesLauncher(path))
       return { component, status: 'healthy', code: 'launcher-ready', message: path, path };
     return {
@@ -99,7 +123,7 @@ async function installCodexLauncher(destination?: string) {
       ? entries.findIndex((entry) => resolve(entry, 'agent-system') === current)
       : -1;
     const paths = (boundary >= 0 ? entries.slice(0, boundary) : entries).filter(isAbsolute);
-    for (const candidate of [join(homedir(), '.local/bin'), join(homedir(), 'bin'), ...paths]) {
+    for (const candidate of [...defaultLauncherDirectories(homedir()), ...paths]) {
       if (
         paths.includes(candidate) &&
         !candidate.split('/').includes('node_modules') &&
