@@ -48,6 +48,15 @@ cp "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml" "$root/rebound.
 ## Testing
 
 ```bash
+# should install a shell launcher and discover the profile binding from another directory
+root="$TMPDIR/agent-system-codex-install"
+mkdir -p "$root/user-bin"
+export PATH="$root/user-bin:$PATH"
+cd "$TMPDIR"
+node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.launcher.code == "launcher-ready"'
+agent-system binding inspect --json | jq -e '.preview.manifest.agentId == "codex-example"'
+agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
+
 # should preview a valid workspace without persisting a binding
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
@@ -340,17 +349,17 @@ node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$ro
 # should enroll explicitly and reuse the stored credential for repeated unattended installs
 set -o pipefail
 root="$TMPDIR/agent-system-codex-install"
-plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
-plugin_data="$root/plugin-data"
-cp "$plugin_data/workspace-binding.json" "$root/rebound-binding.expected.json"
-node "$runtime" credentials set op --plugin-data "$plugin_data" --from-env </dev/null \
+export PATH="$root/user-bin:$PATH"
+workspace="$GITHUB_WORKSPACE/examples/codex-install/rebound"
+binding=$(agent-system binding bind --workspace "$workspace" --confirm --json | jq -er '.path')
+cp "$binding" "$root/rebound-binding.expected.json"
+agent-system credentials set op --from-env --json </dev/null \
   | jq -e '.status == "healthy" and .code == "codex-op-binding-ready"'
-env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data" </dev/null \
+env -u OP_SERVICE_ACCOUNT_TOKEN agent-system install --non-interactive --json </dev/null \
   | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-unchanged")'
-env -u OP_SERVICE_ACCOUNT_TOKEN node "$runtime" setup install --plugin-data "$plugin_data" </dev/null \
+env -u OP_SERVICE_ACCOUNT_TOKEN agent-system install --non-interactive --json </dev/null \
   | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-unchanged")'
-cmp "$plugin_data/workspace-binding.json" "$root/rebound-binding.expected.json"
+cmp "$binding" "$root/rebound-binding.expected.json"
 
 # should retry browser enrollment in one packaged connect process
 root="$TMPDIR/agent-system-codex-install"
@@ -372,4 +381,13 @@ node "$runtime" binding inspect --plugin-data "$plugin_data" \
   | jq -e '.status == "unbound"'
 cmp "$root/workspace.expected.yaml" "$GITHUB_WORKSPACE/examples/codex-install/workspace/agent.yaml"
 cmp "$root/rebound.expected.yaml" "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml"
+
+# should use the upgraded installed plugin with the original shell launcher
+root="$TMPDIR/agent-system-codex-install"
+export PATH="$root/user-bin:$PATH"
+cd "$TMPDIR"
+fresh=$(codex-tools refresh "$root/package/package" --json | jq -er 'select(.ok) | .cachePath')
+test "$fresh" != "$(jq -r .cachePath "$root/cache.json")"
+agent-system --debug binding inspect --json 2>"$root/launcher-debug" | jq -e '.preview.manifest.agentId == "codex-example-rebound"'
+grep -F "$fresh/dist/codex/codex-runtime.js" "$root/launcher-debug"
 ```

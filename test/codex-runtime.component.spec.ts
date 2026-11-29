@@ -6,9 +6,161 @@ import { dirname, join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
 import codexDispatchHandoff from '../agent/tasks/dispatch/codex-dispatch-handoff.ts';
-import { bindCodexWorkspace } from '../agent/identity/codex-workspace-binding.ts';
+import installAgentSystem from '../cli/install.ts';
+import { createCliStyles } from '../cli/output.ts';
+import SetupLifecycleService from '../agent/lifecycle/setup-lifecycle.ts';
+import {
+  bindCodexWorkspace,
+  readBoundCodexWorkspace,
+} from '../agent/identity/codex-workspace-binding.ts';
 
 describe('agent/codex-runtime', () => {
+  it('applies public setup selections and preserves confirmed binding and credential inputs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-operator-'));
+    const data = join(root, 'data');
+    const workspace = join(root, 'workspace');
+    const runtime = resolve('dist/codex/codex-runtime.js');
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [runtime, 'operator', '--plugin-data', data, ...args, '--json'], {
+        cwd: root,
+        encoding: 'utf8',
+        input: '',
+        env: { HOME: root, CODEX_HOME: root, PATH: root + ':' + process.env.PATH },
+      });
+    try {
+      await mkdir(workspace);
+      await writeFile(
+        join(workspace, 'agent.yaml'),
+        [
+          'schema-version: 1',
+          'agent: {id: standalone}',
+          'setup-host: {check: test -f host, apply: touch host}',
+          'setup-agent: {check: test -f agent, apply: touch agent}',
+        ].join('\n'),
+      );
+      assert.notEqual(run('binding', 'bind', '--workspace', workspace).status, 0);
+      assert.equal(JSON.parse(run('binding', 'inspect').stdout).status, 'unbound');
+      const bound = run('binding', 'bind', '--workspace', workspace, '--confirm');
+      assert.equal(bound.status, 0, bound.stderr);
+      const installed = run('install', '--non-interactive', '--skip-setup-host');
+      assert.equal(installed.status, 0, installed.stderr);
+      assert.ok(
+        JSON.parse(installed.stdout).warnings.some(
+          (warning: { code: string }) => warning.code === 'setup-host-skipped',
+        ),
+      );
+      await access(join(workspace, 'agent'));
+      await assert.rejects(access(join(workspace, 'host')), { code: 'ENOENT' });
+      const doctor = run('doctor', '--debug');
+      assert.equal(doctor.status, 1);
+      assert.equal(JSON.parse(doctor.stdout).status, 'drift');
+      assert.match(doctor.stderr, /agent-system:cli/);
+      assert.notEqual(run('credentials', 'set', 'op', '--stdin', '--from-env').status, 0);
+      const credentials = run('credentials', 'set', 'op', '--from-env', 'CI_OP_TOKEN');
+      assert.equal(credentials.status, 0, credentials.stderr);
+      assert.equal(JSON.parse(credentials.stdout).code, 'codex-op-not-declared');
+      assert.notEqual(run('setup', 'inspect').status, 0);
+      assert.notEqual(
+        run('binding', 'unbind', '--confirm', '--plugin-data', join(root, 'other')).status,
+        0,
+      );
+      assert.equal(JSON.parse(run('binding', 'inspect').stdout).status, 'bound');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the same completed step, failure and recovery through both operator commands', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'operator-parity-'));
+    const data = join(workspace, 'plugin-data');
+    try {
+      await writeFile(
+        join(workspace, 'agent.yaml'),
+        [
+          'schema-version: 1',
+          'agent: {id: example}',
+          'setup-agent:',
+          '  steps:',
+          '    - {id: first, apply: "true"}',
+          '    - {id: second, apply: "false"}',
+          '    - {id: last, apply: "true"}',
+        ].join('\n'),
+      );
+      await bindCodexWorkspace(data, workspace);
+      const { loaded } = await readBoundCodexWorkspace(data);
+      const lifecycle = new SetupLifecycleService({
+        run: async (command) => ({
+          exitCode: command.kind === 'shell' && command.script === 'false' ? 1 : 0,
+          timedOut: false,
+          truncated: false,
+        }),
+      });
+      for (const { json, color } of [
+        { json: false, color: { NO_COLOR: '1' } },
+        { json: false, color: { FORCE_COLOR: '3' } },
+        { json: true, color: { FORCE_COLOR: '3' } },
+      ]) {
+        const codex = spawnSync(
+          process.execPath,
+          [
+            resolve('dist/codex/codex-runtime.js'),
+            'operator',
+            '--plugin-data',
+            data,
+            'install',
+            '--yes',
+            ...(json ? ['--json'] : []),
+          ],
+          {
+            encoding: 'utf8',
+            env: { HOME: workspace, CODEX_HOME: workspace, PATH: process.env.PATH, ...color },
+          },
+        );
+        let stdout = '',
+          stderr = '',
+          exit = 0;
+        await installAgentSystem({
+          workspaceDir: workspace,
+          json,
+          styles: createCliStyles(color),
+          yes: true,
+          manifestService: { loadForCommandDirectory: async () => loaded },
+          installService: {
+            install: async (input) => ({
+              ...(await lifecycle.reconcile(input)),
+              agentId: input.manifest.agent.id,
+              workspaceDir: input.workspaceDir,
+            }),
+          },
+          output: {
+            writeStdout: (value) => {
+              stdout += value;
+            },
+            writeStderr: (value) => {
+              stderr += value;
+            },
+          },
+          setExitCode: (value) => {
+            exit = value;
+          },
+        });
+        assert.equal(exit, 1);
+        assert.equal(codex.status, exit, codex.stderr);
+        assert.equal(codex.stderr, stderr);
+        if (json) {
+          const hosted = JSON.parse(stdout);
+          const standalone = JSON.parse(codex.stdout);
+          for (const key of Object.keys(hosted))
+            assert.deepEqual(standalone[key], hosted[key], key);
+          assert.equal(hosted.blocked.stepId, 'second');
+          assert.equal(hosted.unattempted[0].stepId, 'last');
+        } else assert.equal(codex.stdout, stdout);
+      }
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it('uses bound storage and preserves shared identity and cleanup settings when another agent installs', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-backend-'));
     try {

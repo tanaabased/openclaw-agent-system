@@ -10,7 +10,11 @@ import type {
   AgentSystemLifecycleOutcome,
   AgentSystemLifecycleWarning,
 } from '../../core/lifecycle-registry.ts';
-import { selectedSetupPhases, type InstallSetupOptions } from './install-options.ts';
+import {
+  setupSkipWarnings,
+  selectedSetupPhases,
+  type InstallSetupOptions,
+} from './install-options.ts';
 
 export interface AgentInstallResult {
   agentId: string;
@@ -96,40 +100,7 @@ export default class AgentInstallService {
     return {
       agentId: input.manifest.agent.id,
       outcomes: lifecycle.outcomes,
-      warnings: [
-        ...(selection.skipSetupHost &&
-        selection.skipSetupAgent &&
-        (input.manifest.setup || input.manifest.setupHost)
-          ? [
-              {
-                code: 'setup-skipped',
-                component: 'setup',
-                message: 'Setup was skipped; declared steps have not been verified or applied.',
-              },
-            ]
-          : []),
-        ...(!selection.skipSetupAgent && selection.skipSetupHost && input.manifest.setupHost
-          ? [
-              {
-                code: 'setup-host-skipped',
-                component: 'setup',
-                message:
-                  'Host setup was skipped; declared steps have not been verified or applied.',
-              },
-            ]
-          : []),
-        ...(!selection.skipSetupHost && selection.skipSetupAgent && input.manifest.setup
-          ? [
-              {
-                code: 'setup-agent-skipped',
-                component: 'setup',
-                message:
-                  'Agent setup was skipped; declared steps have not been verified or applied.',
-              },
-            ]
-          : []),
-        ...lifecycle.warnings,
-      ],
+      warnings: [...setupSkipWarnings(selection, input.manifest), ...lifecycle.warnings],
       workspaceDir: input.workspaceDir,
     };
   }

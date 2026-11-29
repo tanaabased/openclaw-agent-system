@@ -1,3 +1,4 @@
+import { inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation from '../storage/codex-storage.ts';
 import { upgradeCodexConfiguration } from '../codex-configuration.ts';
@@ -15,6 +16,11 @@ import {
   inspectCodexWorkspaceBinding,
   type CodexWorkspaceBindingInspection,
 } from '../identity/codex-workspace-binding.ts';
+import {
+  setupSkipWarnings,
+  selectedSetupPhases,
+  type InstallSetupOptions,
+} from './install-options.ts';
 import SetupLifecycleService from './setup-lifecycle.ts';
 import createSetupCommandRunner, { type SetupProcessRunner } from './setup-runner.ts';
 import {
@@ -212,6 +218,19 @@ async function opFindings(pluginData: string, dependencies: CodexSetupDependenci
   return credential ? [await credential.inspect()] : [];
 }
 
+export async function withCodexSetupSignal<T>(run: (signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  process.once('SIGINT', abort);
+  process.once('SIGTERM', abort);
+  try {
+    return await run(controller.signal);
+  } finally {
+    process.off('SIGINT', abort);
+    process.off('SIGTERM', abort);
+  }
+}
+
 /** inspect standalone setup and desired/saved automation state without applying repairs. */
 export async function inspectCodexSetup(
   pluginData: string,
@@ -235,6 +254,7 @@ export async function inspectCodexSetup(
     manifestDigest: selected.manifestDigest,
     intake,
     findings: [
+      await inspectCodexLauncher(),
       ...(await opFindings(pluginData, dependencies)),
       ...(await inspectCodexPickup(pluginData, dependencies)),
       ...(intake.storage && intake.storage.level !== 'normal'
@@ -274,12 +294,17 @@ export async function installCodexSetup(
   pluginData: string,
   signal?: AbortSignal,
   dependencies: CodexSetupDependencies = {},
+  options: InstallSetupOptions & {
+    confirm?(snapshot: Pick<CodexSetupSnapshot, 'manifest' | 'workspaceDir'>): Promise<boolean>;
+  } = {},
 ) {
   const { context, environmentExport, lifecycle, selected, storage } = await runtime(
     pluginData,
     signal,
     dependencies,
   );
+  if (options.confirm && !(await options.confirm(selected)))
+    throw new CodexSetupError('setup-declined', 'installation cancelled before making changes.');
   const notificationDiagnostics = githubNotificationRuntimeDiagnostics(
     context.manifest.github?.notifications,
     'codex',
@@ -289,7 +314,15 @@ export async function installCodexSetup(
   );
   await context.assertCurrent();
   await upgradeCodexConfiguration(pluginData);
-  const result = await lifecycle.reconcile(context);
+  const { skipSetupHost, skipSetupAgent } = selectedSetupPhases(options);
+  const result =
+    skipSetupHost && skipSetupAgent
+      ? ({ outcomes: [], warnings: [] } satisfies AgentSystemLifecycleReconcileResult)
+      : await lifecycle.reconcile(
+          context,
+          skipSetupHost ? 'agent' : skipSetupAgent ? 'host' : undefined,
+        );
+  result.warnings.push(...setupSkipWarnings(options, context.manifest));
   for (const database of storage) {
     await context.assertCurrent();
     result.outcomes.push(...(await database.reconcile(context)).outcomes);

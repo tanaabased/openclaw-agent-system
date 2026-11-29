@@ -2,9 +2,8 @@ import presentCliCommand from './presentation.ts';
 import loadCommandManifest from './load-command-manifest.ts';
 import type AgentDoctorService from '../agent/lifecycle/doctor-service.ts';
 import type AgentManifestService from '../manifest/service.ts';
-import lifecycleDetails from './lifecycle-details.ts';
-import { type CliOutput, type CliStyles, writeCliJson, writeCliLifecycleTable } from './output.ts';
-import { lifecycleTableLines, orderDoctorFindings } from '../core/lifecycle-presentation.ts';
+import { presentDoctor } from './lifecycle-output.ts';
+import { type CliOutput, type CliStyles } from './output.ts';
 
 export interface DoctorAgentSystemOptions {
   agentId?: string;
@@ -27,20 +26,7 @@ async function doctorAgentSystem(options: DoctorAgentSystemOptions): Promise<voi
     manifest: manifest.manifest,
     workspaceDir: manifest.scope.workspaceDir,
   });
-  if (options.json) writeCliJson(options.output, result);
-  else {
-    writeCliLifecycleTable(
-      options.output,
-      lifecycleTableLines(
-        orderDoctorFindings(result.findings).map((finding) =>
-          lifecycleDetails(finding, manifest.manifest.agent.id),
-        ),
-      ),
-      result.workspaceDir,
-      options.styles,
-      options.terminalColumns,
-    );
-  }
+  presentDoctor(options, result, result.findings, manifest.manifest.agent.id);
   if (result.status !== 'healthy') options.setExitCode(1);
 }
 

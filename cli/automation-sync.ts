@@ -2,7 +2,7 @@ import { AutomationError } from '../agent/automations/automation-errors.ts';
 import { lifecycleTableLines } from '../core/lifecycle-presentation.ts';
 import { AgentSystemLifecycleError } from '../core/lifecycle-registry.ts';
 import automationFailureNotice from './automation-diagnostic.ts';
-import { lifecycleWarningNotice } from './diagnostic-notices.ts';
+import { lifecycleWarningNotice } from './lifecycle-output.ts';
 import type { AutomationCommandOptions } from './automation-output.ts';
 import loadCommandManifest from './load-command-manifest.ts';
 import {

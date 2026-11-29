@@ -59,6 +59,11 @@ export function lifecycleTableLines(
   }));
 }
 
+export function doctorStatus(findings: readonly AgentSystemLifecycleFinding[]) {
+  if (findings.some(({ status }) => status === 'blocked')) return 'blocked';
+  return findings.some(({ status }) => status === 'drift') ? 'drift' : 'healthy';
+}
+
 /** Group a display copy without changing findings, aggregate status, or execution order. */
 export function orderDoctorFindings(
   findings: readonly AgentSystemLifecycleFinding[],

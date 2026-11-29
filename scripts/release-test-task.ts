@@ -2,17 +2,19 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { clawHubSourceMaps, withoutClawHubSourceMapReference } from './clawhub-fallback.ts';
@@ -52,6 +54,7 @@ interface PluginManifest {
 interface RunOptions {
   env?: NodeJS.ProcessEnv;
   input?: string;
+  cwd?: string;
 }
 
 interface RunResult {
@@ -77,6 +80,7 @@ async function check<T>(label: string, action: () => T | Promise<T>): Promise<T>
 async function run(command: string, args: string[], options: RunOptions = {}): Promise<RunResult> {
   const child = spawn(command, args, {
     env: options.env ?? process.env,
+    cwd: options.cwd,
     stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
   let output = '';
@@ -220,6 +224,7 @@ try {
     'dist/types/manifest/public.d.ts',
     'dist/memory-secret-provider-entry.js',
     'dist/codex/codex-runtime.js',
+    'dist/codex/agent-system.cjs',
     'dist/codex/op-sdk-core.cjs',
     'dist/codex/core_bg.wasm',
     'dist/codex/keyring.darwin-arm64.node',
@@ -455,6 +460,151 @@ try {
     },
   );
 
+  await check('run the installed shell launcher across a Codex plugin upgrade', async () => {
+    const home = join(temporaryRoot, 'cli profile');
+    const bin = join(temporaryRoot, 'user-bin');
+    const cache = join(home, 'plugins/cache/local/agent-system');
+    const manifest = JSON.parse(
+      await readFile(join(packageRoot, '.codex-plugin/plugin.json'), 'utf8'),
+    );
+    await mkdir(cache, { recursive: true });
+    await mkdir(bin, { mode: 0o700 });
+    // Codex owns the installed inventory. Use two revisions to exercise the packed
+    // launcher without accessing a real operator profile or running the desktop app.
+    const inventory = join(home, 'inventory.json');
+    await writeFile(
+      join(bin, 'codex'),
+      '#!/bin/sh\n[ "$*" = "plugin list --json" ] || exit 1\ncat "$CODEX_HOME/inventory.json"\n',
+      { mode: 0o755 },
+    );
+    async function select(version: string) {
+      await writeFile(
+        inventory,
+        JSON.stringify({
+          installed: [
+            {
+              name: 'agent-system',
+              marketplaceName: 'local',
+              version,
+              installed: true,
+              enabled: true,
+            },
+          ],
+        }),
+      );
+    }
+    await symlink(packageRoot, join(cache, manifest.version), 'dir');
+    await select(manifest.version);
+    const options = {
+      env: {
+        ...environment,
+        HOME: home,
+        CODEX_HOME: home,
+        PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+      },
+      cwd: temporaryRoot,
+    };
+    const metadata = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
+    const packaged = join(packageRoot, metadata.bin['agent-system']);
+    const cli = join(bin, 'agent-system');
+    const workspace = join(home, 'workspace');
+    await mkdir(workspace);
+    await writeFile(join(workspace, 'agent.yaml'), 'schema-version: 1\nagent: {id: example}\n');
+    const bind = ['binding', 'bind', '--workspace', workspace, '--confirm', '--json'];
+    const npmBin = join(temporaryRoot, 'npm-exec', 'node_modules', '.bin');
+    await mkdir(npmBin, { recursive: true });
+    await symlink(packaged, join(npmBin, 'agent-system'));
+    const installation = await run(process.execPath, [packaged, ...bind], {
+      ...options,
+      env: { ...options.env, PATH: npmBin + ':' + options.env.PATH },
+    });
+    assert.equal(JSON.parse(installation.output).launcher.path, cli);
+    assert.equal((await run(cli, ['--version'], options)).output.trim(), manifest.version);
+    const binding = await run(cli, ['binding', 'inspect', '--json'], options);
+    assert.equal(JSON.parse(binding.output).status, 'bound');
+    assert.equal(
+      JSON.parse(binding.output).path,
+      join(home, 'plugins/data/agent-system-local/workspace-binding.json'),
+    );
+
+    const conflict = join(home, 'other-bin');
+    await mkdir(conflict, { mode: 0o700 });
+    const unrelated = join(conflict, 'agent-system');
+    await writeFile(unrelated, '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+    const collided = JSON.parse(
+      (await run(cli, [...bind, '--destination', conflict], options)).output,
+    );
+    assert.equal(collided.status, 'bound');
+    assert.equal(collided.launcher.code, 'launcher-install-failed');
+    assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
+
+    await rm(cli);
+    const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
+    const data = join(home, 'plugins/data/agent-system-local');
+    const inspect = async () =>
+      JSON.parse(
+        (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], options))
+          .output,
+      );
+    assert.ok(
+      (await inspect()).findings.some(
+        (finding: { code: string }) => finding.code === 'launcher-missing',
+      ),
+    );
+    await assert.rejects(access(cli));
+    await run(
+      process.execPath,
+      [
+        runtime,
+        'binding',
+        'bind',
+        '--plugin-data',
+        data,
+        '--workspace',
+        workspace,
+        '--confirm',
+        '--launcher',
+      ],
+      options,
+    );
+    assert.ok(
+      (await inspect()).findings.some(
+        (finding: { code: string }) => finding.code === 'launcher-ready',
+      ),
+    );
+    const shadowed = {
+      ...options,
+      env: { ...options.env, PATH: conflict + ':' + options.env.PATH },
+    };
+    const report = JSON.parse(
+      (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], shadowed))
+        .output,
+    );
+    assert.ok(
+      report.findings.some(
+        (finding: { code: string; message: string }) =>
+          finding.code === 'launcher-shadowed' && finding.message.includes(unrelated),
+      ),
+    );
+    assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
+    await chmod(cli, 0o600);
+    const repaired = JSON.parse((await run(process.execPath, [packaged, ...bind], options)).output);
+    assert.equal(repaired.launcher.code, 'launcher-ready');
+    assert.deepEqual(repaired.binding, JSON.parse(binding.output).binding);
+
+    const upgraded = join(cache, 'next-version');
+    await mkdir(join(upgraded, '.codex-plugin'), { recursive: true });
+    await writeFile(
+      join(upgraded, '.codex-plugin/plugin.json'),
+      JSON.stringify({ name: 'agent-system', version: 'next-version' }),
+    );
+    await mkdir(join(upgraded, 'dist/codex'), { recursive: true });
+    await writeFile(join(upgraded, 'dist/codex/codex-runtime.js'), "console.log('upgraded');");
+    await select('next-version');
+    await rm(join(cache, manifest.version));
+    assert.equal((await run(cli, ['--version'], options)).output.trim(), 'upgraded');
+  });
+
   await check(
     'resolve routing from packaged codex profiles without an openclaw gateway',
     async () => {
@@ -622,7 +772,9 @@ try {
       (await setup('inspect', '--plugin-data', pluginData)).output,
     ) as { findings?: Array<{ code?: string; stepId?: string }> };
     assert.deepEqual(
-      setupInspection.findings?.map(({ code, stepId }) => ({ code, stepId })),
+      setupInspection.findings
+        ?.filter((item) => !item.code?.startsWith('launcher-'))
+        .map(({ code, stepId }) => ({ code, stepId })),
       [
         { code: 'setup-drift', stepId: 'shared' },
         { code: 'setup-not-applicable', stepId: 'openclaw-only' },
