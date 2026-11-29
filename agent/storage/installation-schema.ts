@@ -5,7 +5,6 @@ import type {
   AssignmentClaimState,
 } from '../tasks/dispatch/assignment-claim-store.ts';
 import type { SidebarState } from '../codex-sidebar-journal.ts';
-import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 
 export const instances = sqliteTable(
   'instances',
@@ -36,7 +35,9 @@ export const managedRepositories = sqliteTable(
   {
     root: text().notNull(),
     id: text().notNull(),
-    value: text({ mode: 'json' }).$type<RepositoryRecord>().notNull(),
+    source: text().notNull(),
+    path: text().notNull(),
+    temporaryPath: text('temporary_path'),
   },
   (t) => [primaryKey({ columns: [t.root, t.id] })],
 );

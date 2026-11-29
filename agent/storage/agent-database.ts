@@ -961,25 +961,36 @@ class SqliteInstallationStore extends SqliteDatabase {
   }
 
   readRepository(root: string, id: string) {
-    return this.use(
-      true,
-      (db) =>
-        db
-          .select()
-          .from(managedRepositories)
-          .where(and(eq(managedRepositories.root, root), eq(managedRepositories.id, id)))
-          .get()?.value,
-    );
+    return this.use(true, (db): RepositoryRecord | undefined => {
+      const row = db
+        .select()
+        .from(managedRepositories)
+        .where(and(eq(managedRepositories.root, root), eq(managedRepositories.id, id)))
+        .get();
+      if (!row) return;
+      return {
+        version: 1,
+        repositoryId: row.id,
+        source: row.source,
+        path: row.path,
+        ...(row.temporaryPath !== null && { temporaryPath: row.temporaryPath }),
+      };
+    });
   }
 
   saveRepository(root: string, record: RepositoryRecord) {
     return this.use(false, (db) => {
       assertPrivateStateLocksHeld();
+      const paths = {
+        source: record.source,
+        path: record.path,
+        temporaryPath: record.temporaryPath ?? null,
+      };
       db.insert(managedRepositories)
-        .values({ root, id: record.repositoryId, value: record })
+        .values({ root, id: record.repositoryId, ...paths })
         .onConflictDoUpdate({
           target: [managedRepositories.root, managedRepositories.id],
-          set: { value: record },
+          set: paths,
         })
         .run();
     });

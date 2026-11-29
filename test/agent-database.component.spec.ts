@@ -436,7 +436,7 @@ describe('agent database', () => {
     assert.deepEqual(await read(), rows);
   });
 
-  it('should upgrade pickup enrollment ownership without discarding shared data', async () => {
+  it('should catch up both databases from the pilot while preserving pins, repositories and enrollment ownership', async () => {
     const oldSchemas = join(root, 'pilot');
     for (const [chain, migration] of [
       ['migrations', '20261123213730_agent_records'],
@@ -450,6 +450,15 @@ describe('agent database', () => {
     const pilot = bind(root, 'pirog', oldSchemas);
     await pilot.agent.install();
     await pilot.installation.install();
+    const identity = { login: 'owner', nodeId: 'U_owner', type: 'User' };
+    const legacyAgent = new DatabaseSync(join(root, 'agents/pirog.sqlite'));
+    try {
+      legacyAgent
+        .prepare('INSERT INTO github_identity_pins VALUES (?, ?, ?)')
+        .run('scope', '@owner', JSON.stringify(identity));
+    } finally {
+      legacyAgent.close();
+    }
     const current = bind(root, 'pirog');
     assert.equal((await current.agent.inspect()).code, 'agent-storage-migrations-pending');
     assert.equal(
@@ -457,14 +466,43 @@ describe('agent database', () => {
       'agent-system-storage-migrations-pending',
     );
     assert.equal((await current.agent.install()).status, 'updated');
+    assert.deepEqual(await current.agent.readIdentityPins('scope'), { '@owner': identity });
     const path = join(root, 'instance/agent-system.sqlite');
     const shared = new DatabaseSync(path);
     try {
+      const ready = {
+        version: 1,
+        repositoryId: 'repo',
+        source: 'https://github.com/owner/repo.git',
+        path: '/first/repo',
+      } as const;
+      const preparing = {
+        ...ready,
+        path: '/second/repo',
+        temporaryPath: '/second/repo.12345678-1234-1234-1234-123456789012.tmp',
+      };
+      const add = shared.prepare(
+        'INSERT INTO managed_repositories (root, id, value) VALUES (?, ?, ?)',
+      );
+      add.run('/first', 'repo', JSON.stringify(ready));
+      add.run('/second', 'repo', JSON.stringify(preparing));
       shared.prepare('INSERT INTO pickup_enrollments VALUES (?, ?, ?)').run('codex', 'test', '{}');
       await assert.rejects(current.installation.install());
       assert.equal(shared.prepare('SELECT scope FROM pickup_enrollments').get()?.scope, 'test');
       shared.exec('DELETE FROM pickup_enrollments');
+      const invalid = JSON.stringify({ ...ready, repositoryId: 'different' });
+      add.run('/bad', 'repo', invalid);
+      await assert.rejects(current.installation.install(), (error: Error) =>
+        String(error.cause).includes('managed_repository_payload_invalid'),
+      );
+      assert.equal(
+        shared.prepare("SELECT value FROM managed_repositories WHERE root = '/bad'").get()?.value,
+        invalid,
+      );
+      shared.exec("DELETE FROM managed_repositories WHERE root = '/bad'");
       assert.equal((await current.installation.install()).status, 'updated');
+      assert.deepEqual(await current.installation.readRepository('/first', 'repo'), ready);
+      assert.deepEqual(await current.installation.readRepository('/second', 'repo'), preparing);
       assert.equal(
         shared.prepare("SELECT name FROM sqlite_schema WHERE name = 'pickup_enrollments'").get(),
         undefined,
