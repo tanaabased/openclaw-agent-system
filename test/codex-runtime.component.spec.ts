@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -61,6 +70,7 @@ describe('agent/codex-runtime', () => {
           'credentials set op',
           'doctor',
           'install',
+          'tool',
         ],
       );
       for (const name of [
@@ -82,6 +92,7 @@ describe('agent/codex-runtime', () => {
         [['credentials', 'set', 'op'], '--from-env'],
         [['status'], '--debug'],
         [['install'], '--non-interactive'],
+        [['tool'], '<id> [-- <args...>]'],
       ] as const) {
         const flags = [...args, '--help'];
         const leaf = help(flags);
@@ -97,7 +108,9 @@ describe('agent/codex-runtime', () => {
         'schema-version: 1\nagent: {id: standalone}\n',
       );
       await bindCodexWorkspace(data, workspace);
-      assert.ok(help(['--help']).includes(`agent: standalone\n  workspace: ${workspace}`));
+      assert.ok(
+        help(['--help']).includes(`agent: standalone\n  workspace: ${await realpath(workspace)}`),
+      );
 
       await writeFile(join(data, 'workspace-binding.json'), '{');
       assert.match(help(['--help']), /binding:\n {2}unreadable/);

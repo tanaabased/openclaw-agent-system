@@ -362,6 +362,25 @@ env -u OP_SERVICE_ACCOUNT_TOKEN agent-system install --non-interactive --json </
   | jq -e '.status == "requires-native-app-sync" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-unchanged")'
 cmp "$binding" "$root/rebound-binding.expected.json"
 
+# should run the declared cli from fresh shells outside its workspace with the enrolled value
+set -euo pipefail
+root="$TMPDIR/agent-system-codex-install"
+export PATH="$root/user-bin:$PATH"
+directory=$(dirname "$(agent-system binding inspect --json | jq -er .path)")/declared-bin
+printf 'export PATH="%s:$PATH"\n' "$directory" > "$root/tool-path"
+cd "$TMPDIR"
+env -u VIBES -u OP_SERVICE_ACCOUNT_TOKEN bash -ec '. "$1"; test -z "$VIBES"; check-value "two words"; test -z "$VIBES"; gh --version > /dev/null' sh "$root/tool-path" | grep -Fx 'two words'
+env -u VIBES -u OP_SERVICE_ACCOUNT_TOKEN zsh -fc '. "$1"; check-value --help' sh "$root/tool-path" | grep -Fx -- '--help'
+
+# should run declared commands from the bound project and an unrelated codex worktree
+set -euo pipefail
+root="$TMPDIR/agent-system-codex-install"
+export PATH="$root/user-bin:$PATH"
+git worktree add --detach "$root/other-worktree" HEAD
+workspace="$GITHUB_WORKSPACE/examples/codex-install/rebound"
+directory=$(dirname "$(agent-system binding inspect --json | jq -er .path)")/declared-bin
+env -u OP_SERVICE_ACCOUNT_TOKEN node "$GITHUB_WORKSPACE/examples/codex-install/declared-shell-fixture.mjs" "$directory" "$workspace" "$root/other-worktree"
+
 # should retry browser enrollment in one packaged connect process
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
@@ -391,4 +410,5 @@ fresh=$(codex-tools refresh "$root/package/package" --json | jq -er 'select(.ok)
 test "$fresh" != "$(jq -r .cachePath "$root/cache.json")"
 agent-system --debug binding inspect --json 2>"$root/launcher-debug" | jq -e '.preview.manifest.agentId == "codex-example-rebound"'
 grep -F "$fresh/dist/codex/codex-runtime.js" "$root/launcher-debug"
+env -u VIBES -u OP_SERVICE_ACCOUNT_TOKEN bash -c '. "$1"; check-value upgraded' sh "$root/tool-path" | grep -Fx upgraded
 ```

@@ -51,6 +51,15 @@ describe('agent/codex-permission', () => {
     await assert.rejects(readdir(runtime.pluginData), { code: 'ENOENT' });
   });
 
+  it('leaves external declared commands to native shell approval', async () => {
+    const operator = command('operator');
+    assert.deepEqual(
+      await codexPermission(runtime, event(operator + ' --debug tool site -- --help')),
+      {},
+    );
+    assert.deepEqual(await codexPermission(runtime, event(operator + ' doctor')), allowed);
+  });
+
   it('should allow direct paths, literal quoting and verified executable symlinks', async () => {
     const node = join(root, 'node');
     await symlink(process.execPath, node);

@@ -39,6 +39,26 @@ Use `agent-system --help` for commands and per-command help. If Terminal Doctor
 could not check sidebar placement, run Agent System Doctor in Codex to verify it.
 Use Agent System Install in Codex for confirmed drift, not for a skipped placement check.
 
+### Run a declared CLI
+
+[Declare the executable and its environment names](./MANIFEST.md#tools), then run
+`agent-system install`. From the bound project or another directory, invoke it by
+ID with [`agent-system tool`](./CLI.md#agent-system-tool), for example
+`agent-system tool netlify -- status`. The child runs in the
+invoking directory. Relative executable paths resolve from the bound workspace.
+
+For short names, prepend the directory shown in Install's `declared-tools` row
+to your Bash or Zsh startup PATH:
+
+```sh
+export PATH="/absolute/path/from/install:$PATH"
+```
+
+The same entry works after plugin updates. If a Codex project sets its own
+`PATH`, add the directory there or invoke the shim by absolute path. Each shim
+uses its profile's current binding, including when Codex is closed. Use the
+explicit tool command for IDs `node` and `codex`, which the launcher needs on PATH.
+
 <a id="development"></a>
 
 For source installation and cache refresh, see [Codex development](./DEVELOPMENT.md#codex).
@@ -78,7 +98,7 @@ the installed Agent System hooks:
   recognized direct Agent System runtime calls, including their request data and
   commands introduced by later plugin updates. The runtime still checks task
   authorization and operator-only requirements; the hook does not independently
-  assess those decisions.
+  assess those decisions. External declared commands keep native shell approval.
 
 Other commands and app tools keep their native approval behavior. Existing workflow
 denials and provider protections still apply. Disable PermissionRequest through
