@@ -191,7 +191,9 @@ export default async function runCodexOperator(pluginData: string, args: string[
   });
 
   action(doctorCommand(root), async (view) => {
-    const result = await withCodexSetupSignal((signal) => inspectCodexSetup(pluginData, signal));
+    const result = await withCodexSetupSignal((signal) =>
+      inspectCodexSetup(pluginData, signal, {}, 'operator-cli'),
+    );
     const intakeBlocked =
       result.intake.status === 'blocked' && result.intake.code !== 'intake-policy-disabled';
     const findings = [...result.findings];

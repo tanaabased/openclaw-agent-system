@@ -48,13 +48,16 @@ cp "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml" "$root/rebound.
 ## Testing
 
 ```bash
-# should install a shell launcher and discover the profile binding from another directory
+# should verify a custom launcher before adding its directory to terminal path
 root="$TMPDIR/agent-system-codex-install"
 mkdir -p "$root/user-bin"
-export PATH="$root/user-bin:$PATH"
 cd "$TMPDIR"
-node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.launcher.code == "launcher-ready"'
-agent-system binding inspect --json | jq -e '.preview.manifest.agentId == "codex-example"'
+node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$root/user-bin" --json | jq -e '.launcher.code == "launcher-ready"'
+binding_file=$("$root/user-bin/agent-system" binding inspect --json | jq -er 'select(.preview.manifest.agentId == "codex-example") | .path')
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked")'
+export PATH="$root/user-bin:$PATH"
+test "$(command -v agent-system)" = "$root/user-bin/agent-system"
 NO_COLOR=1 agent-system --help | grep -F 'agent: codex-example'
 agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
 

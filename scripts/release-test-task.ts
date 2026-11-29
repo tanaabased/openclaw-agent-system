@@ -541,14 +541,23 @@ try {
     await rm(cli);
     const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
     const data = join(home, 'plugins/data/agent-system-local');
-    const inspect = async () =>
+    const inspect = async (invocation = options) =>
       JSON.parse(
-        (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], options))
-          .output,
+        (
+          await run(
+            process.execPath,
+            [runtime, 'setup', 'inspect', '--plugin-data', data],
+            invocation,
+          )
+        ).output,
       );
+    const finding = (
+      report: { findings: { code: string; status: string; message: string }[] },
+      code: string,
+    ) => report.findings.find((entry) => entry.code === code);
     assert.ok(
       (await inspect()).findings.some(
-        (finding: { code: string }) => finding.code === 'launcher-missing',
+        (finding: { code: string }) => finding.code === 'launcher-unverified',
       ),
     );
     await assert.rejects(access(cli));
@@ -576,21 +585,39 @@ try {
       ...options,
       env: { ...options.env, PATH: conflict + ':' + options.env.PATH },
     };
-    const report = JSON.parse(
-      (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], shadowed))
-        .output,
-    );
-    assert.ok(
-      report.findings.some(
-        (finding: { code: string; message: string }) =>
-          finding.code === 'launcher-shadowed' && finding.message.includes(unrelated),
-      ),
-    );
+    const shadowedGui = await inspect(shadowed);
+    assert.equal(finding(shadowedGui, 'launcher-ready')?.message, cli);
+    assert.equal(finding(shadowedGui, 'terminal-launcher-not-checked')?.status, 'skipped');
     assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
     await chmod(cli, 0o600);
     const repaired = JSON.parse((await run(process.execPath, [packaged, ...bind], options)).output);
     assert.equal(repaired.launcher.code, 'launcher-ready');
     assert.deepEqual(repaired.binding, JSON.parse(binding.output).binding);
+
+    const bindingPath = join(data, 'workspace-binding.json');
+    const { launcher: savedLauncher, ...legacyBinding } = repaired.binding;
+    assert.equal(savedLauncher.path, cli);
+    await writeFile(bindingPath, JSON.stringify(legacyBinding));
+    assert.equal(finding(await inspect(), 'launcher-ready')?.message, cli);
+
+    const customBin = join(temporaryRoot, 'custom launcher bin');
+    await mkdir(customBin, { mode: 0o700 });
+    const custom = join(customBin, 'agent-system');
+    const relocated = JSON.parse(
+      (await run(cli, [...bind, '--destination', customBin], options)).output,
+    );
+    assert.equal(relocated.binding.launcher.path, custom);
+    assert.equal(relocated.binding.credentialScope, legacyBinding.credentialScope);
+    const guiReport = await inspect();
+    assert.equal(finding(guiReport, 'launcher-ready')?.message, custom);
+    assert.equal(finding(guiReport, 'launcher-off-path')?.status, 'skipped');
+    assert.equal(finding(guiReport, 'terminal-launcher-not-checked')?.status, 'skipped');
+    await chmod(custom, 0o600);
+    assert.equal(finding(await inspect(), 'launcher-unusable')?.status, 'drift');
+    const repairedCustom = JSON.parse((await run(cli, bind, options)).output);
+    assert.equal(repairedCustom.binding.launcher.path, custom);
+    assert.equal(finding(await inspect(), 'launcher-ready')?.message, custom);
+    await run(cli, [...bind, '--destination', bin], options);
 
     // Exercise the installed command and generated shim together, including host PATH
     // lookup when the shim has the same name as its target.
@@ -620,6 +647,28 @@ try {
     );
     await assert.rejects(access(shim));
     await run(cli, ['install', '--non-interactive', '--json'], options);
+    const terminalDoctor = async (invocation: typeof options) =>
+      JSON.parse((await run(cli, ['doctor', '--json'], invocation)).output);
+    const terminalReport = await terminalDoctor(options);
+    assert.equal(terminalReport.status, 'healthy');
+    assert.equal(finding(terminalReport, 'terminal-launcher-ready')?.message, cli);
+    const terminalShadowed = await terminalDoctor(shadowed);
+    assert.equal(terminalShadowed.status, 'healthy');
+    assert.ok(finding(terminalShadowed, 'launcher-shadowed')?.message.includes(unrelated));
+
+    const dependencyBin = join(temporaryRoot, 'dependency-bin');
+    await mkdir(dependencyBin);
+    await symlink(join(bin, 'codex'), join(dependencyBin, 'codex'));
+    const terminalMissing = await terminalDoctor({
+      ...options,
+      env: {
+        ...options.env,
+        PATH: [dependencyBin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+      },
+    });
+    assert.equal(terminalMissing.status, 'healthy');
+    assert.equal(finding(terminalMissing, 'terminal-launcher-missing')?.status, 'warning');
+
     const shell = {
       ...options,
       env: {
@@ -822,10 +871,15 @@ try {
       });
     const setupInspection = JSON.parse(
       (await setup('inspect', '--plugin-data', pluginData)).output,
-    ) as { findings?: Array<{ code?: string; stepId?: string }> };
+    ) as { findings?: Array<{ component?: string; code?: string; stepId?: string }> };
     assert.deepEqual(
       setupInspection.findings
-        ?.filter((item) => !item.code?.startsWith('launcher-'))
+        ?.filter(
+          ({ component }) =>
+            !['shell-launcher', 'shell-launcher-path', 'terminal-launcher'].includes(
+              component ?? '',
+            ),
+        )
         .map(({ code, stepId }) => ({ code, stepId })),
       [
         { code: 'setup-drift', stepId: 'shared' },

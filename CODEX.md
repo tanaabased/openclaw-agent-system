@@ -23,10 +23,14 @@ npx --yes @tanaab/codex-tools install npm:@tanaab/openclaw-agent-system --dry-ru
 npx --yes @tanaab/codex-tools install npm:@tanaab/openclaw-agent-system
 ```
 
-Run **Agent System Codex Binding** in Codex and confirm the workspace. Binding also
-places `agent-system` in a user-owned directory on PATH. If the launcher is missing
-or shadowed, run Doctor in Codex, follow its PATH guidance, and rerun Binding for
-the same workspace. You can specify a destination directory when binding.
+Run **Agent System Codex Binding** in Codex and confirm your workspace. Binding
+installs `agent-system` in your selected directory and saves its absolute path.
+Codex Doctor runs that launcher directly. If execution fails, follow its repair
+guidance. If only GUI PATH omits its directory, Codex can still run it.
+
+For Terminal name lookup, run `command -v agent-system` in your Terminal. If it
+finds nothing or points elsewhere, put your launcher directory first in your
+Terminal PATH. Codex Doctor marks Terminal lookup as not checked.
 
 The shell command uses `codex` and Node on PATH. It follows the enabled plugin in
 `CODEX_HOME`, which defaults to `~/.codex`. From any directory, run:

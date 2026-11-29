@@ -79,15 +79,23 @@ export async function codexBindingCommand(action: string, options: BindingOption
   if (action === 'bind') {
     if (!options.workspace) throw new Error('--workspace is required');
     if (!options.confirm) throw new Error('binding changes require --confirm');
+    let launcher: Awaited<ReturnType<typeof bindCodexLauncher>>['finding'] | undefined;
     const result = await bindCodexWorkspace(options.pluginData, options.workspace, {
       allowInactive: options.allowInactive,
+      ...(options.launcher || options.destination
+        ? {
+            async installLauncher(previous) {
+              const installed = await bindCodexLauncher(options.destination, previous);
+              launcher = installed.finding;
+              return installed.record;
+            },
+          }
+        : {}),
     });
     return {
       ...result,
       preview: summarizePreview(result.preview),
-      ...(result.status === 'bound' && (options.launcher || options.destination)
-        ? { launcher: await bindCodexLauncher(options.destination) }
-        : {}),
+      ...(launcher && { launcher }),
     };
   }
   if (action === 'unbind') {
