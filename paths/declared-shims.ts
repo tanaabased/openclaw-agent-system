@@ -7,6 +7,7 @@ export default async function declaredShims(
   launcher: string,
   ids: readonly string[],
   repair: boolean,
+  codexHome?: string,
 ) {
   let changed = false;
   const stat = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
@@ -20,10 +21,12 @@ export default async function declaredShims(
   } else if (!stat.isDirectory())
     throw new Error('Declared launcher directory is not a directory.');
   const expected = new Set(ids);
-  const quotedLauncher = "'" + launcher.replaceAll("'", "'\\''") + "'";
+  const command = quoteShimWord(launcher);
+  const prefix = codexHome ? 'CODEX_HOME=' + quoteShimWord(codexHome) + ' ' : '';
   for (const id of expected) {
     const path = join(directory, id);
-    const content = '#!/bin/sh\nexec ' + quotedLauncher + ' ' + id + ' "$@"\n';
+    const invocation = codexHome ? command + ' tool ' + id + ' --' : command + ' ' + id;
+    const content = '#!/bin/sh\n' + prefix + 'exec ' + invocation + ' "$@"\n';
     const metadata = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
       return undefined;
@@ -43,6 +46,10 @@ export default async function declaredShims(
     if (repair) await unlink(join(directory, entry.name));
   }
   return changed;
+}
+
+function quoteShimWord(word: string) {
+  return "'" + word.replaceAll("'", "'\\''") + "'";
 }
 
 export function declaredShimDirectory(root: string, agentId: string) {

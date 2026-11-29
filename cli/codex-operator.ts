@@ -1,3 +1,6 @@
+import AgentSystemToolError from '../api/error.ts';
+import readToolCommandStdin from '../api/read-command-stdin.ts';
+import runCodexDeclaredTool from '../tools/declared/codex.ts';
 import { doctorStatus } from '../core/lifecycle-presentation.ts';
 import { fileURLToPath } from 'node:url';
 import { presentCredential } from './credential-output.ts';
@@ -109,7 +112,9 @@ export default async function runCodexOperator(pluginData: string, args: string[
             } catch (error) {
               const message = error instanceof Error ? error.message : 'command failed';
               const code =
-                error instanceof CodexSetupError || error instanceof AgentSystemLifecycleError
+                error instanceof CodexSetupError ||
+                error instanceof AgentSystemLifecycleError ||
+                error instanceof AgentSystemToolError
                   ? error.code
                   : undefined;
               if (view.json) writeCliJson(view.output, { status: 'blocked', code, message });
@@ -121,6 +126,23 @@ export default async function runCodexOperator(pluginData: string, args: string[
       );
     });
   }
+
+  const tool = root
+    .command('tool <id> [args...]')
+    .description('run a declared CLI. pass its arguments after --.');
+  action(tool, async (view) => {
+    const [id, ...argv] = tool.args;
+    const stdin = await readToolCommandStdin(process.stdin);
+    const result = await withCodexSetupSignal((signal) =>
+      runCodexDeclaredTool(pluginData, { id: id!, argv, stdin }, signal),
+    );
+    if (view.json) writeCliJson(view.output, result);
+    else {
+      view.output.writeStdout(result.stdout);
+      view.output.writeStderr(result.stderr);
+    }
+    process.exitCode = result.exitCode ?? 1;
+  });
 
   action(doctorCommand(root), async (view) => {
     const result = await withCodexSetupSignal((signal) => inspectCodexSetup(pluginData, signal));

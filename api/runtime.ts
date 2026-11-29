@@ -17,7 +17,7 @@ import {
   unavailableToolExecutables,
 } from './executable-requirements.ts';
 import runDeclaredTool, { type DeclaredInvocation } from '../tools/declared/run.ts';
-import executeAgentSystemCliTool, { baselineEnvironmentNames } from './cli-execution.ts';
+import executeAgentSystemCliTool, { baselineEnvironment } from './cli-execution.ts';
 import loadBoundToolManifest from './manifest-binding.ts';
 import type {
   AgentSystemAuditEvent,
@@ -141,12 +141,7 @@ export default class AgentSystemToolRuntime {
       workspace,
       cwd: workspace,
       hostPath: dependencies.baseEnvironment.PATH ?? '',
-      baseline: Object.fromEntries(
-        baselineEnvironmentNames.flatMap((name) => {
-          const value = dependencies.baseEnvironment[name];
-          return value === undefined ? [] : [[name, value]];
-        }),
-      ),
+      baseline: baselineEnvironment(dependencies.baseEnvironment),
       hostExclusions: excludedToolExecutableDirectories(loaded.manifest, workspace),
       shimDirectories: [
         ...(dependencies.excludedExecutableDirectories ?? []),

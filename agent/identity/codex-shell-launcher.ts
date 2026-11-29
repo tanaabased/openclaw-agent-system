@@ -51,7 +51,9 @@ async function matchesLauncher(path: string) {
   }
 }
 
-export async function inspectCodexLauncher(): Promise<AgentSystemLifecycleFinding> {
+export async function inspectCodexLauncher(): Promise<
+  AgentSystemLifecycleFinding & { path?: string }
+> {
   const component = 'shell-launcher';
   try {
     const path = await commandOnPath();
@@ -64,7 +66,7 @@ export async function inspectCodexLauncher(): Promise<AgentSystemLifecycleFindin
         remediation: 'add a user-owned bin directory to PATH, then ' + repair,
       };
     if (await matchesLauncher(path))
-      return { component, status: 'healthy', code: 'launcher-ready', message: path };
+      return { component, status: 'healthy', code: 'launcher-ready', message: path, path };
     return {
       component,
       status: 'drift',

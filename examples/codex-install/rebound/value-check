@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+test -n "$VIBES"
+test -z "${OP_SERVICE_ACCOUNT_TOKEN+x}"
+test -z "${UNSELECTED+x}"
+test "$#" = 1
+printf '%s\n' "$1"

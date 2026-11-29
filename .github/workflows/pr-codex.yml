@@ -38,7 +38,9 @@ jobs:
           echo "$GITHUB_WORKSPACE/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Brew updates
         shell: bash
-        run: HOMEBREW_NO_AUTO_UPDATE= brew update-if-needed
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE= brew update-if-needed
+          command -v zsh > /dev/null || brew install zsh
       - name: Install OpenClaw and prepare Secret Service
         uses: tanaabased/actions/setup-openclaw@v1
         with:
