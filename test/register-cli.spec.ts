@@ -871,6 +871,8 @@ describe('cli/register', () => {
     const credentials = root.commands.find((command) => command.name() === 'credentials')!;
     const set = credentials.commands.find((command) => command.name() === 'set')!;
     assert.match(install.helpInformation(), /^Usage:/u);
+    const tool = root.commands.find((command) => command.name() === 'tool')!;
+    assert.ok(tool.helpInformation().includes('tool <command> [options] [-- <args...>]'));
     assert.match(
       install.helpInformation(),
       /including\s+required\s+session\s+dispatch\s+enrollment/u,

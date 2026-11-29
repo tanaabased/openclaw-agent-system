@@ -5,6 +5,10 @@ agent:
 environment:
   op: jglytdfegfggijqkalco2cxexa
   required: [VIBES]
+  set: { UNSELECTED: other }
+tools:
+  probe-cwd: { executable: /bin/pwd, environment: [] }
+  check-value: { executable: ./value-check, environment: [VIBES] }
 setup-agent:
   steps:
     - id: codex-config
