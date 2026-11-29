@@ -1,4 +1,14 @@
 import {
+  intakeRecordRow,
+  intakeStateRow,
+  dispatchRecordRow,
+  dispatchStateRow,
+  intakeRecordValue,
+  intakeStateValue,
+  dispatchRecordValue,
+  dispatchStateValue,
+} from './journal-rows.ts';
+import {
   registrationRecord,
   registrationRow,
   scheduleHeader,
@@ -24,7 +34,7 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
@@ -169,7 +179,7 @@ class SqliteDatabase {
     return this.use(true, (db) =>
       db.transaction((tx) => {
         const header = this.readScheduleHeader(tx, scope);
-        const records = readRegistrations(tx, scope, nativeId);
+        const records = readRegistrationRows(tx, scope, nativeId).map(registrationRecord);
         if (!header && !records.length) return undefined;
         if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
         return { ...header, records };
@@ -193,7 +203,8 @@ class SqliteDatabase {
         (tx) => {
           assertPrivateStateLocksHeld();
           const current = this.readScheduleHeader(tx, scope);
-          const saved = readRegistrations(tx, scope);
+          const stored = readRegistrationRows(tx, scope);
+          const saved = stored.map(registrationRecord);
           if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
           const conflict = () => new ErrorType('automation-journal-busy');
           if (!isDeepStrictEqual(current ?? { version: 1, scope }, expectedHeader))
@@ -220,30 +231,12 @@ class SqliteDatabase {
           const contents = JSON.stringify({ ...header, records: merged });
           if (Buffer.byteLength(contents) + (runtime === 'openclaw' ? 1 : 0) > maximumLedgerBytes)
             throw new Error('automation ownership exceeds its size limit');
-          reconcileJournal(
-            saved.map((record) => ({ id: record.id, value: record })),
-            merged,
-            isDeepStrictEqual,
-            (record) =>
-              tx
-                .update(automationRegistrations)
-                .set(registrationRow(scope, record))
-                .where(
-                  and(
-                    eq(automationRegistrations.scope, scope),
-                    eq(automationRegistrations.id, record.id),
-                  ),
-                )
-                .run(),
-            (id) =>
-              tx
-                .delete(automationRegistrations)
-                .where(
-                  and(eq(automationRegistrations.scope, scope), eq(automationRegistrations.id, id)),
-                )
-                .run(),
-            (record) =>
-              tx.insert(automationRegistrations).values(registrationRow(scope, record)).run(),
+          saveOrderedRows(
+            tx,
+            automationRegistrations,
+            scope,
+            merged.map((record, position) => registrationRow(scope, record, position)),
+            stored,
           );
           if (isDeepStrictEqual(current, header)) return;
           if (this.component === 'agent-storage') {
@@ -367,13 +360,15 @@ class SqliteDatabase {
   }
 }
 
-type JournalTable = typeof intakeRecords | typeof dispatchRecords;
-type JournalRecord = IntakeState['records'][number] | AgentRows['dispatchRecords']['value'];
+type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof automationRegistrations;
+type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
-function readRegistrations(tx: Transaction, scope: string, nativeId?: string) {
+function readRegistrationRows(tx: Transaction, scope: string, nativeId?: string, ordered = true) {
+  // A shared-installation catch-up can encounter an agent at the batch 1 schema.
+  const columns = getTableColumns(automationRegistrations);
   return tx
-    .select()
+    .select({ ...columns, position: ordered ? columns.position : sql<number>`rowid` })
     .from(automationRegistrations)
     .where(
       and(
@@ -381,9 +376,8 @@ function readRegistrations(tx: Transaction, scope: string, nativeId?: string) {
         nativeId === undefined ? undefined : eq(automationRegistrations.nativeId, nativeId),
       ),
     )
-    .orderBy(sql`rowid`)
-    .all()
-    .map(registrationRecord);
+    .orderBy(ordered ? columns.position : sql`rowid`)
+    .all();
 }
 
 function readIdentityPins(
@@ -406,78 +400,59 @@ function readDispatch(tx: Transaction, scope: string) {
     .select()
     .from(dispatchRecords)
     .where(eq(dispatchRecords.scope, scope))
-    .orderBy(sql`rowid`)
+    .orderBy(dispatchRecords.position)
     .all();
   if ((!header && rows.length) || rows.some(({ id, value }) => value?.id !== id))
     throw new Error('dispatch-state-invalid');
-  return header && { ...header.value, records: rows.map(({ value }) => value) };
+  return header && { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) };
 }
 
 function readIntake(tx: Transaction, scope: string) {
   const state = tx.select().from(intakeState).where(eq(intakeState.scope, scope)).get();
   if (!state) return undefined;
   const records = tx
-    .select({ value: intakeRecords.value })
+    .select()
     .from(intakeRecords)
     .where(eq(intakeRecords.scope, scope))
-    .orderBy(sql`rowid`)
+    .orderBy(intakeRecords.position)
     .all();
-  return { ...state.value, records: records.map((row) => row.value) };
+  return { ...intakeStateValue(state), records: records.map(intakeRecordValue) };
 }
 
-// Readers return rowid order. Keep the longest surviving prefix in place, then append
-// the rest in requested order (including a deliberate reorder or insertion in the middle).
-function saveJournalRows(
+// Keep surviving positions as long as they increase. A reorder or an insertion in
+// the middle replaces only the suffix; deleting an early record leaves a harmless gap.
+function saveOrderedRows(
   tx: Transaction,
   table: JournalTable,
   scope: string,
-  records: JournalRecord[],
+  rows: JournalRow[],
+  stored: JournalRow[] = tx.select().from(table).where(eq(table.scope, scope)).all(),
 ) {
-  const previous = tx
-    .select({ id: table.id, value: sql<string>`${table.value}` })
-    .from(table)
-    .where(eq(table.scope, scope))
-    .orderBy(sql`rowid`)
-    .all();
-  reconcileJournal(
-    previous,
-    records,
-    (value, record) => value === JSON.stringify(record),
-    (record) =>
-      tx
-        .update(table)
-        .set({ value: record })
-        .where(and(eq(table.scope, scope), eq(table.id, record.id)))
-        .run(),
-    (id) =>
-      tx
-        .delete(table)
-        .where(and(eq(table.scope, scope), eq(table.id, id)))
-        .run(),
-    (record) => tx.insert(table).values({ scope, id: record.id, value: record }).run(),
-  );
-}
-
-function reconcileJournal<V, R extends { id: string }>(
-  previous: { id: string; value: V }[],
-  records: R[],
-  equal: (previous: V, next: R) => boolean,
-  update: (record: R) => void,
-  remove: (id: string) => void,
-  insert: (record: R) => void,
-) {
-  const positions = new Map(previous.map((row, index) => [row.id, index]));
+  const previous = new Map(stored.map((row) => [row.id, row]));
   const retained = new Set<string>();
-  let last = -1;
-  for (const record of records) {
-    const position = positions.get(record.id);
-    if (position === undefined || position <= last) break;
-    last = position;
-    retained.add(record.id);
-    if (!equal(previous[position]!.value, record)) update(record);
+  let position = -1;
+  for (const row of rows) {
+    const old = previous.get(row.id);
+    if (!old || old.position <= position) break;
+    position = old.position;
+    retained.add(row.id);
+    const next = { ...row, position };
+    if (!isDeepStrictEqual(old, next))
+      tx.update(table)
+        .set(next)
+        .where(and(eq(table.scope, scope), eq(table.id, row.id)))
+        .run();
   }
-  for (const { id } of previous) if (!retained.has(id)) remove(id);
-  for (const record of records.slice(retained.size)) insert(record);
+  for (const old of stored) {
+    if (!retained.has(old.id))
+      tx.delete(table)
+        .where(and(eq(table.scope, scope), eq(table.id, old.id)))
+        .run();
+  }
+  for (const row of rows.slice(retained.size))
+    tx.insert(table)
+      .values({ ...row, position: ++position })
+      .run();
 }
 
 class SqliteAgentStore extends SqliteDatabase {
@@ -529,7 +504,12 @@ class SqliteAgentStore extends SqliteDatabase {
             ))
               registration.run(scope, row.id, row.value);
           } else {
-            for (const record of readRegistrations(tx, scope))
+            const ordered = !!tx.get(
+              sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='position'`,
+            );
+            for (const record of readRegistrationRows(tx, scope, undefined, ordered).map(
+              registrationRecord,
+            ))
               registration.run(scope, record.id, JSON.stringify(record));
           }
         }
@@ -869,11 +849,22 @@ class SqliteAgentStore extends SqliteDatabase {
               const { records, ...header } = state;
               if (header.scope !== scope || records.some((record) => record.scope !== scope))
                 throw new Error('intake record scope mismatch');
+              const row = { scope, ...intakeStateRow(header) };
               tx.insert(intakeState)
-                .values({ scope, value: header })
-                .onConflictDoUpdate({ target: intakeState.scope, set: { value: header } })
+                .values(row)
+                .onConflictDoUpdate({ target: intakeState.scope, set: row })
                 .run();
-              saveJournalRows(tx, intakeRecords, scope, records);
+              saveOrderedRows(
+                tx,
+                intakeRecords,
+                scope,
+                records.map((record, position) => ({
+                  scope,
+                  id: record.id,
+                  position,
+                  ...intakeRecordRow(record),
+                })),
+              );
             }
             return { result };
           },
@@ -918,11 +909,22 @@ class SqliteAgentStore extends SqliteDatabase {
             throw new Error('notification-reset-stale-operation');
           if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
             throw new Error(stateSnapshotConflictCode);
+          const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)
-            .values({ scope, value })
-            .onConflictDoUpdate({ target: dispatchState.scope, set: { value } })
+            .values(row)
+            .onConflictDoUpdate({ target: dispatchState.scope, set: row })
             .run();
-          saveJournalRows(tx, dispatchRecords, scope, records);
+          saveOrderedRows(
+            tx,
+            dispatchRecords,
+            scope,
+            records.map((record, position) => ({
+              scope,
+              id: record.id,
+              position,
+              ...dispatchRecordRow(record),
+            })),
+          );
         },
         { behavior: 'immediate' },
       ),

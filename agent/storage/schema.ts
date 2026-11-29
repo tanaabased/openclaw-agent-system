@@ -1,5 +1,13 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  index,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 import type { AutomationReportRecord } from '../automations/automation-report-store.ts';
 import type { RegistrationPayload } from './automation-rows.ts';
@@ -10,9 +18,6 @@ import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { ImplementationEntry } from '../tasks/implementation/implementation-entry-state.ts';
 import type { NativeRetirementEntry } from '../tasks/retirement/native-retirement.ts';
 import type { StoredPathProjection } from '../../paths/projection-store.ts';
-import type { IntakeRecord, IntakeState } from '../../channels/github/intake/record-store.ts';
-import type { OpenClawDispatchRecord } from '../tasks/dispatch/openclaw-dispatch-state.ts';
-import type { DispatchRecord, DispatchState } from '../tasks/dispatch/codex-dispatch-state.ts';
 import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
 
 /** Keep each workflow's existing scope, logical id and validated record value. */
@@ -24,16 +29,6 @@ function recordColumns<Value>() {
   };
 }
 
-export const intakeRecords = sqliteTable(
-  'intake_records',
-  recordColumns<IntakeRecord>(),
-  (table) => [primaryKey({ columns: [table.scope, table.id] })],
-);
-export const dispatchRecords = sqliteTable(
-  'dispatch_records',
-  recordColumns<DispatchRecord | OpenClawDispatchRecord>(),
-  (table) => [primaryKey({ columns: [table.scope, table.id] })],
-);
 export const replyDrafts = sqliteTable('reply_drafts', recordColumns<ReplyDraft>(), (table) => [
   primaryKey({ columns: [table.scope, table.id] }),
 ]);
@@ -49,9 +44,81 @@ function scopedState<Value>(name: string) {
   );
 }
 
-export const intakeState = scopedState<Omit<IntakeState, 'records'>>('intake_state');
-export const dispatchState =
-  scopedState<Omit<DispatchState, 'records' | 'isolatedRecords'>>('dispatch_state');
+export const intakeRecords = sqliteTable(
+  'intake_records',
+  {
+    scope: text().notNull(),
+    id: text().notNull(),
+    position: integer().notNull().default(0),
+    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    agentId: text('agent_id'),
+    repositoryNodeId: text('repository_node_id'),
+    issueNodeId: text('issue_node_id'),
+    issueNumber: integer('issue_number'),
+    assignmentNodeId: text('assignment_node_id'),
+    observedAt: integer('observed_at'),
+    admittedAt: integer('admitted_at'),
+    status: text('status'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.id] }),
+    uniqueIndex('intake_records_position').on(t.scope, t.position),
+    index('intake_records_issue').on(t.scope, t.issueNodeId),
+  ],
+);
+export const intakeState = sqliteTable(
+  'intake_state',
+  {
+    scope: text().notNull(),
+    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    agentId: text('agent_id'),
+    workspaceDir: text('workspace_dir'),
+    baselineAt: integer('baseline_at'),
+    checkpoint: integer('checkpoint'),
+    lastAttemptAt: integer('last_attempt_at'),
+    resetGeneration: text('reset_generation'),
+  },
+  (t) => [primaryKey({ columns: [t.scope] })],
+);
+export const dispatchRecords = sqliteTable(
+  'dispatch_records',
+  {
+    scope: text().notNull(),
+    id: text().notNull(),
+    position: integer().notNull().default(0),
+    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    issueKey: text('issue_key'),
+    intakeId: text('intake_id'),
+    sourceThreadId: text('source_thread_id'),
+    threadId: text('thread_id'),
+    createdAt: integer('created_at'),
+    dispatchedAt: integer('dispatched_at'),
+    lifecycleCheckedAt: integer('lifecycle_checked_at'),
+    retryAfter: integer('retry_after'),
+    retirementReason: text('retirement_reason'),
+    retirementAt: integer('retirement_at'),
+    retirementEligibleAt: integer('retirement_eligible_at'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.id] }),
+    uniqueIndex('dispatch_records_position').on(t.scope, t.position),
+    index('dispatch_records_thread').on(t.scope, t.threadId),
+    index('dispatch_records_issue').on(t.scope, t.issueKey),
+    index('dispatch_records_retry').on(t.scope, t.retryAfter),
+  ],
+);
+export const dispatchState = sqliteTable(
+  'dispatch_state',
+  {
+    scope: text().notNull(),
+    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    resetGeneration: text('reset_generation'),
+    discoveryCycleAt: integer('discovery_cycle_at'),
+    discoveryCheckedAt: integer('discovery_checked_at'),
+    intakeHealth: text('intake_health'),
+  },
+  (t) => [primaryKey({ columns: [t.scope] })],
+);
 export const notificationResets = scopedState<NotificationResetRecord>('notification_resets');
 export const githubIdentityPins = sqliteTable(
   'github_identity_pins',
@@ -85,6 +152,7 @@ export const automationRegistrations = sqliteTable(
   'automation_registrations',
   {
     ...recordColumns<RegistrationPayload>(),
+    position: integer().notNull().default(0),
     nativeId: text('native_id'),
     removed: integer({ mode: 'boolean' }).notNull(),
     retiredAtMs: integer('retired_at_ms'),
@@ -94,6 +162,7 @@ export const automationRegistrations = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.scope, t.id] }),
+    uniqueIndex('automation_registrations_position').on(t.scope, t.position),
     index('automation_registrations_native').on(t.scope, t.nativeId),
   ],
 );

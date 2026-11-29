@@ -2,10 +2,11 @@ import type { PrivateStateContention } from '../../core/private-state-file-lock.
 import type { PrivateStateLockGuard } from '../../core/private-state-lock-context.ts';
 import withWorkflowLock from './workflow-lock.ts';
 import type { BoundStorage } from './storage-lifecycle.ts';
-import type { AgentRows } from './workflow-records.ts';
+import type { DispatchRecord, DispatchState } from '../tasks/dispatch/codex-dispatch-state.ts';
+import type { OpenClawDispatchRecord } from '../tasks/dispatch/openclaw-dispatch-state.ts';
 
-export type DispatchEnvelope = AgentRows['dispatchState']['value'] & {
-  records: AgentRows['dispatchRecords']['value'][];
+export type DispatchEnvelope = Omit<DispatchState, 'records' | 'isolatedRecords'> & {
+  records: (DispatchRecord | OpenClawDispatchRecord)[];
 };
 
 // OpenClaw keeps its pickup journal under the intake root, independently of issue dispatch.

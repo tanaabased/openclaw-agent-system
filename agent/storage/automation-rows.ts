@@ -17,10 +17,12 @@ export type RegistrationPayload = (
 export function registrationRow(
   scope: string,
   record: Registration,
+  position: number,
 ): AgentRows['automationRegistrations'] {
   const { id, nativeId, removed, retired, ...rest } = record;
   const base = {
     scope,
+    position,
     id,
     nativeId: nativeId ?? null,
     removed,

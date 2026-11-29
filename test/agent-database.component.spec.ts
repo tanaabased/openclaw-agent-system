@@ -1,3 +1,4 @@
+import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -182,7 +183,9 @@ describe('agent database', () => {
       operations: [],
     };
     const value = { version: 4 as const, scope, resetGeneration: 'saved', projectPickup: pickup };
-    await agent.write([{ table: 'dispatchState', action: 'insert', row: { scope: key, value } }]);
+    await agent.write([
+      { table: 'dispatchState', action: 'insert', row: { scope: key, ...dispatchStateRow(value) } },
+    ]);
     const journal = new OpenClawDispatchStore(scope, sqliteDispatchPersistence(agent, key));
     assert.deepEqual((await journal.readEnvelope()).issuePickup, pickup);
     await journal.observeIntake(async (_state, save) => save());
@@ -212,7 +215,11 @@ describe('agent database', () => {
       /notification-reset-stale-operation/,
     );
     const rows = await bind(root, 'emori').agent.read({ dispatchState: { scope } });
-    assert.deepEqual(rows.dispatchState[0]!.value, { version: 4, scope, resetGeneration: 'reset' });
+    assert.deepEqual(dispatchStateValue(rows.dispatchState[0]!), {
+      version: 4,
+      scope,
+      resetGeneration: 'reset',
+    });
   });
 
   it('should preserve untouched journal rows and return records in workflow order', async () => {
@@ -404,7 +411,7 @@ describe('agent database', () => {
             id,
             JSON.stringify({ ...state, authorNodeId: publisher, publication: publication(id) }),
           );
-        db.prepare('INSERT INTO dispatch_state VALUES (?, ?)').run(
+        db.prepare('INSERT INTO dispatch_state(scope,value) VALUES (?, ?)').run(
           'scope',
           JSON.stringify({
             retirementEffects: [
@@ -630,6 +637,93 @@ describe('agent database', () => {
       assert.equal((await installation.install()).status, 'unchanged');
     } finally {
       shared.close();
+      db.close();
+    }
+  });
+
+  it('should backfill ordered intake and dispatch journals and preserve isolated record evidence', async () => {
+    const oldSchemas = join(root, 'before-journals');
+    for (const name of await readdir(join(schemaRoot, 'migrations')))
+      if (name <= '20261129172355_extract-automation-reports')
+        await cp(join(schemaRoot, 'migrations', name), join(oldSchemas, 'migrations', name), {
+          recursive: true,
+        });
+    await bind(root, 'receiver', oldSchemas).agent.install();
+    const { agent } = bind(root, 'receiver');
+    const state = sampleIntake('receiver', baseline);
+    const { records, ...header } = state;
+    const { scope } = state;
+    const entries = [
+      { ...records[0]!, id: 'z' },
+      { ...records[0]!, id: 'a' },
+    ];
+    const dispatch = {
+      version: 4 as const,
+      scope,
+      resetGeneration: 'initial',
+      discoveryCheckedAt: 0,
+    };
+    const saved = [
+      {
+        id: 'z',
+        issueKey: 'issue',
+        threadId: 'thread',
+        retryAfter: 0,
+        retirement: { at: 0, reason: 'issue-closed', extra: { untouched: true } },
+      },
+      { id: 'a', issueKey: 'other', retryAfter: 'malformed', retirement: null },
+    ];
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    try {
+      db.prepare('INSERT INTO intake_state VALUES (?,?)').run(scope, JSON.stringify(header));
+      db.prepare('INSERT INTO dispatch_state VALUES (?,?)').run(scope, JSON.stringify(dispatch));
+      for (const value of entries)
+        db.prepare('INSERT INTO intake_records VALUES (?,?,?)').run(
+          scope,
+          value.id,
+          JSON.stringify(value),
+        );
+      for (const value of saved)
+        db.prepare('INSERT INTO dispatch_records VALUES (?,?,?)').run(
+          scope,
+          value.id,
+          JSON.stringify(value),
+        );
+      await agent.install();
+      assert.deepEqual(await agent.readIntake(scope), { ...header, records: entries });
+      assert.deepEqual(await agent.readDispatch(scope), { ...dispatch, records: saved });
+      assert.equal(
+        db
+          .prepare(
+            'SELECT thread_id FROM dispatch_records WHERE scope=? AND issue_key=? AND retry_after<=?',
+          )
+          .get(scope, 'issue', 0)?.thread_id,
+        'thread',
+      );
+      assert.equal(
+        db
+          .prepare(
+            "SELECT json_type(value,'$.retirement.at') AS extracted FROM dispatch_records WHERE id='z'",
+          )
+          .get()?.extracted,
+        null,
+      );
+      assert.equal(
+        db
+          .prepare(
+            'SELECT issue_node_id FROM intake_records WHERE scope=? AND assignment_node_id=?',
+          )
+          .get(scope, entries[0]!.assignment.nodeId)?.issue_node_id,
+        entries[0]!.issue.nodeId,
+      );
+      // Reimport in a different physical order. The positions own the order after reopening.
+      db.exec('UPDATE dispatch_records SET rowid = -rowid');
+      assert.deepEqual(await bind(root, 'receiver').agent.readDispatch(scope), {
+        ...dispatch,
+        records: saved,
+      });
+      assert.equal((await agent.install()).status, 'unchanged');
+    } finally {
       db.close();
     }
   });

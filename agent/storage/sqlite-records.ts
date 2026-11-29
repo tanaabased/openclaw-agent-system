@@ -51,7 +51,7 @@ export default function sqliteRecords<Records>(
                 .select()
                 .from(table)
                 .where(where)
-                .orderBy(sql`rowid`)
+                .orderBy(getTableColumns(table).position ?? sql`rowid`)
                 .all(),
             ];
           });

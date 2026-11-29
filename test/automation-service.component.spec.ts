@@ -2711,7 +2711,7 @@ describe('agent/automation-service', () => {
         {
           table: 'automationRegistrations',
           action: 'save',
-          row: registrationRow(store.scope, value),
+          row: registrationRow(store.scope, value, 0),
         },
       ]);
       await assert.rejects(store.read(), /ownership-invalid/u);
