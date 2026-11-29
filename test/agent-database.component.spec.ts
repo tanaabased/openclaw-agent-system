@@ -117,6 +117,68 @@ describe('agent database', () => {
     assert.equal(await laptopB.installation.readRepository('/work', repo.repositoryId), undefined);
   });
 
+  it('should preserve intake evidence when a row key or its header disagrees with the journal', async () => {
+    const { agent } = bind(root, 'receiver');
+    await agent.install();
+    const state = sampleIntake('receiver', baseline);
+    await saveIntake(agent, state);
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    try {
+      for (const damage of [
+        "UPDATE intake_records SET id='different'",
+        "UPDATE intake_records SET value=json_set(value,'$.scope','different')",
+        "UPDATE intake_state SET value=json_set(value,'$.scope','different')",
+        'DELETE FROM intake_state',
+      ]) {
+        db.exec(damage);
+        const before = db.prepare('SELECT * FROM intake_records').all();
+        await assert.rejects(agent.readIntake(state.scope), { code: 'intake-state-invalid' });
+        await assert.rejects(saveIntake(agent, state), { code: 'intake-state-invalid' });
+        assert.deepEqual(db.prepare('SELECT * FROM intake_records').all(), before);
+        if (damage.startsWith('DELETE')) {
+          assert.equal(db.prepare('SELECT * FROM intake_state').get(), undefined);
+        } else {
+          db.prepare("UPDATE intake_records SET id=?, value=json_set(value,'$.scope',?)").run(
+            state.records[0]!.id,
+            state.scope,
+          );
+          db.prepare("UPDATE intake_state SET value=json_set(value,'$.scope',?)").run(state.scope);
+        }
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('should block inspection and install when applied sql differs from the package', async () => {
+    for (const [owner, chain, filename] of [
+      ['agent', 'migrations', 'agents/receiver.sqlite'],
+      ['installation', 'installation-migrations', 'instance/agent-system.sqlite'],
+    ] as const) {
+      const prior = join(root, 'prior');
+      const [first] = (await readdir(join(schemaRoot, chain))).sort();
+      await cp(join(schemaRoot, chain, first!), join(prior, chain, first!), { recursive: true });
+      const installed = bind(root, 'receiver', prior)[owner];
+      await installed.install();
+      const db = new DatabaseSync(join(root, filename));
+      try {
+        db.prepare('UPDATE __drizzle_migrations SET hash=? WHERE name=?').run('altered', first!);
+        const schema = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+        const history = db.prepare('SELECT * FROM __drizzle_migrations').all();
+        for (const store of [installed, bind(root, 'receiver')[owner]]) {
+          const inspection = await store.inspect();
+          assert.equal(inspection.status, 'blocked');
+          assert.ok(inspection.message.includes('checksum mismatch for ' + first));
+          await assert.rejects(store.install(), /migration checksum mismatch/);
+          assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+          assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), schema);
+        }
+      } finally {
+        db.close();
+      }
+    }
+  });
+
   it('should share installation records between openclaw agents and keep their intake private', async () => {
     const emori = bind(root, 'emori');
     const smutlord = bind(root, 'smutlord');

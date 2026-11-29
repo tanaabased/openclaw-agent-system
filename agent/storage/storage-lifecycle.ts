@@ -96,6 +96,7 @@ export interface BoundStorage {
       ): Promise<string[]>;
       listIntakeScopes(): Promise<string[]>;
       readIntake(scope: string): Promise<IntakeState | undefined>;
+      readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
       readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
       saveDispatch(
         scope: string,

@@ -17,6 +17,7 @@ export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: s
     lockPath: agent.workflowLockPath('dispatch', scope),
     agentStorage: agent,
     read: () => agent.readDispatch(scope),
+    readThread: (threadId: string) => agent.readDispatchThread(scope, threadId),
     save(state: DispatchEnvelope, expected: DispatchEnvelope) {
       return agent.saveDispatch(scope, state, expected);
     },

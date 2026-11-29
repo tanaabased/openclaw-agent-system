@@ -143,7 +143,9 @@ export default class OpenClawNotifications {
         selected.policy.maxConcurrentItems,
         journal.issuePickup,
       );
-      const pending = pendingDispatchAssignments(journal, state);
+      const history = Map.groupBy(journal.records, (record) => record.issueKey);
+      const pending = pendingDispatchAssignments(journal, state, history);
+      const pendingById = new Map(pending.map((entry) => [entry.intake.id, entry]));
       const latest = new Map<string, IntakeState['records'][number]>();
       for (const record of state.records)
         latest.set(
@@ -151,8 +153,8 @@ export default class OpenClawNotifications {
           record,
         );
       const items: GitHubNotificationStatusResult['items'] = [...latest.values()].map((item) => {
-        const waiting = pending.find((entry) => entry.intake.id === item.id);
-        const matching = journal.records.filter((entry) => entry.issueKey === issueKey(item));
+        const waiting = pendingById.get(item.id);
+        const matching = history.get(issueKey(item)) ?? [];
         const record = waiting
           ? waiting.record
           : (matching.findLast((entry) => !entry.manualIssue?.fresh) ?? matching.at(-1));

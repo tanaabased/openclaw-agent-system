@@ -76,7 +76,7 @@ import type {
   SqliteInstallation,
   StorageSchema,
 } from './storage-lifecycle.ts';
-import type { IntakeState } from '../../channels/github/intake/record-store.ts';
+import { IntakeError, type IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
 import type {
@@ -90,14 +90,17 @@ function pendingMigrations(client: DatabaseSync, migrationsFolder: string) {
   const journal = client
     .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
     .get();
-  const applied = new Set(
-    journal
-      ? client
-          .prepare('SELECT name FROM __drizzle_migrations')
-          .all()
-          .map((row) => row.name)
-      : [],
-  );
+  const packaged = new Map(migrations.map(({ name, hash }) => [name, hash]));
+  const applied = new Set<string>();
+  if (journal) {
+    for (const { name, hash } of client
+      .prepare('SELECT name, hash FROM __drizzle_migrations')
+      .all()) {
+      if (typeof name !== 'string' || !packaged.has(name)) continue;
+      if (hash !== packaged.get(name)) throw new Error('migration checksum mismatch for ' + name);
+      applied.add(name);
+    }
+  }
   return migrations.filter((migration) => !applied.has(migration.name));
 }
 
@@ -345,7 +348,8 @@ class SqliteDatabase {
         // Hold SQLite's writer lock across Drizzle's journal read and its own transaction.
         // Two agents can install the same installation database at the same time.
         db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
-        migrate(db, { migrationsFolder: this.migrationsFolder });
+        if (pendingMigrations(db.$client, this.migrationsFolder).length)
+          migrate(db, { migrationsFolder: this.migrationsFolder });
       }
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
@@ -409,14 +413,18 @@ function readDispatch(tx: Transaction, scope: string) {
 
 function readIntake(tx: Transaction, scope: string) {
   const state = tx.select().from(intakeState).where(eq(intakeState.scope, scope)).get();
-  if (!state) return undefined;
   const records = tx
     .select()
     .from(intakeRecords)
     .where(eq(intakeRecords.scope, scope))
     .orderBy(intakeRecords.position)
     .all();
-  return { ...intakeStateValue(state), records: records.map(intakeRecordValue) };
+  if (
+    (state ? state.value?.scope !== scope : records.length > 0) ||
+    records.some(({ id, value }) => value?.id !== id || value.scope !== scope)
+  )
+    throw new IntakeError('intake-state-invalid');
+  return state && { ...intakeStateValue(state), records: records.map(intakeRecordValue) };
 }
 
 // Keep surviving positions as long as they increase. A reorder or an insertion in
@@ -888,6 +896,19 @@ class SqliteAgentStore extends SqliteDatabase {
         { behavior: 'immediate' },
       ),
     );
+  }
+
+  readDispatchThread(scope: string, threadId: string) {
+    return this.use(true, (db) => {
+      const rows = db
+        .select()
+        .from(dispatchRecords)
+        .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.threadId, threadId)))
+        .limit(2)
+        .all();
+      if (rows.some(({ id, value }) => value?.id !== id)) throw new Error('dispatch-state-invalid');
+      return rows.map(dispatchRecordValue);
+    });
   }
 
   readDispatch(scope: string) {

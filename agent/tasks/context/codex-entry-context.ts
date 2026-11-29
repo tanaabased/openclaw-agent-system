@@ -34,6 +34,8 @@ export default async function codexEntryContext<T>(
     input.action === 'assessment' &&
     'operation' in input &&
     input.operation === 'context';
+  const requestedTarget = nativeRead && 'target' in input ? input.target : undefined;
+  const discoverThread = nativeRead && requestedTarget === undefined;
   const current = await selectCodexTaskContext(pluginData, deps, { resolvePolicy: false });
   const caller = deps.threadId ?? process.env.CODEX_THREAD_ID;
   if (!caller) throw new Error('assessment-native-caller-required');
@@ -74,31 +76,28 @@ export default async function codexEntryContext<T>(
         evidence: record.context,
       };
     };
-    const records = (await journal.read()).records.filter((record) => record.threadId === caller);
+    const records = discoverThread
+      ? await journal.threadContextCandidates(caller)
+      : (await journal.read()).records.filter((record) => record.threadId === caller);
     if (records.length > 1) throw new Error('assessment-managed-owner-ambiguous');
     const admission =
       records[0] && dispatchAdmission(records[0], (await current.store.read())?.records ?? []);
     if (records.length && !admission) throw new Error('assessment-managed-admission-missing');
     const currentTarget = admission ? managedTargetUrl(admission) : undefined;
     const nativeContextRequest =
-      !!records[0] &&
+      records.length > 0 &&
       nativeRead &&
-      !!input &&
-      typeof input === 'object' &&
-      'operation' in input &&
-      input.operation === 'context' &&
-      (!('target' in input) || input.target === undefined || input.target === currentTarget);
-    const readOnlyNative =
-      nativeContextRequest &&
-      admission &&
-      Boolean(
-        (
-          await managed({
+      (requestedTarget === undefined || requestedTarget === currentTarget);
+    const verified =
+      nativeContextRequest && admission
+        ? await managed({
             repository: `${admission.repository.owner.login}/${admission.repository.name}`,
             number: admission.issue.number,
           })
-        )?.nativeContext,
-      );
+        : undefined;
+    if (discoverThread && records.length && verified?.owner?.id !== records[0]!.id)
+      throw new Error('assessment-managed-context-invalid');
+    const readOnlyNative = Boolean(verified?.nativeContext);
     if (routeManaged) {
       const routed = await managedImplementationRoute({
         action: input,

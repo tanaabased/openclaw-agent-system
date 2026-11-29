@@ -1,3 +1,4 @@
+import { seedDispatchRows } from './dispatch-record-fixture.ts';
 import composeResponseBlocks from '../channels/github/presentation/response-blocks.ts';
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import assert from 'node:assert/strict';
@@ -1192,6 +1193,39 @@ describe('agent/openclaw task-continuation', () => {
       assert.equal(fixtureState.sends().length, 1);
       assert.deepEqual((await fixtureState.record()).request, before.request);
     });
+
+  it('should reject a competing issue owner outside an indexed thread lookup before supplying context', async () => {
+    const input = await fixtureState.next();
+    await fixtureState.prepare(input);
+    await fixtureState.assess(input.id);
+    const journal = (await fixtureState.service.scope(fixtureState.manifest, fixtureState.root))
+      .journal;
+    const state = await journal.read();
+    const owner = state.records.find((record) => record.id === input.id)!;
+    await seedDispatchRows(journal.contract.persistence.agentStorage, journal.scope, {
+      ...state,
+      records: [...state.records, { ...owner, id: 'e'.repeat(64), threadId: 'other-thread' }],
+    });
+    assert.deepEqual(
+      (await journal.threadContextCandidates(owner.threadId!)).map((r) => r.id),
+      [owner.id],
+    );
+    await assert.rejects(
+      openClawEntryContext(
+        {
+          manifest: fixtureState.manifest,
+          workspace: fixtureState.root,
+          caller: fixtureState.assessor(input.id),
+          action: { action: 'assessment', operation: 'context' },
+          operator: false,
+          authority: {},
+          dependencies: fixtureState.service.dependencies,
+        },
+        async () => assert.fail('conflicting custody reached the caller'),
+      ),
+      /dispatch-state-invalid|dispatch-task-ownership-unresolved/,
+    );
+  });
 
   it('should refresh ordinary context configuration without treating unrelated edits as a changed binding', async () => {
     const input = await fixtureState.next();
