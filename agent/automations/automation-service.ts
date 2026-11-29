@@ -15,6 +15,7 @@ import {
 } from './automation-report-delivery.ts';
 import openclawIntakeJobs from './openclaw-intake-policy.ts';
 import automationReportName from './automation-report-name.ts';
+import { retirementConfirmationWindowMs } from './automation-retirement-confirmation.ts';
 import { issuePickupAutomationId, issuePickupErrorCode } from './issue-pickup-jobs.ts';
 
 import { GitHubWorkEventClientError } from '../../channels/github/provider/work-event-api-client.ts';
@@ -106,8 +107,6 @@ const executionFailureReasons = new Set([
   'unclassified',
   'unknown',
 ]);
-
-const retirementConfirmationWindowMs = 24 * 60 * 60 * 1000;
 
 /** a completed one-shot may disable itself while a capture-only update awaits acknowledgement. */
 function pendingNativeHash(record: AutomationRecord, native: NativeAutomation): string {
