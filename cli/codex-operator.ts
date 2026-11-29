@@ -10,11 +10,10 @@ import {
   outputOptions,
 } from './operator-contract.ts';
 import { withCliDebug, debugDefault } from '../core/cli-debug.ts';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { Command, Help, InvalidArgumentError, Option } from 'commander';
+import { Command, CommanderError, Help, InvalidArgumentError, Option } from 'commander';
 import metadata from '../package.json' with { type: 'json' };
 import { codexBindingCommand } from '../agent/identity/codex-binding-command.ts';
+import { inspectCodexWorkspaceBinding } from '../agent/identity/codex-workspace-binding.ts';
 import {
   CodexSetupError,
   inspectCodexSetup,
@@ -40,9 +39,54 @@ export default async function runCodexOperator(pluginData: string, args: string[
   const output = defaultCliOutput;
   const root: Command = outputOptions(new Command('agent-system'))
     .description("manage the selected Codex profile's Agent System workspace.")
-    .usage('[AGENT_SYSTEM_DEBUG=1] [options] [command]')
+    .usage('[command] [options]')
+    .addHelpCommand(false)
     .version(metadata.version, '-V, --version')
     .configureHelp({
+      formatHelp(command, helper) {
+        if (command !== root) return Help.prototype.formatHelp.call(this, command, helper);
+        const commands = root.commands
+          .flatMap((child) => (child.commands.length ? child.commands : [child]))
+          .map((leaf) => ({
+            name: [
+              ...(leaf.parent !== root ? [leaf.parent!.name()] : []),
+              leaf.name(),
+              ...(leaf === op ? ['op'] : []),
+            ].join(' '),
+            description: leaf.description(),
+          }))
+          .sort((left, right) => left.name.localeCompare(right.name, 'en'));
+        const options = helper.visibleOptions(root);
+        const width = Math.max(
+          ...commands.map(({ name }) => name.length),
+          ...options.map((option) => helper.optionTerm(option).length),
+        );
+        const row = (term: string, description: string) =>
+          helper.formatItem(term, width, description, helper);
+
+        return [
+          `${styles.action('usage:')} ${styles.field('[AGENT_SYSTEM_DEBUG=1]')} ${styles.bold(root.name())} ${styles.field(root.usage())}`,
+          '',
+          root.description(),
+          '',
+          styles.action('commands:'),
+          ...commands.map(({ name, description }) => row(styles.bold(name), description)),
+          '',
+          styles.action('global options:'),
+          ...options.map((option) =>
+            row(
+              helper.optionTerm(option),
+              helper.styleOptionDescription(helper.optionDescription(option)),
+            ),
+          ),
+          '',
+        ].join('\n');
+      },
+      commandUsage(command) {
+        const usage = Help.prototype.commandUsage.call(this, command);
+        if (command === op) return usage.replace('<credential>', 'op');
+        return command.name() === 'doctor' ? usage.replace('doctor|status', 'doctor') : usage;
+      },
       visibleOptions(command) {
         const local = Help.prototype.visibleOptions.call(this, command);
         return [
@@ -55,12 +99,12 @@ export default async function runCodexOperator(pluginData: string, args: string[
           ),
         ];
       },
-      styleTitle: styles.action,
+      styleTitle: (title) => styles.action(title.toLowerCase()),
       styleCommandText: styles.bold,
       styleUsage: (str) =>
-        str
-          .replace(/^[^ []+(?: [^ []+)*/u, (value) => styles.bold(value))
-          .replace(/\[[^\]]+\]/gu, (value) => styles.field(value)),
+        str.replace(/^[^ [<]+(?: [^ [<]+)*|\[[^\]]+\]/gu, (value) =>
+          value.startsWith('[') ? styles.field(value) : styles.bold(value),
+        ),
       optionDescription(option) {
         const description = Help.prototype.optionDescription.call(this, option);
         return option.long === '--debug'
@@ -73,14 +117,15 @@ export default async function runCodexOperator(pluginData: string, args: string[
     .addHelpText('afterAll', ({ command }) =>
       [
         '',
-        styles.action('Environment Variables:'),
+        styles.action('environment variables:'),
         '  AGENT_SYSTEM_DEBUG  same as --debug. set to 0 to suppress RUNNER_DEBUG.',
-        '  CODEX_HOME          select the Codex profile. ' +
-          styles.field(`[default: ${process.env.CODEX_HOME || join(homedir(), '.codex')}]`),
-        ...(command.name() === 'install'
-          ? ['  CI, NONINTERACTIVE  run setup without interactive prompts when enabled.']
+        '  RUNNER_DEBUG        enable debug when AGENT_SYSTEM_DEBUG is unset.',
+        '  NO_COLOR            disable color, even when FORCE_COLOR is set.',
+        '  FORCE_COLOR         override terminal color detection; use 0 to disable.',
+        ...(command === root || command.name() === 'install'
+          ? ['  CI, NONINTERACTIVE  run install without interactive prompts when enabled.']
           : []),
-        ...(command.name() === 'set'
+        ...(command === root || command.name() === 'set'
           ? ['  OP_SERVICE_ACCOUNT_TOKEN  default token source with --from-env.']
           : []),
       ].join('\n'),
@@ -232,7 +277,10 @@ export default async function runCodexOperator(pluginData: string, args: string[
     }
   });
 
-  const binding = root.command('binding').description('choose or inspect the bound workspace.');
+  const binding = root
+    .command('binding')
+    .description('choose or inspect the bound workspace.')
+    .addHelpCommand(false);
   for (const [name, description] of Object.entries({
     inspect: 'show the current binding.',
     preview: 'check a workspace before binding.',
@@ -326,7 +374,7 @@ export default async function runCodexOperator(pluginData: string, args: string[
     });
   }
   const op = credentialSetCommand(
-    root.command('credentials').description('manage workspace credentials.'),
+    root.command('credentials').description('manage workspace credentials.').addHelpCommand(false),
     new Option(
       '--from-env [name]',
       'read OP_SERVICE_ACCOUNT_TOKEN or the named environment variable.',
@@ -356,5 +404,30 @@ export default async function runCodexOperator(pluginData: string, args: string[
         source,
       );
   });
-  await root.parseAsync(args.length ? args : ['--help'], { from: 'user' });
+  // install after creating subcommands so only root help waits for binding inspection.
+  root.exitOverride((error) => {
+    if (error.code === 'commander.helpDisplayed') throw error;
+    process.exit(error.exitCode);
+  });
+  try {
+    await root.parseAsync(args.length ? args : ['--help'], { from: 'user' });
+  } catch (error) {
+    if (!(error instanceof CommanderError) || error.code !== 'commander.helpDisplayed') throw error;
+    const binding = await inspectCodexWorkspaceBinding(pluginData).catch(() => undefined);
+    const heading = `\n${styles.action('binding:')}\n`;
+    if (binding?.status === 'unbound') {
+      output.writeStdout(`${heading}  unbound`);
+    } else if (
+      binding?.status === 'bound' &&
+      binding.preview.status === 'ready' &&
+      binding.preview.manifest.status === 'loaded'
+    ) {
+      output.writeStdout(
+        `${heading}  agent: ${binding.preview.manifest.manifest.agent.id}\n` +
+          `  workspace: ${binding.preview.workspaceDir}`,
+      );
+    } else {
+      output.writeStdout(`${heading}  unreadable binding or workspace manifest`);
+    }
+  }
 }

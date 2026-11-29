@@ -55,6 +55,7 @@ export PATH="$root/user-bin:$PATH"
 cd "$TMPDIR"
 node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.launcher.code == "launcher-ready"'
 agent-system binding inspect --json | jq -e '.preview.manifest.agentId == "codex-example"'
+NO_COLOR=1 agent-system --help | grep -F 'agent: codex-example'
 agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
 
 # should preview a valid workspace without persisting a binding
