@@ -1789,6 +1789,72 @@ describe('agent/codex-automations', () => {
     assert.equal(ready?.settingsUpdate, undefined);
   });
 
+  it('should preserve doctor schedule findings when sidebar placement cannot be checked', async () => {
+    const managed = job('    thread: {name: Review}\n');
+    await manifest(
+      managed + managed.replace('id: review', 'id: audit').replace('name: Review', 'name: Audit'),
+    );
+    const conversations = new Map<string, AutomationThread>();
+    const dependencies = {
+      ...deps(),
+      threadAdapter: {
+        async lookup(id) {
+          return conversations.get(id) ?? null;
+        },
+        async create(_record, save) {
+          const id = `thread-${conversations.size + 1}`;
+          await save(id);
+          conversations.set(id, { id });
+          return id;
+        },
+        async rename(id, name) {
+          conversations.get(id)!.name = name;
+        },
+      } satisfies AutomationThreadAdapter,
+    };
+    await syncThreads(dependencies);
+    await syncOne(dependencies, 'fixture-review');
+    await syncOne(dependencies, 'fixture-audit');
+
+    const doctor = (withSidebar: boolean) =>
+      inspectCodexSetup(pluginData, undefined, {
+        ...dependencies,
+        automationInputs: withSidebar ? inputs() : { projects },
+      });
+    const summarize = ({ findings }: Awaited<ReturnType<typeof doctor>>['automations']) =>
+      Object.fromEntries(findings.map(({ id, code }) => [id, code]));
+    const healthy = { review: 'automation-healthy', audit: 'automation-healthy' };
+
+    const full = (await doctor(true)).automations;
+    assert.equal(full.status, 'aligned');
+    assert.equal(full.sidebarPlacement, undefined);
+    assert.deepEqual(summarize(full), healthy);
+    const partial = (await doctor(false)).automations;
+    assert.equal(partial.status, 'aligned');
+    assert.deepEqual(partial.sidebarPlacement, {
+      status: 'unavailable',
+      code: 'automation-sidebar-inventory-required',
+    });
+    assert.deepEqual(summarize(partial), healthy);
+    assert.deepEqual(partial.actions, []);
+
+    const section = nativeInventory.sections.find(({ itemKeys }) =>
+      itemKeys.includes('codex:thread:local:thread-1'),
+    )!;
+    section.itemKeys = section.itemKeys.filter((key) => key !== 'codex:thread:local:thread-1');
+    const mismatch = (await doctor(true)).automations;
+    assert.equal(mismatch.status, 'requires-native-app-sync');
+    assert.deepEqual(summarize(mismatch), {
+      review: 'automation-thread-group-drift',
+      audit: 'automation-healthy',
+    });
+    assert.deepEqual(mismatch.actions, []);
+
+    const repairPlan = await inspectCodexAutomations(pluginData, { projects }, dependencies);
+    assert.equal(repairPlan.status, 'blocked');
+    assert.deepEqual(repairPlan.actions, []);
+  });
+
   it('should identify settings and thread failures while retaining full read-only codex evidence', async () => {
     await manifest(
       job(

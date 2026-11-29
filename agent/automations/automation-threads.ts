@@ -158,8 +158,11 @@ export default class AutomationThreads {
     return this.reconcile(jobs, apply, false);
   }
   /** inspect verified Codex destinations without making pending model changes a schedule gate. */
-  inspectSchedules(jobs: ResolvedAutomation[]) {
-    return this.reconcile(jobs, false, false, true);
+  inspectSchedules(
+    jobs: ResolvedAutomation[],
+    reportPlacement?: (automationId: string, matches: boolean) => void,
+  ) {
+    return this.reconcile(jobs, false, false, true, reportPlacement);
   }
   /** execution selects settings only on an already registered conversation. */
   selectSettings(jobs: ResolvedAutomation[]) {
@@ -170,6 +173,7 @@ export default class AutomationThreads {
     apply: boolean,
     execution: boolean,
     inspectSchedules = false,
+    reportPlacement?: (automationId: string, matches: boolean) => void,
   ) {
     const manageSettings = this.options.runtime === 'codex' || execution;
     let automationId: string | undefined;
@@ -406,7 +410,9 @@ export default class AutomationThreads {
             throw new AutomationError('automation-thread-readback-diverged');
           native = readback;
         }
-        if (selection.group !== undefined && native.group !== selection.group) {
+        if (reportPlacement && selection.group !== undefined) {
+          reportPlacement(automationId, native.group === selection.group);
+        } else if (selection.group !== undefined && native.group !== selection.group) {
           if (!apply || execution) throw new AutomationError('automation-thread-group-drift');
           if (!this.adapter.setGroup)
             throw new AutomationError('automation-thread-group-unsupported');
