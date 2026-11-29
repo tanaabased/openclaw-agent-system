@@ -307,7 +307,10 @@ setup-agent:
       },
     });
 
-    assert.equal(inspected.findings[0]?.code, 'setup-healthy');
+    assert.equal(
+      inspected.findings.find((item) => item.component === 'setup')?.code,
+      'setup-healthy',
+    );
     assert.deepEqual(diagnostics, ['debug: visible setup diagnostic\n']);
   });
 

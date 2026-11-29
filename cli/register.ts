@@ -1,3 +1,5 @@
+import { doctorCommand, installCommand, credentialSetCommand } from './operator-contract.ts';
+import { withCliDebug } from '../core/cli-debug.ts';
 import type OpenClawNotifications from '../agent/openclaw-notifications.ts';
 import type { Readable } from 'node:stream';
 import type { Option } from 'commander';
@@ -508,29 +510,27 @@ export default function registerAgentSystemCli(
       });
     });
   }
-  const doctor = agentSystem
-    .command('doctor')
-    .alias('status')
-    .description('inspect agent system agent, path, and configured capability drift.')
+  const doctor = doctorCommand(agentSystem)
     .option('--agent <id>', 'inspect the configured workspace for an openclaw agent.')
-    .option('--json', 'write structured json output.')
     .action(async () => {
       if (await forwardLifecycleCommand('doctor', doctor.opts())) return;
       if (!(await allowOperatorCommand(doctor.opts().json === true))) return;
       const commandOptions = doctor.opts();
       const agentId = commandOptions.agent;
-      await doctorAgentSystem({
-        ...(typeof agentId === 'string' ? { agentId } : {}),
-        doctorService: options.doctorService,
-        json: commandOptions.json === true,
-        manifestService: options.manifestService,
-        output,
-        setExitCode,
-        styles: options.styles,
-        terminalColumns:
-          options.terminalColumns ?? (process.stdout.isTTY ? process.stdout.columns : undefined),
-        workspaceDir: cwd(),
-      });
+      await withCliDebug('doctor', commandOptions.debug === true, environment, () =>
+        doctorAgentSystem({
+          ...(typeof agentId === 'string' ? { agentId } : {}),
+          doctorService: options.doctorService,
+          json: commandOptions.json === true,
+          manifestService: options.manifestService,
+          output,
+          setExitCode,
+          styles: options.styles,
+          terminalColumns:
+            options.terminalColumns ?? (process.stdout.isTTY ? process.stdout.columns : undefined),
+          workspaceDir: cwd(),
+        }),
+      );
     });
   registerGitHubNotificationsCli(agentSystem, {
     reset: options.notificationReset,
@@ -620,32 +620,31 @@ export default function registerAgentSystemCli(
       });
     if (action === 'flush') command.option('--agent <id>', 'select an agent for invalidation.');
   }
-  const credentialsSet = credentials
-    .command('set <credential>')
-    .description('validate and store an agent-scoped credential.')
+  const credentialsSet = credentialSetCommand(credentials)
     .option('--agent <id>', 'use the configured workspace for an openclaw agent.')
     .option('--store <id>', 'write to one exact credential store.')
-    .option('--from-env', 'read OP_SERVICE_ACCOUNT_TOKEN from the process environment.')
-    .option('--stdin', 'read the credential from standard input.')
     .action(async (credential) => {
       if (!(await allowOperatorCommand())) return;
       const commandOptions = credentialsSet.opts();
       const agentId = commandOptions.agent;
       const storeId = commandOptions.store;
-      await setCredentialsAgentSystem({
-        ...(typeof agentId === 'string' ? { agentId } : {}),
-        credential: String(credential),
-        credentialInput: options.credentialInput,
-        credentialManager: options.credentialManager,
-        fromEnvironment: commandOptions.fromEnv === true,
-        fromStdin: commandOptions.stdin === true,
-        manifestService: options.manifestService,
-        output,
-        setExitCode,
-        styles: options.styles,
-        ...(typeof storeId === 'string' ? { storeId } : {}),
-        workspaceDir: cwd(),
-      });
+      await withCliDebug('credentials set', commandOptions.debug === true, environment, () =>
+        setCredentialsAgentSystem({
+          ...(typeof agentId === 'string' ? { agentId } : {}),
+          credential: String(credential),
+          credentialInput: options.credentialInput,
+          credentialManager: options.credentialManager,
+          fromEnvironment: commandOptions.fromEnv === true,
+          json: commandOptions.json === true,
+          fromStdin: commandOptions.stdin === true,
+          manifestService: options.manifestService,
+          output,
+          setExitCode,
+          styles: options.styles,
+          ...(typeof storeId === 'string' ? { storeId } : {}),
+          workspaceDir: cwd(),
+        }),
+      );
     });
   const credentialsValidate = credentials
     .command('validate <credential>')
@@ -694,49 +693,43 @@ export default function registerAgentSystemCli(
         workspaceDir: cwd(),
       });
     });
-  const install = agentSystem
-    .command('install')
-    .description('install the workspace agent and reconcile configured lifecycle state.')
-    .option(
-      '--yes',
-      'accept installation, including required session dispatch enrollment, without prompting.',
-    )
-    .option('--non-interactive', 'run without interactive prompts.')
+  const install = installCommand(
+    agentSystem,
+    'accept installation, including required session dispatch enrollment, without prompting.',
+  )
     .option(
       '--manual-session-dispatch',
       'enroll existing session access for manual issue launch without enabling intake.',
     )
-    .option('--skip-setup', 'skip all setup checks and applies with a warning.')
-    .option('--skip-setup-host', 'skip host setup checks and applies with a warning.')
-    .option('--skip-setup-agent', 'skip agent setup checks and applies with a warning.')
     .option(
       '--rebuild-codex-path',
       'replace the saved codex PATH baseline with this process environment.',
     )
-    .option('--json', 'write structured json output.')
     .action(async () => {
       if (await forwardLifecycleCommand('install', install.opts())) return;
       if (!(await allowOperatorCommand(install.opts().json === true))) return;
-      await installAgentSystem({
-        installService: options.installService,
-        json: install.opts().json === true,
-        yes: install.opts().yes === true,
-        nonInteractive: install.opts().nonInteractive === true,
-        manualSessionDispatch: install.opts().manualSessionDispatch === true,
-        skipSetup: install.opts().skipSetup === true,
-        skipSetupHost: install.opts().skipSetupHost === true,
-        skipSetupAgent: install.opts().skipSetupAgent === true,
-        rebuildCodexPath: install.opts().rebuildCodexPath === true,
-        environment,
-        ...(options.input ? { input: options.input } : {}),
-        ...(options.setupPrompt ? { prompt: options.setupPrompt } : {}),
-        manifestService: options.manifestService,
-        output,
-        setExitCode,
-        styles: options.styles,
-        terminalColumns:
-          options.terminalColumns ?? (process.stdout.isTTY ? process.stdout.columns : undefined),
-        workspaceDir: cwd(),
-      });
+      await withCliDebug('install', install.opts().debug === true, environment, () =>
+        installAgentSystem({
+          installService: options.installService,
+          json: install.opts().json === true,
+          yes: install.opts().yes === true,
+          nonInteractive: install.opts().nonInteractive === true,
+          manualSessionDispatch: install.opts().manualSessionDispatch === true,
+          skipSetup: install.opts().skipSetup === true,
+          skipSetupHost: install.opts().skipSetupHost === true,
+          skipSetupAgent: install.opts().skipSetupAgent === true,
+          rebuildCodexPath: install.opts().rebuildCodexPath === true,
+          environment,
+          ...(options.input ? { input: options.input } : {}),
+          ...(options.setupPrompt ? { prompt: options.setupPrompt } : {}),
+          manifestService: options.manifestService,
+          output,
+          setExitCode,
+          styles: options.styles,
+          terminalColumns:
+            options.terminalColumns ?? (process.stdout.isTTY ? process.stdout.columns : undefined),
+          workspaceDir: cwd(),
+        }),
+      );
     });
 }

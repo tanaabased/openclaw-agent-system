@@ -1,3 +1,4 @@
+import { cliSetupDebugOutput, setupDebugEnabled } from '../../core/cli-debug.ts';
 import { access, lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -207,7 +208,7 @@ export default function createSetupCommandRunner(dependencies: {
           if (value !== undefined) environment[name] = value;
         }
       }
-      const runnerDebug = dependencies.baseEnvironment.RUNNER_DEBUG === '1';
+      const runnerDebug = setupDebugEnabled(dependencies.baseEnvironment);
       if (runnerDebug) environment.RUNNER_DEBUG = '1';
       if (binding) {
         environment.AGENT_SYSTEM_EXEC_AUTHORITY = binding.authority;
@@ -256,9 +257,10 @@ export default function createSetupCommandRunner(dependencies: {
         killProcessTree: true,
         ...(signal === undefined ? {} : { signal }),
       });
-      if (runnerDebug && dependencies.writeDebug) {
+      const writeDebug = dependencies.writeDebug ?? cliSetupDebugOutput();
+      if (runnerDebug && writeDebug) {
         const diagnostics = selectDebugDiagnostics(result.stderr);
-        if (diagnostics) dependencies.writeDebug(diagnostics);
+        if (diagnostics) writeDebug(diagnostics);
       }
       const timedOut =
         result.termination === 'timeout' || result.termination === 'no-output-timeout';
