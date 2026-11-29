@@ -297,7 +297,7 @@ class SqliteDatabase {
     return migrations.filter((migration) => !applied.has(migration.name));
   }
 
-  private checkJournals(client: DatabaseSync) {
+  private checkWorkflowRecords(client: DatabaseSync) {
     if (this.component !== 'agent-storage') return;
     const tables = new Set(
       client
@@ -305,6 +305,29 @@ class SqliteDatabase {
         .all()
         .map(({ name }) => name),
     );
+    if (tables.has('direct_entries')) {
+      // Both schemas retain these fields in JSON. Check them even after batch 3 is recorded.
+      const invalid = client
+        .prepare(
+          `
+        SELECT scope, kind, id,
+               CASE kind WHEN 'implementation' THEN 'checkout' ELSE 'source' END AS required
+        FROM direct_entries
+        WHERE kind IN ('implementation', 'native-retirement') AND
+          CASE WHEN json_valid(value) THEN
+            CASE kind WHEN 'implementation' THEN json_type(value, '$.checkout') IS NOT 'object'
+                      ELSE json_type(value, '$.source') IS NOT 'text' END
+          ELSE 1 END
+        LIMIT 1`,
+        )
+        .get();
+      if (invalid)
+        throw new AgentSystemLifecycleError(
+          this.component,
+          invalid.kind + '-state-invalid',
+          `direct_entries (scope=${invalid.scope}, kind=${invalid.kind}, id=${invalid.id}) has missing or invalid ${invalid.required}`,
+        );
+    }
     for (const family of ['intake', 'dispatch'] as const) {
       const records = family + '_records';
       const headers = family + '_state';
@@ -367,7 +390,7 @@ class SqliteDatabase {
       const client = connection.db.$client;
       try {
         const pending = this.pendingMigrations(client);
-        this.checkJournals(client);
+        this.checkWorkflowRecords(client);
         if (pending.length)
           return {
             component,
@@ -427,9 +450,9 @@ class SqliteDatabase {
         // Two agents can install the same installation database at the same time.
         db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
         const remaining = this.pendingMigrations(db.$client);
-        this.checkJournals(db.$client);
+        this.checkWorkflowRecords(db.$client);
         if (remaining.length) migrate(db, { migrationsFolder: this.migrationsFolder });
-      } else this.checkJournals(db.$client);
+      } else this.checkWorkflowRecords(db.$client);
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,

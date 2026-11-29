@@ -935,6 +935,31 @@ describe('agent database', () => {
       const insert = a.prepare('INSERT INTO direct_entries (kind,scope,id,value) VALUES (?,?,?,?)');
       insert.run('implementation', 'scope', implementation.id, JSON.stringify(implementation));
       insert.run('native-retirement', 'scope', retirement.digest, JSON.stringify(retirement));
+      const checkDirectEntries = async () => {
+        for (const [kind, id, key] of [
+          ['implementation', implementation.id, 'checkout'],
+          ['native-retirement', retirement.digest, 'source'],
+        ] as const) {
+          const get = () => a.prepare('SELECT value FROM direct_entries WHERE id=?').get(id)!.value;
+          const original = get();
+          assert(typeof original === 'string');
+          const history = a.prepare('SELECT * FROM __drizzle_migrations').all();
+          a.prepare('UPDATE direct_entries SET value=json_remove(value, ?) WHERE id=?').run(
+            '$.' + key,
+            id,
+          );
+          const damaged = get();
+          const finding = await pair.agent.inspect();
+          assert.equal(finding.status, 'blocked');
+          const diagnostic = new RegExp('scope=scope, kind=' + kind + ', id=' + id + '.*' + key);
+          assert.match(finding.message, diagnostic);
+          await assert.rejects(pair.agent.install(), diagnostic);
+          assert.equal(get(), damaged);
+          assert.deepEqual(a.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+          a.prepare('UPDATE direct_entries SET value=? WHERE id=?').run(original, id);
+        }
+      };
+      await checkDirectEntries();
       for (const [db, store] of [
         [a, pair.agent],
         [shared, pair.installation],
@@ -955,6 +980,7 @@ describe('agent database', () => {
       shared.exec("UPDATE instances SET id='first'");
       assert.equal((await pair.agent.install()).status, 'updated');
       assert.equal((await pair.installation.install()).status, 'updated');
+      await checkDirectEntries();
       assert.deepEqual(await pair.agent.readDirectEntries('scope', 'implementation'), [
         implementation,
       ]);
