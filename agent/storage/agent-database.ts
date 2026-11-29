@@ -18,7 +18,7 @@ import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
-import type { DispatchEnvelope } from './dispatch-backend.ts';
+import { pickupDispatchScope, type DispatchEnvelope } from './dispatch-backend.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
@@ -285,41 +285,53 @@ class SqliteDatabase {
     return migrations.filter((migration) => !applied.has(migration.name));
   }
 
-  private checkIntake(client: DatabaseSync) {
+  private checkJournals(client: DatabaseSync) {
     if (this.component !== 'agent-storage') return;
-    const tables = client
-      .prepare(
-        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('intake_state', 'intake_records')",
-      )
-      .all();
-    if (!tables.length) return;
-    const hasHeader = tables.some(({ name }) => name === 'intake_state');
-    // The first schema had only the record table. An empty table can safely catch up.
-    const invalid = hasHeader
-      ? client
-          .prepare(
-            `
-          SELECT scope FROM intake_state
-          WHERE CASE WHEN json_valid(value) THEN
-            json_type(value, '$.scope') IS NOT 'text' OR json_extract(value, '$.scope') IS NOT scope
-          ELSE 1 END
-          UNION ALL
-          SELECT scope FROM intake_records AS r
-          WHERE NOT EXISTS (SELECT 1 FROM intake_state AS h WHERE h.scope = r.scope)
-             OR CASE WHEN json_valid(value) THEN
-               json_type(value, '$.scope') IS NOT 'text' OR json_extract(value, '$.scope') IS NOT scope
-               OR json_type(value, '$.id') IS NOT 'text' OR json_extract(value, '$.id') IS NOT id
-             ELSE 1 END
-          LIMIT 1`,
-          )
-          .get()
-      : client.prepare('SELECT scope FROM intake_records LIMIT 1').get();
-    if (invalid)
-      throw new AgentSystemLifecycleError(
-        this.component,
-        'intake-state-invalid',
-        'intake-state-invalid in scope ' + invalid.scope,
-      );
+    const tables = new Set(
+      client
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        .all()
+        .map(({ name }) => name),
+    );
+    for (const family of ['intake', 'dispatch'] as const) {
+      const records = family + '_records';
+      const headers = family + '_state';
+      // The first migration created record tables only. They can catch up while empty.
+      if (!tables.has(records) && !tables.has(headers)) continue;
+      // OpenClaw pickup prefixes the SQL key while the header retains the original scope.
+      const prefix = family === 'dispatch' ? pickupDispatchScope('') : '';
+      const invalid = tables.has(headers)
+        ? client
+            .prepare(
+              `
+            SELECT scope FROM ${headers}
+            WHERE CASE WHEN json_valid(value) THEN
+              json_type(value, '$.scope') IS NOT 'text'
+              OR json_extract(value, '$.scope') IS NOT CASE
+                WHEN instr(scope, :prefix) = 1 THEN substr(scope, length(:prefix) + 1)
+                ELSE scope END
+            ELSE 1 END
+            UNION ALL
+            SELECT scope FROM ${records} AS r
+            WHERE NOT EXISTS (SELECT 1 FROM ${headers} AS h WHERE h.scope = r.scope)
+               OR CASE WHEN json_valid(value) THEN
+                 json_type(value, '$.id') IS NOT 'text' OR json_extract(value, '$.id') IS NOT id
+                 OR (:intake AND (json_type(value, '$.scope') IS NOT 'text'
+                                  OR json_extract(value, '$.scope') IS NOT scope))
+               ELSE 1 END
+            LIMIT 1`,
+            )
+            .get({ prefix, intake: Number(family === 'intake') })
+        : client.prepare(`SELECT scope FROM ${records} LIMIT 1`).get();
+      if (invalid) {
+        const code = family + '-state-invalid';
+        throw new AgentSystemLifecycleError(
+          this.component,
+          code,
+          code + ' in scope ' + invalid.scope,
+        );
+      }
+    }
   }
 
   async inspect(): Promise<AgentSystemLifecycleFinding> {
@@ -343,7 +355,7 @@ class SqliteDatabase {
       const client = connection.db.$client;
       try {
         const pending = this.pendingMigrations(client);
-        this.checkIntake(client);
+        this.checkJournals(client);
         if (pending.length)
           return {
             component,
@@ -403,9 +415,9 @@ class SqliteDatabase {
         // Two agents can install the same installation database at the same time.
         db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
         const remaining = this.pendingMigrations(db.$client);
-        this.checkIntake(db.$client);
+        this.checkJournals(db.$client);
         if (remaining.length) migrate(db, { migrationsFolder: this.migrationsFolder });
-      } else this.checkIntake(db.$client);
+      } else this.checkJournals(db.$client);
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,

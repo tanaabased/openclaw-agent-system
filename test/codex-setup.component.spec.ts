@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { join } from 'node:path';
 
 import { bindCodexWorkspace } from '../agent/identity/codex-workspace-binding.ts';
@@ -82,6 +84,38 @@ describe('agent/codex-setup', () => {
       status: 'blocked',
       code: 'retirement-configuration-unavailable',
     });
+  });
+
+  it('should report a damaged active dispatch journal alongside the installation findings', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    await installCodexSetup(pluginData, undefined, deps);
+    const { intake } = await inspectCodexSetup(pluginData, undefined, deps);
+    assert.ok(intake.scope);
+    const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
+    try {
+      db.prepare('INSERT INTO dispatch_records(scope,id,value) VALUES (?,?,?)').run(
+        intake.scope,
+        'item',
+        '{"id":"item"}',
+      );
+      const inspected = await inspectCodexSetup(pluginData, undefined, deps);
+      assert.equal(inspected.intake.code, 'dispatch-state-invalid');
+      const storage = inspected.findings.find((f) => f.component === 'agent-storage');
+      assert.equal(storage?.status, 'blocked');
+      assert.ok(storage.message.includes(intake.scope));
+      assert.ok(
+        inspected.findings.some(
+          (f) => f.component === 'agent-system-storage' && f.status === 'healthy',
+        ),
+      );
+      await assert.rejects(
+        installCodexSetup(pluginData, undefined, deps),
+        /dispatch-state-invalid/,
+      );
+    } finally {
+      db.close();
+    }
   });
 
   it('should plan paused assignment and review workflows without github access', async () => {

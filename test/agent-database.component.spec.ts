@@ -152,6 +152,32 @@ describe('agent database', () => {
     }
   });
 
+  it('should refuse dispatch records without their own header on an installed database', async () => {
+    const { agent } = bind(root, 'receiver');
+    await agent.install();
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    try {
+      db.prepare("INSERT INTO dispatch_state (scope,value) VALUES ('other',?)").run(
+        JSON.stringify({ scope: 'other', version: 4 }),
+      );
+      db.prepare("INSERT INTO dispatch_records (scope,id,value) VALUES ('orphan','item',?)").run(
+        JSON.stringify({ id: 'item' }),
+      );
+      const finding = await agent.inspect();
+      assert.equal(finding.status, 'blocked');
+      assert.equal(finding.code, 'dispatch-state-invalid');
+      assert.match(finding.message, /orphan/);
+      await assert.rejects(agent.install(), /dispatch-state-invalid.*orphan/);
+      await assert.rejects(agent.readDispatch('orphan'), /dispatch-state-invalid/);
+      assert.equal(
+        db.prepare("SELECT id FROM dispatch_records WHERE scope='orphan'").get()?.id,
+        'item',
+      );
+    } finally {
+      db.close();
+    }
+  });
+
   it('should block inspection and install for unknown migrations and checksum mismatches', async () => {
     for (const [owner, chain, filename] of [
       ['agent', 'migrations', 'agents/receiver.sqlite'],
@@ -261,6 +287,8 @@ describe('agent database', () => {
     await agent.write([
       { table: 'dispatchState', action: 'insert', row: { scope: key, ...dispatchStateRow(value) } },
     ]);
+    assert.equal((await agent.inspect()).status, 'healthy');
+    assert.equal((await agent.install()).status, 'unchanged');
     const journal = new OpenClawDispatchStore(scope, sqliteDispatchPersistence(agent, key));
     assert.deepEqual((await journal.readEnvelope()).issuePickup, pickup);
     await journal.observeIntake(async (_state, save) => save());
@@ -269,6 +297,17 @@ describe('agent database', () => {
     assert.deepEqual(saved?.issuePickup, pickup);
     assert.ok(saved && !Object.hasOwn(saved, 'projectPickup'));
     assert.equal(await reopened.readDispatch(scope), undefined);
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    try {
+      db.prepare("UPDATE dispatch_state SET value=json_set(value,'$.scope',?) WHERE scope=?").run(
+        key,
+        key,
+      );
+      assert.equal((await agent.inspect()).code, 'dispatch-state-invalid');
+      await assert.rejects(agent.install(), /dispatch-state-invalid.*pickup:/);
+    } finally {
+      db.close();
+    }
   });
 
   it('should reject a competing dispatch checkpoint and fence an old generation after reopening', async () => {
@@ -774,6 +813,13 @@ describe('agent database', () => {
       assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
       assert.deepEqual(db.prepare('SELECT * FROM intake_records').all(), before);
       db.prepare("UPDATE intake_records SET id='z' WHERE id='wrong-key'").run();
+      db.prepare("UPDATE dispatch_records SET id='wrong-key' WHERE id='z'").run();
+      const damaged = db.prepare('SELECT * FROM dispatch_records').all();
+      assert.equal((await agent.inspect()).code, 'dispatch-state-invalid');
+      await assert.rejects(agent.install(), /dispatch-state-invalid.*same-scope/);
+      assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+      assert.deepEqual(db.prepare('SELECT * FROM dispatch_records').all(), damaged);
+      db.prepare("UPDATE dispatch_records SET id='z' WHERE id='wrong-key'").run();
       await agent.install();
       assert.deepEqual(await agent.readIntake(scope), { ...header, records: entries });
       assert.deepEqual(await agent.readDispatch(scope), { ...dispatch, records: saved });
