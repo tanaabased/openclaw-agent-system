@@ -334,19 +334,31 @@ describe('scripts/aimock-tool-search', () => {
     assert.equal(normalized.messages.at(-2)!.tool_calls![0]!.function.name, 'read');
     assert.equal(normalized.messages.at(-1)!.content, 'current result');
 
-    const clippedHistory = structuredClone(input);
-    clippedHistory.messages.at(-1)!.content = truncated;
-    append(
-      clippedHistory,
-      { toolCalls: [{ ...call.toolCalls[0]!, id: 'call_later_read' }] },
-      {
-        tool: { id: 'openclaw:read', name: 'read' },
-        result: { content: [{ type: 'text', text: 'later verified result' }] },
-      },
-    );
-    const afterClipping = normalizeToolSearchRequest(clippedHistory).messages;
-    assert.equal(afterClipping.at(-1)!.content, 'later verified result');
-    assert.ok(!afterClipping.slice(history.length).some((m) => m.tool_call_id === 'call_read'));
+    for (const clipped of [
+      truncated,
+      '{"result":\n\n[... 912 more characters truncated; rerun with narrower args if needed]',
+      '[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]',
+    ]) {
+      const clippedHistory = structuredClone(input);
+      const earlierResult = clippedHistory.messages.at(-1)!;
+      earlierResult.content = clipped;
+      assert.throws(() => normalizeToolSearchRequest(clippedHistory), SyntaxError);
+      append(
+        clippedHistory,
+        { toolCalls: [{ ...call.toolCalls[0]!, id: 'call_later_read' }] },
+        {
+          tool: { id: 'openclaw:read', name: 'read' },
+          result: { content: [{ type: 'text', text: 'later verified result' }] },
+        },
+      );
+      const afterClipping = normalizeToolSearchRequest(clippedHistory).messages;
+      assert.equal(afterClipping.at(-1)!.content, 'later verified result');
+      assert.ok(
+        !afterClipping
+          .slice(history.length)
+          .some((m) => m.tool_call_id === earlierResult.tool_call_id),
+      );
+    }
 
     const missingDiscovery = structuredClone(input);
     missingDiscovery.messages.splice(history.length + 1, 2);

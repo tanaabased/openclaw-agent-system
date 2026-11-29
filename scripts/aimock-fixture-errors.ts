@@ -4,6 +4,7 @@ import { githubCliDiagnostic } from '../credentials/github-diagnostic.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../utils/provider-diagnostic.ts';
 
 import type { OpenClawAIMockScenario } from './aimock-scenario.ts';
+import { isOpenClawProjectedToolResult } from './aimock-tool-result.ts';
 
 /** A dispatcher rejection has no inner result. Keep only known failure classes. */
 function dispatchErrorCode(value: { status?: unknown; tool?: unknown; error?: unknown } | null) {
@@ -114,9 +115,9 @@ export default function captureFixtureErrors(source: OpenClawAIMockScenario) {
             return {
               callId: message.tool_call_id,
               characters: content.length,
-              truncated: /(?:tokens truncated|truncated dynamic tool result|\[truncated\])/u.test(
-                content,
-              ),
+              truncated:
+                isOpenClawProjectedToolResult(content) ||
+                /(?:tokens truncated|truncated dynamic tool result|\[truncated\])/u.test(content),
               ...resultDiagnostic(content),
             };
           }),

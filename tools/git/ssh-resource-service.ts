@@ -17,6 +17,17 @@ import loadGitSshAgent, {
 import { loadGitPrivateKeySources, type GitPrivateKeySourceContext } from './private-key-source.ts';
 
 const helperEnvironmentNames = ['HOME', 'LANG', 'LC_ALL', 'PATH', 'TEMP', 'TMP', 'TMPDIR'] as const;
+const temporaryDirectoryPrefix = 'as-ssh-';
+
+function createSshTemporaryDirectory(): Promise<string> {
+  const root = tmpdir();
+  // Native exec can supply a deeply nested TMPDIR. The longest socket name
+  // must fit sockaddr_un, including on macOS (103 bytes plus the terminator).
+  const exampleSocket = join(root, `${temporaryDirectoryPrefix}XXXXXX`, 'a');
+  const socketRoot =
+    process.platform !== 'win32' && Buffer.byteLength(exampleSocket) > 103 ? '/tmp' : root;
+  return mkdtemp(join(socketRoot, temporaryDirectoryPrefix));
+}
 
 export interface GitSshResourceScope {
   resolveEnvironment(name: string): string | undefined;
@@ -216,7 +227,7 @@ export default class GitSshResourceService {
       stage = 'prepare private temporary directory';
       const resourceDirectory = this.#dependencies.createTemporaryDirectory
         ? await this.#dependencies.createTemporaryDirectory()
-        : await mkdtemp(join(tmpdir(), 'as-ssh-'));
+        : await createSshTemporaryDirectory();
       directory = resourceDirectory;
       await this.#secureTemporaryDirectory(resourceDirectory);
       const environment = helperEnvironment(this.#dependencies.baseEnvironment);

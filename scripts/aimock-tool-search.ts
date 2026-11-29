@@ -9,7 +9,10 @@ import {
 } from '@copilotkit/aimock';
 
 import type { OpenClawAIMockScenario, OpenClawAIMockToolCall } from './aimock-scenario.ts';
-import { matchesOpenClawAIMockToolCallId } from './aimock-tool-result.ts';
+import {
+  isOpenClawProjectedToolResult,
+  matchesOpenClawAIMockToolCallId,
+} from './aimock-tool-result.ts';
 import contextMaterialExchange from './aimock-context-material.ts';
 
 const discoveryPrefix = 'call_aimock_discover_';
@@ -112,9 +115,7 @@ export function normalizeToolSearchRequest(
         role === 'tool' &&
         tool_call_id &&
         calls.get(tool_call_id)?.function.name === dispatch &&
-        /^⚠️ \[\.\.\. middle content omitted — showing head and tail \.\.\.\]$/mu.test(
-          getTextContent(content) ?? '',
-        )
+        isOpenClawProjectedToolResult(getTextContent(content) ?? '')
           ? [tool_call_id]
           : [],
       ),

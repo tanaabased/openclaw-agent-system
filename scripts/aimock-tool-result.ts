@@ -4,6 +4,18 @@ interface AIMockToolResultMessage {
   tool_call_id?: string;
 }
 
+/** Recognize the pinned host's prompt projections, not arbitrary malformed results. */
+export function isOpenClawProjectedToolResult(text: string): boolean {
+  return (
+    /^⚠️ \[\.\.\. middle content omitted — showing head and tail \.\.\.\]$/mu.test(text) ||
+    /(?:^|\n)\[\.\.\. \d+ (?:more characters truncated; rerun with narrower args if needed|chars truncated; narrow args)\]\s*$/u.test(
+      text,
+    ) ||
+    text.trim() ===
+      '[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]'
+  );
+}
+
 /** Match an authored call id or OpenClaw's normalized Responses item framing. */
 export function matchesOpenClawAIMockToolCallId(
   observedCallId: string,

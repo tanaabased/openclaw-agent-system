@@ -23,9 +23,29 @@ case "$runtime" in
 esac
 
 stage=read-managed-git-identity
+git_command=$(command -v git)
 git var GIT_AUTHOR_IDENT > "$root/$runtime/identity.txt"
 stage=verify-managed-git-identity
-grep -F "$expected" "$root/$runtime/identity.txt"
+if ! grep -F "$expected" "$root/$runtime/identity.txt"; then
+  if [ -x "$(dirname "$git_command")/agent-system-tool" ]; then
+    git_route=contextual-shim
+  else
+    git_route=host-or-other
+  fi
+  if [ "$(pwd -P)" = "$root/$runtime" ]; then
+    git_scope=fixture-workspace
+  else
+    git_scope=other-working-directory
+  fi
+  case "$(cat "$root/$runtime/identity.txt")" in
+    'Runtime Codex <runtime-codex@example.invalid>'*) git_identity=codex-fixture ;;
+    'Runtime OpenClaw <runtime-openclaw@example.invalid>'*) git_identity=openclaw-fixture ;;
+    *) git_identity=other ;;
+  esac
+  printf 'Runtime Git identity mismatch: route=%s cwd=%s identity=%s\n' \
+    "$git_route" "$git_scope" "$git_identity" >&2
+  exit 1
+fi
 
 stage=verify-cross-agent-denial
 if (cd "$root/$peer" && git var GIT_AUTHOR_IDENT) > "$root/$runtime/cross-agent.stdout" 2> "$root/$runtime/cross-agent.stderr"; then
