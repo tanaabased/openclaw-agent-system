@@ -1,3 +1,4 @@
+import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { AgentLockFamily } from './workflow-lock.ts';
 import type { RegistrationLedger } from './automation-backend.ts';
 import type { DispatchEnvelope } from './dispatch-backend.ts';
@@ -83,9 +84,10 @@ export interface BoundStorage {
           row?: AgentRows['automationReports'],
         ) => AgentRows['automationReports'] | undefined,
       ): Promise<void>;
+      readIdentityPins(scope: string): Promise<Record<string, GitHubIdentity>>;
       retainIdentityPin(
-        row: AgentRows['githubIdentityPins'],
-        validate: (entries: Record<string, AgentRows['githubIdentityPins']['value']>) => void,
+        row: { scope: string; id: string; value: GitHubIdentity },
+        validate: (entries: Record<string, GitHubIdentity>) => void,
       ): Promise<void>;
       replacePathProjection(value: AgentRows['pathProjections']['value']): Promise<void>;
       listReportIds(

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -300,6 +300,67 @@ describe('agent database', () => {
       );
     } finally {
       upgraded.close();
+    }
+  });
+
+  it('should upgrade scoped github identity pins without losing or rebinding a reference', async () => {
+    const oldSchemas = join(root, 'old');
+    for (const name of await readdir(join(schemaRoot, 'migrations'))) {
+      if (name <= '20261124214334_promote-report-state')
+        await cp(join(schemaRoot, 'migrations', name), join(oldSchemas, 'migrations', name), {
+          recursive: true,
+        });
+    }
+    await bind(root, 'receiver', oldSchemas).agent.install();
+    const { agent } = bind(root, 'receiver');
+    const actor = { login: 'old-name', nodeId: 'U_actor', type: 'User' };
+    const org = { login: 'team', nodeId: 'O_team', type: 'Organization' };
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    try {
+      const insert = db.prepare(
+        'INSERT INTO github_identity_pins (scope, id, value) VALUES (?, ?, ?)',
+      );
+      insert.run('first', '@alias', JSON.stringify(actor));
+      insert.run('first', actor.nodeId, JSON.stringify(actor));
+      insert.run('second', '@alias', JSON.stringify(org));
+      const invalid = JSON.stringify({ ...actor, nodeId: 42 });
+      insert.run('bad', '@invalid', invalid);
+      await assert.rejects(agent.install(), (error: Error) =>
+        String(error.cause).includes('github_identity_pin_payload_invalid'),
+      );
+      assert.equal(
+        db.prepare("SELECT value FROM github_identity_pins WHERE scope = 'bad'").get()?.value,
+        invalid,
+      );
+      db.prepare("DELETE FROM github_identity_pins WHERE scope = 'bad'").run();
+      assert.equal((await agent.install()).status, 'updated');
+      assert.equal((await agent.install()).status, 'unchanged');
+      assert.deepEqual(await agent.readIdentityPins('first'), {
+        '@alias': actor,
+        [actor.nodeId]: actor,
+      });
+      assert.deepEqual(await agent.readIdentityPins('second'), { '@alias': org });
+      const renamed = { ...actor, login: 'new-name' };
+      await agent.retainIdentityPin({ scope: 'first', id: '@alias', value: renamed }, () => {});
+      await assert.rejects(
+        agent.retainIdentityPin({ scope: 'first', id: '@alias', value: org }, () => {}),
+        /github-identity-conflict/,
+      );
+      const row = db
+        .prepare('SELECT * FROM github_identity_pins WHERE scope = ? AND id = ?')
+        .get('first', '@alias');
+      assert.deepEqual(
+        { ...row },
+        {
+          scope: 'first',
+          id: '@alias',
+          node_id: actor.nodeId,
+          login: renamed.login,
+          type: actor.type,
+        },
+      );
+    } finally {
+      db.close();
     }
   });
 

@@ -1,3 +1,4 @@
+import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
@@ -325,6 +326,20 @@ type JournalRecord =
   | AgentRows['automationRegistrations']['value'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
+function readIdentityPins(
+  db: Pick<Transaction, 'select'>,
+  scope: string,
+): Record<string, GitHubIdentity> {
+  const rows = db
+    .select()
+    .from(githubIdentityPins)
+    .where(eq(githubIdentityPins.scope, scope))
+    .all();
+  return Object.fromEntries(
+    rows.map(({ id, nodeId, login, type }) => [id, { nodeId, login, type }]),
+  );
+}
+
 function readDispatch(tx: Transaction, scope: string) {
   const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
   const rows = tx
@@ -531,30 +546,29 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  readIdentityPins(scope: string) {
+    return this.use(true, (db) => readIdentityPins(db, scope));
+  }
+
   retainIdentityPin(
-    row: AgentRows['githubIdentityPins'],
-    validate: (entries: Record<string, AgentRows['githubIdentityPins']['value']>) => void,
+    { scope, id, value }: { scope: string; id: string; value: GitHubIdentity },
+    validate: (entries: Record<string, GitHubIdentity>) => void,
   ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          const pins = tx
-            .select()
-            .from(githubIdentityPins)
-            .where(eq(githubIdentityPins.scope, row.scope))
-            .all();
-          const entries = Object.fromEntries(pins.map(({ id, value }) => [id, value]));
-          const current = entries[row.id];
-          if (current && current.nodeId !== row.value.nodeId)
+          const entries = readIdentityPins(tx, scope);
+          const current = Object.hasOwn(entries, id) ? entries[id] : undefined;
+          if (current && current.nodeId !== value.nodeId)
             throw new Error('github-identity-conflict');
-          if (isDeepStrictEqual(current, row.value)) return;
-          validate({ ...entries, [row.id]: row.value });
+          if (isDeepStrictEqual(current, value)) return;
+          validate({ ...entries, [id]: value });
           tx.insert(githubIdentityPins)
-            .values(row)
+            .values({ scope, id, nodeId: value.nodeId, login: value.login, type: value.type })
             .onConflictDoUpdate({
               target: [githubIdentityPins.scope, githubIdentityPins.id],
-              set: { value: row.value },
+              set: { login: value.login, type: value.type },
             })
             .run();
         },

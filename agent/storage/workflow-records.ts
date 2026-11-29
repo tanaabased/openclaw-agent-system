@@ -7,7 +7,13 @@ type Rows<Tables> = {
 export type AgentRows = Rows<typeof agent>;
 export type InstallationRows = Rows<typeof installation>;
 
-type Keys<Row> = Omit<Row, 'value' | 'state' | 'completedAt'>;
+type Keys<Row> = Pick<
+  Row,
+  Extract<
+    keyof Row,
+    'scope' | 'id' | 'kind' | 'runtime' | 'executionId' | 'root' | 'publisher' | 'target'
+  >
+>;
 export type Selection<Records> = {
   [Name in keyof Records]?: Partial<Keys<Records[Name]>>;
 };

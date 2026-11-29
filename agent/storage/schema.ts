@@ -9,7 +9,6 @@ import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { ImplementationEntry } from '../tasks/implementation/implementation-entry-state.ts';
 import type { NativeRetirementEntry } from '../tasks/retirement/native-retirement.ts';
-import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { StoredPathProjection } from '../../paths/projection-store.ts';
 import type { IntakeRecord, IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { OpenClawDispatchRecord } from '../tasks/dispatch/openclaw-dispatch-state.ts';
@@ -60,7 +59,17 @@ export const intakeState = scopedState<Omit<IntakeState, 'records'>>('intake_sta
 export const dispatchState =
   scopedState<Omit<DispatchState, 'records' | 'isolatedRecords'>>('dispatch_state');
 export const notificationResets = scopedState<NotificationResetRecord>('notification_resets');
-export const githubIdentityPins = scopedRecords<GitHubIdentity>('github_identity_pins');
+export const githubIdentityPins = sqliteTable(
+  'github_identity_pins',
+  {
+    scope: text().notNull(),
+    id: text().notNull(),
+    nodeId: text('node_id').notNull(),
+    login: text().notNull(),
+    type: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope, t.id] })],
+);
 export const directEntries = sqliteTable(
   'direct_entries',
   {
