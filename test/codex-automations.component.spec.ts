@@ -1557,9 +1557,17 @@ describe('agent/codex-automations', () => {
       ),
     );
     now++;
-    const expired = await inspectCodexAutomations(pluginData, inputs(), dependencies);
-    assert.equal(expired.status, 'aligned');
-    assert.ok(!expired.findings.some(({ code }) => code === 'automation-retired'));
+    assert.equal(
+      restoredDoctor.automations.findings.filter(({ code }) => code === 'automation-retired')
+        .length,
+      2,
+    );
+    const expired = await inspectCodexSetup(pluginData, undefined, {
+      ...dependencies,
+      automationInputs: inputs(),
+    });
+    assert.equal(expired.automations.status, 'aligned');
+    assert.ok(!expired.automations.findings.some(({ code }) => code === 'automation-retired'));
     assert.equal((await ownership()).bytes, confirmed.bytes);
     assert.deepEqual(
       (await readCodexAutomations(codexHome)).map(({ id }) => id),
@@ -1942,7 +1950,8 @@ describe('agent/codex-automations', () => {
         await manifest('');
         await syncOne();
       }
-      const dependencies = { ...deps(), automationInputs: inputs(), now: () => 1234 };
+      let now = 1234;
+      const dependencies = { ...deps(), automationInputs: inputs(), now: () => now };
       const before = await ownership();
       await manifest(job().replace('id: review', 'id: update'));
       await rm(join(codexHome, 'automations', 'fixture-native', 'automation.toml'));
@@ -1979,7 +1988,16 @@ describe('agent/codex-automations', () => {
       );
       assert.equal((await ownership()).bytes, final.bytes);
       assert.equal((await readCodexAutomations(codexHome)).length, 1);
-      const history = (await listCodexAutomations(pluginData, inputs(), deps())).jobs.find(
+      const doctorHasRetirement = async () =>
+        (await inspectCodexSetup(pluginData, undefined, dependencies)).automations.findings.some(
+          ({ id, code }) => id === 'review' && code === 'automation-retired',
+        );
+      now += 24 * 60 * 60 * 1000 - 1;
+      assert.equal(await doctorHasRetirement(), true);
+      now++;
+      assert.equal(await doctorHasRetirement(), false);
+      assert.equal((await ownership()).bytes, final.bytes);
+      const history = (await listCodexAutomations(pluginData, inputs(), dependencies)).jobs.find(
         ({ id }) => id === 'review',
       )!;
       assert.equal(history.retired, true);

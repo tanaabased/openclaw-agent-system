@@ -7,6 +7,7 @@ import {
 } from './codex-automation-snapshot.ts';
 import { issuePickupAutomationId } from './issue-pickup-jobs.ts';
 import automationReportName from './automation-report-name.ts';
+import { retirementConfirmationWindowMs } from './automation-retirement-confirmation.ts';
 
 import { Value } from 'typebox/value';
 
@@ -188,8 +189,6 @@ async function resolveThreads(
     await connection?.close();
   }
 }
-
-const retirementConfirmationWindowMs = 24 * 60 * 60 * 1000;
 
 function inspectMigrationRetirements(
   selected: Awaited<ReturnType<typeof snapshot>>,

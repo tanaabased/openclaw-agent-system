@@ -4,6 +4,7 @@ import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 
 import { type AutomationThreadModelObservation } from './automation-threads.ts';
+import { retirementConfirmationWindowMs } from './automation-retirement-confirmation.ts';
 import { automationThreadSelection } from './automation-thread-selection.ts';
 import { automationHash } from '../automation-hash.ts';
 import codexAutomationSchedule from './codex-automation-schedule.ts';
@@ -203,6 +204,7 @@ export default async function planCodexAutomations(options: {
   now?: Date;
 }): Promise<CodexAutomationPlan> {
   const { scope, workspace, jobs, records, saved, inputs } = options;
+  const nowMs = options.now?.getTime() ?? Date.now();
   const findings: CodexAutomationPlan['findings'] = [];
   const actions: CodexAutomationAction[] = [];
   const owned = ownedCodexAutomations(scope, saved, records);
@@ -344,7 +346,9 @@ export default async function planCodexAutomations(options: {
     if (declaredIds.has(record.id)) continue;
     const actual = owned.get(record.id);
     if (record.retired) {
-      findings.push({ id: record.id, code: 'automation-retired' });
+      if (nowMs - record.retired.atMs < retirementConfirmationWindowMs) {
+        findings.push({ id: record.id, code: 'automation-retired' });
+      }
       continue;
     }
     if (!actual && !saved.some((item) => item.id === record.nativeId)) {
