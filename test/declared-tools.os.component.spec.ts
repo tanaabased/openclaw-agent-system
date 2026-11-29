@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 import {
@@ -15,6 +15,63 @@ import runCodexDeclaredTool from '../tools/declared/codex.ts';
 import runDeclaredTool from '../tools/declared/run.ts';
 
 describe('declared tool execution', () => {
+  it('separates standalone operator options from literal child flags and preserves exit status', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'declared-argv-'));
+    const data = join(workspace, 'plugin-data');
+    const run = (options: string[]) =>
+      spawnSync(
+        process.execPath,
+        [
+          resolve('dist/codex/codex-runtime.js'),
+          'operator',
+          '--plugin-data',
+          data,
+          'tool',
+          ...options,
+          'probe',
+          '--',
+          '--help',
+          '--json',
+          '--debug',
+          'two words',
+        ],
+        {
+          encoding: 'utf8',
+          input: '',
+          env: { HOME: workspace, CODEX_HOME: workspace, PATH: '/usr/bin:/bin' },
+        },
+      );
+    try {
+      await writeFile(
+        join(workspace, 'agent.yaml'),
+        [
+          'schema-version: 1',
+          'agent: {id: test}',
+          'tools: {probe: {executable: ./probe, environment: []}}',
+        ].join('\n'),
+      );
+      await writeFile(
+        join(workspace, 'probe'),
+        '#!/bin/sh\nprintf "%s\\n" "$@"\nprintf detail >&2\nexit 17\n',
+        { mode: 0o700 },
+      );
+      await bindCodexWorkspace(data, workspace);
+      const plain = run([]);
+      assert.equal(plain.status, 17, plain.stderr);
+      assert.equal(plain.stdout, '--help\n--json\n--debug\ntwo words\n');
+      assert.equal(plain.stderr, 'detail');
+      const json = run(['--json']);
+      assert.equal(json.status, 17, json.stderr);
+      assert.equal(json.stderr, '');
+      const result = JSON.parse(json.stdout);
+      assert.equal(result.stdout, plain.stdout);
+      assert.equal(result.stderr, plain.stderr);
+      assert.equal(result.exitCode, plain.status);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it('rejects stale declarations, denied calls and missing targets before credential resolution', async () => {
     let lookups = 0;
     let launches = 0;

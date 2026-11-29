@@ -6,6 +6,11 @@ import {
   codexLauncherBanner,
   inspectCodexLauncher,
 } from '../agent/identity/codex-shell-launcher.ts';
+import { codexShimFinding } from '../paths/codex-declared-shims.ts';
+import {
+  bindCodexWorkspace,
+  readBoundCodexWorkspace,
+} from '../agent/identity/codex-workspace-binding.ts';
 
 describe('Codex shell launcher inspection', () => {
   let home: string;
@@ -42,6 +47,14 @@ describe('Codex shell launcher inspection', () => {
     assert.ok(finding.remediation?.includes(installedBin));
     assert.match(finding.remediation ?? '', /PATH.*starts Codex.*restart/);
     assert.doesNotMatch(finding.remediation ?? '', /Binding/);
+    const data = join(home, 'plugin-data');
+    await writeFile(
+      join(home, 'agent.yaml'),
+      'schema-version: 1\nagent: {id: test}\ntools: {probe: {executable: /bin/pwd, environment: []}}\n',
+    );
+    await bindCodexWorkspace(data, home);
+    const { loaded } = await readBoundCodexWorkspace(data);
+    assert.deepEqual(await codexShimFinding(data, loaded.manifest, finding), []);
   });
 
   it('retains Binding guidance when no launcher is installed', async () => {

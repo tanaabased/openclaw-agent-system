@@ -270,6 +270,7 @@ export async function inspectCodexSetup(
     'codex',
   );
   const intake = await inspectCodexIntake(pluginData, dependencies);
+  const launcher = await inspectCodexLauncher();
   return {
     status: 'inspected' as const,
     agentId: selected.agentId,
@@ -277,8 +278,8 @@ export async function inspectCodexSetup(
     manifestDigest: selected.manifestDigest,
     intake,
     findings: [
-      await inspectCodexLauncher(),
-      ...(await codexShimFinding(pluginData, context.manifest)),
+      launcher,
+      ...(await codexShimFinding(pluginData, context.manifest, launcher)),
       ...(await opFindings(pluginData, dependencies)),
       ...(await inspectCodexPickup(pluginData, dependencies)),
       ...(intake.storage && intake.storage.level !== 'normal'

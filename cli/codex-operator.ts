@@ -174,7 +174,8 @@ export default async function runCodexOperator(pluginData: string, args: string[
 
   const tool = root
     .command('tool <id> [args...]')
-    .description('run a declared CLI. pass its arguments after --.');
+    .usage('[options] <id> [-- <args...>]')
+    .description('run a workspace-declared CLI. pass its arguments after --.');
   action(tool, async (view) => {
     const [id, ...argv] = tool.args;
     const stdin = await readToolCommandStdin(process.stdin);

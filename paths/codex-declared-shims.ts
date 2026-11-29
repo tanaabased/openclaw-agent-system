@@ -10,11 +10,16 @@ import declaredShims from './declared-shims.ts';
 
 export const codexShimDirectory = (pluginData: string) => join(pluginData, 'declared-bin');
 
-async function check(pluginData: string, manifest: AgentManifest, repair: boolean) {
+async function check(
+  pluginData: string,
+  manifest: AgentManifest,
+  repair: boolean,
+  inspectedLauncher?: Awaited<ReturnType<typeof inspectCodexLauncher>>,
+) {
   const directory = codexShimDirectory(pluginData);
   // Both executables bootstrap the public launcher. They may still be invoked by explicit tool id.
   const ids = Object.keys(manifest.tools ?? {}).filter((id) => id !== 'node' && id !== 'codex');
-  const launcher = ids.length ? await inspectCodexLauncher() : undefined;
+  const launcher = ids.length ? (inspectedLauncher ?? (await inspectCodexLauncher())) : undefined;
   if (launcher && !launcher.path) return { directory, launcher };
   const dataRoot = dirname(resolve(pluginData));
   if (
@@ -47,9 +52,11 @@ const component = 'declared-tools';
 export async function codexShimFinding(
   pluginData: string,
   manifest: AgentManifest,
+  launcher: Awaited<ReturnType<typeof inspectCodexLauncher>>,
 ): Promise<AgentSystemLifecycleFinding[]> {
-  const result = await check(pluginData, manifest, false);
-  if (result.launcher) return [{ ...result.launcher, component }];
+  const result = await check(pluginData, manifest, false, launcher);
+  // doctor already reports the launcher prerequisite under its own component.
+  if (result.launcher) return result.launcher.component === component ? [result.launcher] : [];
   if (!result.changed && !result.configured) return [];
   return [
     {

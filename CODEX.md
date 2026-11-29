@@ -43,7 +43,8 @@ Use Agent System Install in Codex for confirmed drift, not for a skipped placeme
 
 [Declare the executable and its environment names](./MANIFEST.md#tools), then run
 `agent-system install`. From the bound project or another directory, invoke it by
-ID, for example `agent-system tool netlify -- status`. The child runs in the
+ID with [`agent-system tool`](./CLI.md#agent-system-tool), for example
+`agent-system tool netlify -- status`. The child runs in the
 invoking directory. Relative executable paths resolve from the bound workspace.
 
 For short names, prepend the directory shown in Install's `declared-tools` row

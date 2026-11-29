@@ -58,7 +58,9 @@ async function matchesLauncher(path: string) {
 export async function inspectCodexLauncher({
   path: searchPath = process.env.PATH ?? '',
   home = homedir(),
-}: { path?: string; home?: string } = {}): Promise<AgentSystemLifecycleFinding & { path?: string }> {
+}: { path?: string; home?: string } = {}): Promise<
+  AgentSystemLifecycleFinding & { path?: string }
+> {
   const component = 'shell-launcher';
   try {
     const path = await commandOnPath(searchPath);
