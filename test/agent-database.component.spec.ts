@@ -520,6 +520,120 @@ describe('agent database', () => {
     assert.equal((await current.installation.install()).status, 'unchanged');
   });
 
+  it('should preserve both schedule owners, registration order and pending thread recovery across the upgrade', async () => {
+    const oldSchemas = join(root, 'before-automations');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(schemaRoot, chain)))
+        if (name <= '20261129154845_extract-managed-repositories')
+          await cp(join(schemaRoot, chain, name), join(oldSchemas, chain, name), {
+            recursive: true,
+          });
+    const prior = bind(root, 'receiver', oldSchemas);
+    await prior.agent.install();
+    await prior.installation.install();
+    const scope = 'same-scope';
+    const header = { version: 1, scope };
+    const binding = { agentId: 'receiver', workspace: '/workspace', codexHome: '/profile' };
+    const pending = {
+      id: 'z',
+      removed: false,
+      marker: 'marker',
+      generation: 1,
+      anchorMs: 0,
+      pending: { kind: 'create', nativeHash: 'hash' },
+    };
+    const active = {
+      id: 'a',
+      nativeId: 'native',
+      removed: false,
+      marker: 'marker',
+      generation: 2,
+      anchorMs: 123.5,
+    };
+    const retired = {
+      id: 'a',
+      nativeId: 'native',
+      removed: true,
+      definition: { name: 'retained' },
+      retired: { atMs: 0, reason: 'native-job-absent' },
+    };
+    const thread = {
+      key: 'chat',
+      nativeId: 'thread',
+      phase: 'ready',
+      retiredId: 'old',
+      generation: 'generation',
+      settingsUpdate: { phase: 'uncertain' },
+    };
+    const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    const shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
+    try {
+      db.prepare('INSERT INTO automation_state VALUES (?,?)').run(scope, JSON.stringify(header));
+      shared
+        .prepare('INSERT INTO automation_state VALUES (?,?)')
+        .run(scope, JSON.stringify({ ...header, binding }));
+      const insert = db.prepare(
+        'INSERT INTO automation_registrations(scope,id,value) VALUES (?,?,?)',
+      );
+      insert.run(scope, pending.id, JSON.stringify(pending));
+      insert.run(scope, active.id, JSON.stringify(active));
+      shared
+        .prepare('INSERT INTO automation_registrations(scope,id,value) VALUES (?,?,?)')
+        .run(scope, retired.id, JSON.stringify(retired));
+      db.prepare('INSERT INTO automation_threads VALUES (?,?,?)').run(
+        scope,
+        thread.key,
+        JSON.stringify(thread),
+      );
+      const { agent, installation } = bind(root, 'receiver');
+      insert.run(scope, 'invalid', JSON.stringify({ ...active, id: 'invalid', removed: null }));
+      await assert.rejects(agent.install(), (error: Error) =>
+        String(error.cause).includes('automation_registrations_payload_invalid'),
+      );
+      assert.deepEqual(
+        JSON.parse(
+          String(
+            db.prepare('SELECT value FROM automation_registrations WHERE id=?').get(active.id)
+              ?.value,
+          ),
+        ),
+        active,
+      );
+      db.prepare('DELETE FROM automation_registrations WHERE id=?').run('invalid');
+      assert.equal((await agent.install()).status, 'updated');
+      assert.equal((await installation.install()).status, 'updated');
+      assert.deepEqual(await agent.readAutomationLedger(scope), {
+        ...header,
+        records: [pending, active],
+      });
+      assert.deepEqual(await agent.readAutomationLedger(scope, 'native'), {
+        ...header,
+        records: [active],
+      });
+      assert.deepEqual(await installation.readAutomationLedger(scope), {
+        ...header,
+        binding,
+        records: [retired],
+      });
+      assert.deepEqual((await agent.read({ automationThreads: { scope } })).automationThreads, [
+        {
+          scope,
+          id: thread.key,
+          nativeId: thread.nativeId,
+          generation: thread.generation,
+          retiredId: thread.retiredId,
+          phase: thread.phase,
+          value: { settingsUpdate: thread.settingsUpdate },
+        },
+      ]);
+      assert.equal((await agent.install()).status, 'unchanged');
+      assert.equal((await installation.install()).status, 'unchanged');
+    } finally {
+      shared.close();
+      db.close();
+    }
+  });
+
   it('should refuse to initialize another agent through a linked database', async () => {
     await bind(root, 'first').agent.install();
     await symlink(join(root, 'agents/first.sqlite'), join(root, 'agents/second.sqlite'));

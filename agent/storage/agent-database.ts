@@ -1,3 +1,9 @@
+import {
+  registrationRecord,
+  registrationRow,
+  scheduleHeader,
+  scheduleHeaderRow,
+} from './automation-rows.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
@@ -151,6 +157,26 @@ class SqliteDatabase {
     }));
   }
 
+  private readScheduleHeader(tx: Transaction, scope: string) {
+    if (this.component === 'agent-storage')
+      return tx.select().from(automationState).where(eq(automationState.scope, scope)).get()?.value;
+    const table = installationTables.automationState;
+    const row = tx.select().from(table).where(eq(table.scope, scope)).get();
+    return row && scheduleHeader(row);
+  }
+
+  readAutomationLedger(scope: string, nativeId?: string) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => {
+        const header = this.readScheduleHeader(tx, scope);
+        const records = readRegistrations(tx, scope, nativeId);
+        if (!header && !records.length) return undefined;
+        if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
+        return { ...header, records };
+      }),
+    );
+  }
+
   saveAutomationLedger(
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
@@ -166,24 +192,13 @@ class SqliteDatabase {
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          const current = tx
-            .select()
-            .from(automationState)
-            .where(eq(automationState.scope, scope))
-            .get();
-          const rows = tx
-            .select()
-            .from(automationRegistrations)
-            .where(eq(automationRegistrations.scope, scope))
-            .orderBy(sql`rowid`)
-            .all();
-          if ((!current && rows.length) || rows.some((r) => r.id !== r.value?.id))
-            throw new ErrorType('automation-ownership-invalid');
+          const current = this.readScheduleHeader(tx, scope);
+          const saved = readRegistrations(tx, scope);
+          if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
           const conflict = () => new ErrorType('automation-journal-busy');
-          if (!isDeepStrictEqual(current?.value ?? { version: 1, scope }, expectedHeader))
+          if (!isDeepStrictEqual(current ?? { version: 1, scope }, expectedHeader))
             throw conflict();
-          let merged: AgentRows['automationRegistrations']['value'][] = records;
-          const saved = rows.map((row) => row.value);
+          let merged: RegistrationLedger['records'][number][] = records;
           if (!isDeepStrictEqual(saved, before)) {
             // A Codex handoff authorizes one action from a plan over the whole ledger.
             if (runtime === 'codex') throw conflict();
@@ -205,12 +220,45 @@ class SqliteDatabase {
           const contents = JSON.stringify({ ...header, records: merged });
           if (Buffer.byteLength(contents) + (runtime === 'openclaw' ? 1 : 0) > maximumLedgerBytes)
             throw new Error('automation ownership exceeds its size limit');
-          saveJournalRows(tx, automationRegistrations, scope, merged);
-          if (!current || !isDeepStrictEqual(current.value, header))
+          reconcileJournal(
+            saved.map((record) => ({ id: record.id, value: record })),
+            merged,
+            isDeepStrictEqual,
+            (record) =>
+              tx
+                .update(automationRegistrations)
+                .set(registrationRow(scope, record))
+                .where(
+                  and(
+                    eq(automationRegistrations.scope, scope),
+                    eq(automationRegistrations.id, record.id),
+                  ),
+                )
+                .run(),
+            (id) =>
+              tx
+                .delete(automationRegistrations)
+                .where(
+                  and(eq(automationRegistrations.scope, scope), eq(automationRegistrations.id, id)),
+                )
+                .run(),
+            (record) =>
+              tx.insert(automationRegistrations).values(registrationRow(scope, record)).run(),
+          );
+          if (isDeepStrictEqual(current, header)) return;
+          if (this.component === 'agent-storage') {
             tx.insert(automationState)
               .values({ scope, value: header })
               .onConflictDoUpdate({ target: automationState.scope, set: { value: header } })
               .run();
+          } else {
+            const table = installationTables.automationState;
+            const row = scheduleHeaderRow(scope, header);
+            tx.insert(table)
+              .values(row)
+              .onConflictDoUpdate({ target: table.scope, set: row })
+              .run();
+          }
         },
         { behavior: 'immediate' },
       ),
@@ -319,12 +367,24 @@ class SqliteDatabase {
   }
 }
 
-type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof automationRegistrations;
-type JournalRecord =
-  | IntakeState['records'][number]
-  | AgentRows['dispatchRecords']['value']
-  | AgentRows['automationRegistrations']['value'];
+type JournalTable = typeof intakeRecords | typeof dispatchRecords;
+type JournalRecord = IntakeState['records'][number] | AgentRows['dispatchRecords']['value'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
+
+function readRegistrations(tx: Transaction, scope: string, nativeId?: string) {
+  return tx
+    .select()
+    .from(automationRegistrations)
+    .where(
+      and(
+        eq(automationRegistrations.scope, scope),
+        nativeId === undefined ? undefined : eq(automationRegistrations.nativeId, nativeId),
+      ),
+    )
+    .orderBy(sql`rowid`)
+    .all()
+    .map(registrationRecord);
+}
 
 function readIdentityPins(
   db: Pick<Transaction, 'select'>,
@@ -379,6 +439,33 @@ function saveJournalRows(
     .where(eq(table.scope, scope))
     .orderBy(sql`rowid`)
     .all();
+  reconcileJournal(
+    previous,
+    records,
+    (value, record) => value === JSON.stringify(record),
+    (record) =>
+      tx
+        .update(table)
+        .set({ value: record })
+        .where(and(eq(table.scope, scope), eq(table.id, record.id)))
+        .run(),
+    (id) =>
+      tx
+        .delete(table)
+        .where(and(eq(table.scope, scope), eq(table.id, id)))
+        .run(),
+    (record) => tx.insert(table).values({ scope, id: record.id, value: record }).run(),
+  );
+}
+
+function reconcileJournal<V, R extends { id: string }>(
+  previous: { id: string; value: V }[],
+  records: R[],
+  equal: (previous: V, next: R) => boolean,
+  update: (record: R) => void,
+  remove: (id: string) => void,
+  insert: (record: R) => void,
+) {
   const positions = new Map(previous.map((row, index) => [row.id, index]));
   const retained = new Set<string>();
   let last = -1;
@@ -387,19 +474,10 @@ function saveJournalRows(
     if (position === undefined || position <= last) break;
     last = position;
     retained.add(record.id);
-    if (previous[position]!.value !== JSON.stringify(record))
-      tx.update(table)
-        .set({ value: record })
-        .where(and(eq(table.scope, scope), eq(table.id, record.id)))
-        .run();
+    if (!equal(previous[position]!.value, record)) update(record);
   }
-  for (const { id } of previous)
-    if (!retained.has(id))
-      tx.delete(table)
-        .where(and(eq(table.scope, scope), eq(table.id, id)))
-        .run();
-  for (const record of records.slice(retained.size))
-    tx.insert(table).values({ scope, id: record.id, value: record }).run();
+  for (const { id } of previous) if (!retained.has(id)) remove(id);
+  for (const record of records.slice(retained.size)) insert(record);
 }
 
 class SqliteAgentStore extends SqliteDatabase {
@@ -437,17 +515,23 @@ class SqliteAgentStore extends SqliteDatabase {
         const registration = shared.prepare(
           'INSERT INTO prior_automation_registrations VALUES (?, ?, ?)',
         );
+        // Other agent files may still be at the pre-extraction schema during catch-up.
+        const extracted = tx.get(
+          sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='native_id'`,
+        );
         for (const { scope, value } of tx.select().from(automationState).all()) {
           if (value.binding?.agentId !== agentId)
             throw new CodexAutomationError('automation-ownership-invalid');
           header.run(scope, JSON.stringify(value));
-          for (const row of tx
-            .select()
-            .from(automationRegistrations)
-            .where(eq(automationRegistrations.scope, scope))
-            .orderBy(sql`rowid`)
-            .all())
-            registration.run(scope, row.id, JSON.stringify(row.value));
+          if (!extracted) {
+            for (const row of tx.all<{ id: string; value: string }>(
+              sql`SELECT id,value FROM automation_registrations WHERE scope=${scope} ORDER BY rowid`,
+            ))
+              registration.run(scope, row.id, row.value);
+          } else {
+            for (const record of readRegistrations(tx, scope))
+              registration.run(scope, record.id, JSON.stringify(record));
+          }
         }
       }),
     );
@@ -957,6 +1041,27 @@ class SqliteInstallationStore extends SqliteDatabase {
         },
         { behavior: 'immediate' },
       ),
+    );
+  }
+
+  listScheduleOwners() {
+    const table = installationTables.automationState;
+    // A home may be a symlink. Inspect the small ownership envelope before opening a ledger.
+    return this.use(true, (db) =>
+      db
+        .select({
+          scope: table.scope,
+          codexHome: table.codexHome,
+          workspace: table.workspace,
+          agentId: table.agentId,
+          version:
+            sql<number>`CASE WHEN json_type(${table.value}, '$.version') IN ('integer','real') THEN json_extract(${table.value}, '$.version') END`.mapWith(
+              Number,
+            ),
+          savedScope: sql<string>`json_extract(${table.value}, '$.scope')`,
+        })
+        .from(table)
+        .all(),
     );
   }
 

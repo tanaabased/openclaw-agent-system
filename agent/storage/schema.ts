@@ -1,8 +1,8 @@
 import { sql } from 'drizzle-orm';
-import { index, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import type { AutomationReportRecord } from '../automations/automation-report-store.ts';
-import type { AutomationRecord } from '../automations/automation-store.ts';
+import type { RegistrationPayload } from './automation-rows.ts';
 import type { ThreadRecord } from '../automations/automation-threads.ts';
 import type { Ledger as CodexAutomationLedger } from '../automations/codex-automation-snapshot.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
@@ -49,12 +49,6 @@ function scopedState<Value>(name: string) {
   );
 }
 
-function scopedRecords<Value>(name: string) {
-  return sqliteTable(name, recordColumns<Value>(), (table) => [
-    primaryKey({ columns: [table.scope, table.id] }),
-  ]);
-}
-
 export const intakeState = scopedState<Omit<IntakeState, 'records'>>('intake_state');
 export const dispatchState =
   scopedState<Omit<DispatchState, 'records' | 'isolatedRecords'>>('dispatch_state');
@@ -87,20 +81,50 @@ export const pickupEnrollments = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.runtime, t.scope] })],
 );
-export const automationRegistrations = scopedRecords<
-  AutomationRecord | CodexAutomationLedger['records'][number]
->('automation_registrations');
+export const automationRegistrations = sqliteTable(
+  'automation_registrations',
+  {
+    ...recordColumns<RegistrationPayload>(),
+    nativeId: text('native_id'),
+    removed: integer({ mode: 'boolean' }).notNull(),
+    retiredAtMs: integer('retired_at_ms'),
+    generation: integer(),
+    anchorMs: real('anchor_ms'),
+    pendingKind: text('pending_kind', { enum: ['create', 'update'] }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.id] }),
+    index('automation_registrations_native').on(t.scope, t.nativeId),
+  ],
+);
 export const automationState =
   scopedState<Omit<CodexAutomationLedger, 'records'>>('automation_state');
-export const automationThreads = scopedRecords<ThreadRecord>('automation_threads');
+export const automationThreads = sqliteTable(
+  'automation_threads',
+  {
+    ...recordColumns<Pick<ThreadRecord, 'settingsUpdate'>>(),
+    nativeId: text('native_id'),
+    generation: text(),
+    retiredId: text('retired_id'),
+    phase: text().$type<ThreadRecord['phase']>().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope, t.id] })],
+);
 export const automationReports = sqliteTable(
   'automation_reports',
   {
     executionId: text('execution_id').notNull(),
     state: text().$type<AutomationReportRecord['state']>().notNull(),
     completedAt: text('completed_at'),
+    automationId: text('automation_id').notNull(),
+    startedAt: text('started_at').notNull(),
+    outcome: text().$type<AutomationReportRecord['input']['outcome']>().notNull(),
     value: text({ mode: 'json' })
-      .$type<Omit<AutomationReportRecord, 'state' | 'completedAt'>>()
+      .$type<
+        Omit<AutomationReportRecord, 'state' | 'completedAt' | 'input'> & {
+          input: Omit<AutomationReportRecord['input'], 'id' | 'startedAt' | 'outcome'>;
+        }
+      >()
       .notNull(),
   },
   (table) => [

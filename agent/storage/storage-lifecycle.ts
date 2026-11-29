@@ -58,6 +58,7 @@ export interface SessionStorage {
 export type SidebarPlacementChange = (current?: SidebarState) => SidebarChange;
 
 interface ScheduleLedgerStorage {
+  readAutomationLedger(scope: string, nativeId?: string): Promise<unknown>;
   saveAutomationLedger(
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
@@ -123,6 +124,16 @@ export interface BoundStorage {
         scope: string,
         change: SidebarPlacementChange,
       ): Promise<SidebarChange['result']>;
+      listScheduleOwners(): Promise<
+        {
+          scope: string;
+          codexHome: string | null;
+          workspace: string | null;
+          agentId: string | null;
+          version: number;
+          savedScope: string;
+        }[]
+      >;
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;
     };

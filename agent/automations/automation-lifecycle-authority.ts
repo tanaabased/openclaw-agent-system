@@ -41,7 +41,7 @@ export async function verifyAutomationLifecycleRun(
   useInstalledPrompt = false,
 ) {
   const { context, store } = await service.scope(manifest, run.workspaceDir);
-  const records = (await store.read()).records.filter(({ nativeId }) => nativeId === run.jobId);
+  const records = await store.recordsForNativeId(run.jobId);
   const record = records[0];
   const declared = openclawIntakeJobs(manifest).find(({ id }) => id === record?.id);
   const installedPrompt =

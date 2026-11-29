@@ -1,3 +1,4 @@
+import { registrationRow } from '../agent/storage/automation-rows.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { bindPickupStore } from '../agent/storage/pickup-backend.ts';
@@ -1983,13 +1984,13 @@ describe('agent/automation-service', () => {
     const readThreads = async () =>
       (await agent.read({ automationThreads: { scope: store.scope } })).automationThreads;
     const [pending] = await readThreads();
-    assert.equal(pending?.value.phase, 'materializing');
-    assert.ok(sessions.has(pending.value.nativeId!));
+    assert.equal(pending?.phase, 'materializing');
+    assert.ok(sessions.has(pending.nativeId!));
     service = new AutomationService(service.dependencies);
     await service.reconcile(manifest, root);
     const [ready] = await readThreads();
-    assert.equal(ready?.value.nativeId, pending.value.nativeId);
-    assert.equal(ready?.value.phase, 'ready');
+    assert.equal(ready?.nativeId, pending.nativeId);
+    assert.equal(ready?.phase, 'ready');
     assert.equal(sessions.size, 1);
     assert.equal(calls.filter((call) => call.method === 'sessions.create').length, 1);
     assert.equal(native.length, 2);
@@ -2710,7 +2711,7 @@ describe('agent/automation-service', () => {
         {
           table: 'automationRegistrations',
           action: 'save',
-          row: { scope: store.scope, id: value.id, value },
+          row: registrationRow(store.scope, value),
         },
       ]);
       await assert.rejects(store.read(), /ownership-invalid/u);

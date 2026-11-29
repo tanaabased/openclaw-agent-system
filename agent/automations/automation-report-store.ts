@@ -134,13 +134,28 @@ const schema = Type.Object(
 export type AutomationReportRecord = Static<typeof schema>;
 
 export function reportRow(record: AutomationReportRecord): AgentRows['automationReports'] {
-  const { state, completedAt, ...value } = record;
-  return { executionId: record.executionId, state, completedAt: completedAt ?? null, value };
+  const { state, completedAt, input, ...rest } = record;
+  const { id: automationId, startedAt, outcome, ...payload } = input;
+  return {
+    executionId: record.executionId,
+    state,
+    completedAt: completedAt ?? null,
+    automationId,
+    startedAt,
+    outcome,
+    value: { ...rest, input: payload },
+  };
 }
 
 function reportRecord(row: AgentRows['automationReports']) {
   return {
     ...row.value,
+    input: {
+      ...row.value.input,
+      id: row.automationId,
+      startedAt: row.startedAt,
+      outcome: row.outcome,
+    },
     state: row.state,
     ...(row.completedAt === null ? {} : { completedAt: row.completedAt }),
   };

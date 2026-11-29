@@ -133,10 +133,16 @@ export default class AutomationThreads {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
         return { automationThreads: [] };
       });
-    const records = rows.automationThreads.map(({ id, value }) => {
-      if (value?.key !== id) throw new Error('invalid thread key');
-      return value;
-    });
+    const records = rows.automationThreads.map(
+      ({ id, value, nativeId, generation, retiredId, phase }) => ({
+        ...value,
+        key: id,
+        phase,
+        ...(nativeId === null ? {} : { nativeId }),
+        ...(generation === null ? {} : { generation }),
+        ...(retiredId === null ? {} : { retiredId }),
+      }),
+    );
     return { version: 1, scope, records };
   }
   async read() {
@@ -186,6 +192,7 @@ export default class AutomationThreads {
     const run = async () => {
       const ledger = await this.read();
       const save = async (record: ThreadRecord) => {
+        const { key, nativeId, generation, retiredId, phase, ...value } = record;
         const contents = JSON.stringify(ledger);
         if (Buffer.byteLength(contents) > maximumBytes)
           throw new Error('automation thread ownership exceeds its size limit');
@@ -193,7 +200,15 @@ export default class AutomationThreads {
           {
             table: 'automationThreads',
             action: 'save',
-            row: { scope: ledger.scope, id: record.key, value: record },
+            row: {
+              scope: ledger.scope,
+              id: key,
+              nativeId: nativeId ?? null,
+              generation: generation ?? null,
+              retiredId: retiredId ?? null,
+              phase,
+              value,
+            },
           },
         ]);
       };

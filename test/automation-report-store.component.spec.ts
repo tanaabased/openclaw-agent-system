@@ -178,12 +178,20 @@ describe('agent/automation-report-store', () => {
         assert.deepEqual(await reopened.read(record.executionId), record);
         const row = db
           .prepare(
-            'SELECT state, completed_at, value FROM automation_reports WHERE execution_id = ?',
+            'SELECT state, completed_at, automation_id, started_at, outcome, value FROM automation_reports WHERE execution_id = ?',
           )
           .get(record.executionId)!;
         assert.equal(row.state, record.state);
         assert.equal(row.completed_at, record.completedAt ?? null);
+        assert.equal(row.automation_id, record.input.id);
+        assert.equal(row.started_at, record.input.startedAt);
+        assert.equal(row.outcome, record.input.outcome);
         const payload = JSON.parse(String(row.value));
+        assert.ok(
+          !('id' in payload.input) &&
+            !('startedAt' in payload.input) &&
+            !('outcome' in payload.input),
+        );
         assert.ok(!('state' in payload) && !('completedAt' in payload));
       }
       assert.deepEqual(

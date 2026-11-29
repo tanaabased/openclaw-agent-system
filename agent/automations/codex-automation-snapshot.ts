@@ -137,8 +137,8 @@ export async function readCodexAutomationSnapshot(
     codexStorageLocation(root, bound.manifest),
     bound.manifest.storage?.backend,
   );
-  const headers = await installation.read({ automationState: {} }).catch((error: unknown) => {
-    if (nodeErrorCode(error) === 'ENOENT') return { automationState: [] };
+  const headers = await installation.listScheduleOwners().catch((error: unknown) => {
+    if (nodeErrorCode(error) === 'ENOENT') return [];
     throw error;
   });
   const retained: Ledger[] = [];
@@ -148,7 +148,14 @@ export async function readCodexAutomationSnapshot(
     workspaceDir: inspection.preview.workspaceDir,
     agentId: bound.manifest.agent.id,
   });
-  for (const { value: header, scope } of headers.automationState) {
+  for (const { scope, savedScope, version, codexHome: home, workspace, agentId } of headers) {
+    const header = {
+      version,
+      scope: savedScope,
+      ...(home !== null || workspace !== null || agentId !== null
+        ? { binding: { codexHome: home, workspace, agentId } }
+        : {}),
+    };
     if (!validOwner(header, scope)) throw new CodexAutomationError('automation-ownership-invalid');
     if (scope === currentScope) continue;
     if (
