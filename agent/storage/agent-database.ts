@@ -79,30 +79,11 @@ import type {
 import { IntakeError, type IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
-import type {
-  AgentSystemLifecycleFinding,
-  AgentSystemLifecycleOutcome,
+import {
+  AgentSystemLifecycleError,
+  type AgentSystemLifecycleFinding,
+  type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
-
-function pendingMigrations(client: DatabaseSync, migrationsFolder: string) {
-  const migrations = readMigrationFiles({ migrationsFolder });
-  if (!migrations.length) throw new Error('no packaged migrations in ' + migrationsFolder);
-  const journal = client
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
-    .get();
-  const packaged = new Map(migrations.map(({ name, hash }) => [name, hash]));
-  const applied = new Set<string>();
-  if (journal) {
-    for (const { name, hash } of client
-      .prepare('SELECT name, hash FROM __drizzle_migrations')
-      .all()) {
-      if (typeof name !== 'string' || !packaged.has(name)) continue;
-      if (hash !== packaged.get(name)) throw new Error('migration checksum mismatch for ' + name);
-      applied.add(name);
-    }
-  }
-  return migrations.filter((migration) => !applied.has(migration.name));
-}
 
 class SqliteDatabase {
   readonly path: string;
@@ -272,6 +253,75 @@ class SqliteDatabase {
     }
   }
 
+  private pendingMigrations(client: DatabaseSync) {
+    const migrations = readMigrationFiles({ migrationsFolder: this.migrationsFolder });
+    if (!migrations.length) throw new Error('no packaged migrations in ' + this.migrationsFolder);
+    const journal = client
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
+      .get();
+    const packaged = new Map(migrations.map(({ name, hash }) => [name, hash]));
+    const applied = new Set<string>();
+    if (journal) {
+      for (const { name, hash } of client
+        .prepare('SELECT name, hash FROM __drizzle_migrations')
+        .all()) {
+        if (typeof name !== 'string' || !packaged.has(name))
+          throw new AgentSystemLifecycleError(
+            this.component,
+            this.component + '-unknown-migration',
+            'unknown applied migration ' +
+              String(name) +
+              '; use an Agent System version that includes it',
+          );
+        if (hash !== packaged.get(name))
+          throw new AgentSystemLifecycleError(
+            this.component,
+            this.component + '-checksum-mismatch',
+            'migration checksum mismatch for ' + name,
+          );
+        applied.add(name);
+      }
+    }
+    return migrations.filter((migration) => !applied.has(migration.name));
+  }
+
+  private checkIntake(client: DatabaseSync) {
+    if (this.component !== 'agent-storage') return;
+    const tables = client
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('intake_state', 'intake_records')",
+      )
+      .all();
+    if (!tables.length) return;
+    const hasHeader = tables.some(({ name }) => name === 'intake_state');
+    // The first schema had only the record table. An empty table can safely catch up.
+    const invalid = hasHeader
+      ? client
+          .prepare(
+            `
+          SELECT scope FROM intake_state
+          WHERE CASE WHEN json_valid(value) THEN
+            json_type(value, '$.scope') IS NOT 'text' OR json_extract(value, '$.scope') IS NOT scope
+          ELSE 1 END
+          UNION ALL
+          SELECT scope FROM intake_records AS r
+          WHERE NOT EXISTS (SELECT 1 FROM intake_state AS h WHERE h.scope = r.scope)
+             OR CASE WHEN json_valid(value) THEN
+               json_type(value, '$.scope') IS NOT 'text' OR json_extract(value, '$.scope') IS NOT scope
+               OR json_type(value, '$.id') IS NOT 'text' OR json_extract(value, '$.id') IS NOT id
+             ELSE 1 END
+          LIMIT 1`,
+          )
+          .get()
+      : client.prepare('SELECT scope FROM intake_records LIMIT 1').get();
+    if (invalid)
+      throw new AgentSystemLifecycleError(
+        this.component,
+        'intake-state-invalid',
+        'intake-state-invalid in scope ' + invalid.scope,
+      );
+  }
+
   async inspect(): Promise<AgentSystemLifecycleFinding> {
     const component = this.component;
     const remediation = 'run Agent System install';
@@ -292,7 +342,8 @@ class SqliteDatabase {
       }
       const client = connection.db.$client;
       try {
-        const pending = pendingMigrations(client, this.migrationsFolder);
+        const pending = this.pendingMigrations(client);
+        this.checkIntake(client);
         if (pending.length)
           return {
             component,
@@ -319,7 +370,10 @@ class SqliteDatabase {
     } catch (error) {
       return {
         component,
-        code: component + '-inspection-failed',
+        code:
+          error instanceof AgentSystemLifecycleError
+            ? error.code
+            : component + '-inspection-failed',
         status: 'blocked',
         message:
           'cannot inspect `' +
@@ -339,7 +393,7 @@ class SqliteDatabase {
     });
     const { db, empty } = await this.connect(true);
     try {
-      const pending = pendingMigrations(db.$client, this.migrationsFolder);
+      const pending = this.pendingMigrations(db.$client);
       if (pending.length) {
         await this.prepareMigration?.(
           pending.map((m) => m.name),
@@ -348,9 +402,10 @@ class SqliteDatabase {
         // Hold SQLite's writer lock across Drizzle's journal read and its own transaction.
         // Two agents can install the same installation database at the same time.
         db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
-        if (pendingMigrations(db.$client, this.migrationsFolder).length)
-          migrate(db, { migrationsFolder: this.migrationsFolder });
-      }
+        const remaining = this.pendingMigrations(db.$client);
+        this.checkIntake(db.$client);
+        if (remaining.length) migrate(db, { migrationsFolder: this.migrationsFolder });
+      } else this.checkIntake(db.$client);
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,

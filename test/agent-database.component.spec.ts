@@ -132,6 +132,8 @@ describe('agent database', () => {
       ]) {
         db.exec(damage);
         const before = db.prepare('SELECT * FROM intake_records').all();
+        assert.equal((await agent.inspect()).status, 'blocked');
+        await assert.rejects(agent.install(), /intake-state-invalid.*same-scope/);
         await assert.rejects(agent.readIntake(state.scope), { code: 'intake-state-invalid' });
         await assert.rejects(saveIntake(agent, state), { code: 'intake-state-invalid' });
         assert.deepEqual(db.prepare('SELECT * FROM intake_records').all(), before);
@@ -150,7 +152,7 @@ describe('agent database', () => {
     }
   });
 
-  it('should block inspection and install when applied sql differs from the package', async () => {
+  it('should block inspection and install for unknown migrations and checksum mismatches', async () => {
     for (const [owner, chain, filename] of [
       ['agent', 'migrations', 'agents/receiver.sqlite'],
       ['installation', 'installation-migrations', 'instance/agent-system.sqlite'],
@@ -162,16 +164,27 @@ describe('agent database', () => {
       await installed.install();
       const db = new DatabaseSync(join(root, filename));
       try {
-        db.prepare('UPDATE __drizzle_migrations SET hash=? WHERE name=?').run('altered', first!);
-        const schema = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
-        const history = db.prepare('SELECT * FROM __drizzle_migrations').all();
-        for (const store of [installed, bind(root, 'receiver')[owner]]) {
-          const inspection = await store.inspect();
-          assert.equal(inspection.status, 'blocked');
-          assert.ok(inspection.message.includes('checksum mismatch for ' + first));
-          await assert.rejects(store.install(), /migration checksum mismatch/);
-          assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
-          assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), schema);
+        for (const [name, hash, diagnostic] of [
+          ['unpackaged', 'future', /unknown applied migration.*unpackaged/],
+          [first!, 'altered', /migration checksum mismatch/],
+        ] as const) {
+          if (name === first)
+            db.prepare('UPDATE __drizzle_migrations SET hash=? WHERE name=?').run(hash, name);
+          else
+            db.prepare(
+              'INSERT INTO __drizzle_migrations (name, hash, created_at) VALUES (?, ?, ?)',
+            ).run(name, hash, Date.now());
+          const schema = db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
+          const history = db.prepare('SELECT * FROM __drizzle_migrations').all();
+          for (const store of [installed, bind(root, 'receiver')[owner]]) {
+            const inspection = await store.inspect();
+            assert.equal(inspection.status, 'blocked');
+            assert.match(inspection.message, diagnostic);
+            await assert.rejects(store.install(), diagnostic);
+            assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+            assert.deepEqual(db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all(), schema);
+          }
+          if (name !== first) db.prepare('DELETE FROM __drizzle_migrations WHERE name=?').run(name);
         }
       } finally {
         db.close();
@@ -751,6 +764,16 @@ describe('agent database', () => {
           value.id,
           JSON.stringify(value),
         );
+      db.prepare("UPDATE intake_records SET id='wrong-key' WHERE id='z'").run();
+      const history = db.prepare('SELECT * FROM __drizzle_migrations').all();
+      const before = db.prepare('SELECT * FROM intake_records').all();
+      const inspection = await agent.inspect();
+      assert.equal(inspection.status, 'blocked');
+      assert.ok(inspection.message.includes(scope));
+      await assert.rejects(agent.install(), /intake-state-invalid/);
+      assert.deepEqual(db.prepare('SELECT * FROM __drizzle_migrations').all(), history);
+      assert.deepEqual(db.prepare('SELECT * FROM intake_records').all(), before);
+      db.prepare("UPDATE intake_records SET id='z' WHERE id='wrong-key'").run();
       await agent.install();
       assert.deepEqual(await agent.readIntake(scope), { ...header, records: entries });
       assert.deepEqual(await agent.readDispatch(scope), { ...dispatch, records: saved });
