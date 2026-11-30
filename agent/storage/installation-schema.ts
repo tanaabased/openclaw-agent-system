@@ -5,6 +5,7 @@ import type {
   AssignmentClaimState,
 } from '../tasks/dispatch/assignment-claim-store.ts';
 import type { SidebarState } from '../codex-sidebar-journal.ts';
+import type { GoogleActivationReceipt } from '../../tools/google/store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 
 export const instances = sqliteTable(
@@ -50,6 +51,12 @@ export const replyPublications = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.publisher, table.target] })],
 );
+
+// A GoG home can have only one active agent within an installation.
+export const googleActivations = sqliteTable('google_activations', {
+  home: text().primaryKey(),
+  value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
+});
 
 // Codex schedules belong to the installation that manages their native definitions.
 export { automationRegistrations, automationState } from './schema.ts';

@@ -321,6 +321,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   });
   const googleCapability = createGoogleCapability({
     ...capabilityDependencies,
+    ...storage,
     environmentService: lifecycleEnvironmentService,
     privateStateRoot,
   });

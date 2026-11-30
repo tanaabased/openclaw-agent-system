@@ -7,6 +7,15 @@ check the [host versions](#minimum-version-changes), migrate any
 [GitHub repository rules](#github-workflow-configuration), and review your
 [automation model defaults](#automation-model-defaults).
 
+## GoG activation receipts
+
+After upgrading, run `openclaw agent-system install` for each GoG-enabled agent before
+using managed GoG commands. Install verifies matching credential generations and
+moves their activation receipts from `current.json` into Agent System storage.
+OAuth files, keyrings, and GoG configuration stay in their existing homes. Existing
+working credentials need no new OAuth consent. If import fails before commit, keep
+`current.json` and its credential generation in place, then retry Install.
+
 ## Automation model defaults
 
 Prompt automations now inherit `models.default` when configured. Review effective
