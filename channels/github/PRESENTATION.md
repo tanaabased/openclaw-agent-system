@@ -161,7 +161,7 @@ Use actual findings in reports and never reuse this example URL for enrollment.
 Use one compact card for the outcome of an intake check:
 
 - **📥 Information:** issue assignment and issue pickup scan outcomes, pending assignments, or intake recovery.
-- **✨ Update:** an available automation update, including a required update that pauses intake.
+- **✨ Update:** an optional automation update or required update that blocks work.
 - **⚠️ Warning:** an intake action is needed or a temporary provider delay.
 - **❌ Error:** intake or preparation could not complete.
 
@@ -173,7 +173,7 @@ Reserve `intake-activation-required` for initial setup. An existing intake autom
 that needs reconciliation uses `intake-automation-update-required`:
 
 ```markdown
-> ## ✨ UPDATE AVAILABLE
+> ## ✨ UPDATE REQUIRED
 >
 > - **What happened:** Your intake automation needs an update. New intake is paused until it’s applied. Existing chats and work are retained.
 > - **Next step:** Run Agent System Install to apply the update and resume intake.

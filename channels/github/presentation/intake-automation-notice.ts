@@ -7,7 +7,7 @@ export default function intakeAutomationNotice(code: string, automationId?: stri
     return {
       severity: 'warning' as const,
       emoji: '✨',
-      title: 'Update available',
+      title: automationId ? 'Update available' : 'Update required',
       summary: automationId
         ? `${prefix}${automationId}${suffix}`
         : 'Your intake automation needs an update. New intake is paused until it’s applied. Existing chats and work are retained.',

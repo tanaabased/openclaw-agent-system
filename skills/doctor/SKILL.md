@@ -72,6 +72,12 @@ Omit the matching model from the drift example. OpenClaw keeps its
 component/status/details table and wrapping; standalone Codex uses readable chat,
 without terminal padding or ANSI formatting. Saved settings do not prove execution.
 
+When findings include structured `storageMigration` evidence, show one
+**✨ UPDATE REQUIRED** card before normal Doctor results. Name each database and
+pending migration, then direct the operator to Agent System Install. Preserve
+independent findings and mark deferred checks as waiting. Do not run another
+automation inspection if setup already marked it as waiting for migration.
+
 ### OpenClaw
 
 1. Call `agent_system_doctor` with `{"timeoutMs":600000}` for a ten-minute OpenClaw-hosted Codex tool-call budget. Do not supply an agent id, workspace override, or repair option. Approval and setup-command deadlines remain separate.
@@ -89,7 +95,7 @@ without terminal padding or ANSI formatting. Saved settings do not prove executi
 6. If the newest context exposes `automationRuntime`, discover the native automation tools, call `list_projects` and `list_threads`, and read any explicitly declared thread targets with `read_thread`. Invoke that trusted prefix with `inspect --plugin-data <pluginData>` (or `list --plugin-data <pluginData>` for a requested declared/native inventory) and send `{}` through standard input; the runtime reads the completed native lookup results from this turn. Report the deterministic findings, pending recovery, and unsupported settings. For `automation-thread-replacement-required`, explain that Install creates a fresh intake coordinator without resetting issue tracking; Doctor does not create or unarchive it. Report `automation-thread-host-access-required` as a native host-access blocker without exposing captured stderr. Chat permissions are verified at creation; the read-only native interface does not expose their current values. Native approval review still controls each scheduled action; saved settings never establish unattended execution. Never call prepare, acknowledge, cancel, Install, or a native mutation from Doctor. A saved-state read/schema failure is an inspection error, not an empty scheduler.
 7. Use the setup result's `intake` field to report admitted issues, assigning actors and event IDs, baseline/checkpoint, and blockers. Do not repeat inspection, run a scan, or infer current GitHub authorization from old evidence.
 8. State that standalone Codex inspected its binding, manifest, applicable setup checks, and supported saved automation definitions. Saved settings do not prove execution; execution and delivery telemetry remain unavailable. OpenClaw-owned lifecycle state remains unassessed. Report unavailable sidebar placement once, separately from the checks that completed. Prefer the automation inspection with native sidebar evidence over an earlier setup result without it. Do not recommend Install for an unavailable check alone.
-9. Present exactly one `🩺 DOCTOR REPORT` blockquote. Apply this format even when an earlier step stops the inspection; show what was blocked and which areas were not inspected. Start with the overall result. Use status icons and the sentence-case headings `Workspace`, `Automations`, and `Issue intake and pickup`. Keep all applicable findings and inspection limits inside their respective sections, including outstanding warnings. Distinguish uninspected areas from healthy ones. Use this same card when Install calls Doctor; never merge it into the Install card.
+9. Present one `🩺 DOCTOR REPORT` blockquote after any required storage update card. Apply this format even when an earlier step stops the inspection; show what was blocked and which areas were not inspected. Start with the overall result. Use status icons and the sentence-case headings `Workspace`, `Automations`, and `Issue intake and pickup`. Keep all applicable findings and inspection limits inside their respective sections, including outstanding warnings. Distinguish uninspected areas from healthy ones. Use this same card when Install calls Doctor; never merge it into the Install card.
 
 ## Checkpoints
 

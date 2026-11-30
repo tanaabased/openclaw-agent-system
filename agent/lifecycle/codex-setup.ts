@@ -3,7 +3,7 @@ import { inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation from '../storage/codex-storage.ts';
 import { upgradeCodexConfiguration } from '../codex-configuration.ts';
-import { storageLifecycles } from '../storage/storage-lifecycle.ts';
+import { pendingStorageMigration, storageLifecycles } from '../storage/storage-lifecycle.ts';
 import { delimiter } from 'node:path';
 import { codexInstanceStore } from '../tasks/dispatch/codex-assignment-claims.ts';
 import instanceIdentity from '../identity/instance-identity.ts';
@@ -281,17 +281,35 @@ export async function inspectCodexSetup(
     context.manifest.github?.notifications,
     'codex',
   );
-  const intake = await inspectCodexIntake(pluginData, dependencies);
-  const launcher = await inspectCodexLauncher();
   const databaseFindings = (
     await Promise.all(storage.map((database) => database.inspect(context)))
   ).flat();
+  const migration = databaseFindings.find(pendingStorageMigration);
+  const intake = migration
+    ? {
+        version: 1,
+        status: 'blocked',
+        code: migration.code,
+        remediation: migration.remediation,
+        baselineAt: null,
+        checkpoint: null,
+        blocker: null,
+        records: [],
+        storage: undefined,
+      }
+    : await inspectCodexIntake(pluginData, dependencies);
+  const launcher = await inspectCodexLauncher();
   const blockedSchedule = databaseFindings.find(
     (f) =>
       f.code === 'automation-ownership-invalid' ||
       f.code === 'automation-thread-ownership-invalid' ||
       f.code === 'automation-storage-source-missing',
   );
+  const scheduleMigrationCode = databaseFindings.some(({ storageMigration }) =>
+    storageMigration?.pending.some((name) => name.endsWith('_retire-installation-schedules')),
+  )
+    ? 'automation-storage-migration-pending'
+    : migration?.code;
   return {
     status: 'inspected' as const,
     agentId: selected.agentId,
@@ -302,7 +320,16 @@ export async function inspectCodexSetup(
       launcher,
       ...(await codexShimFinding(pluginData, context.manifest, launcher)),
       ...(await opFindings(pluginData, dependencies)),
-      ...(await inspectCodexPickup(pluginData, dependencies)),
+      ...(migration
+        ? [
+            {
+              component: 'issue-pickup',
+              status: 'blocked' as const,
+              code: migration.code,
+              message: 'Issue pickup readiness is waiting for Agent System Install.',
+            },
+          ]
+        : await inspectCodexPickup(pluginData, dependencies)),
       ...(intake.storage && intake.storage.level !== 'normal'
         ? [
             {
@@ -319,28 +346,31 @@ export async function inspectCodexSetup(
         component: environmentExport.id,
       })),
       ...databaseFindings,
-      ...(await instanceIdentity(codexInstanceStore(pluginData)).inspect!(context)).map(
-        (finding) => ({ ...finding, component: 'instance-identity' }),
-      ),
+      ...(migration
+        ? []
+        : (await instanceIdentity(codexInstanceStore(pluginData)).inspect!(context)).map(
+            (finding) => ({ ...finding, component: 'instance-identity' }),
+          )),
       ...notificationDiagnostics.map<AgentSystemLifecycleFinding>((diagnostic) => ({
         component: 'github-notifications',
         ...diagnostic,
       })),
     ],
-    automations: blockedSchedule
-      ? blockedScheduleInspection(blockedSchedule.code)
-      : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
-          doctor: true,
-        }).catch((error: unknown) => {
-          if (
-            !(error instanceof Error) ||
-            !('code' in error) ||
-            (error.code !== 'automation-storage-migration-pending' &&
-              error.code !== 'automation-storage-source-missing')
-          )
-            throw error;
-          return blockedScheduleInspection(error.code);
-        }),
+    automations:
+      blockedSchedule?.code || scheduleMigrationCode
+        ? blockedScheduleInspection(blockedSchedule?.code ?? scheduleMigrationCode!)
+        : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
+            doctor: true,
+          }).catch((error: unknown) => {
+            if (
+              !(error instanceof Error) ||
+              !('code' in error) ||
+              (error.code !== 'automation-storage-migration-pending' &&
+                error.code !== 'automation-storage-source-missing')
+            )
+              throw error;
+            return blockedScheduleInspection(error.code);
+          }),
   };
 }
 
