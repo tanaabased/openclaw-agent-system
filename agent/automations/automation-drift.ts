@@ -50,7 +50,7 @@ function installedCommandContext(
 export function commandConfigurationMatches(
   job: ResolvedAutomation,
   context: AutomationProjectionContext,
-  native: NativeAutomation,
+  native: Pick<NativeAutomation, 'payload' | 'schedule'>,
   hash: string,
 ): boolean {
   return (
