@@ -5,6 +5,7 @@ import type {
   AssignmentClaimState,
 } from '../tasks/dispatch/assignment-claim-store.ts';
 import type { SidebarState } from '../codex-sidebar-journal.ts';
+import type { GoogleActivationReceipt } from '../../tools/google/store.ts';
 
 export const instances = sqliteTable(
   'instances',
@@ -71,3 +72,9 @@ export const replyPublications = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.publisher, table.target] })],
 );
+
+// Each GoG home can have only one active agent within an installation.
+export const googleActivations = sqliteTable('google_activations', {
+  home: text().primaryKey(),
+  value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
+});
