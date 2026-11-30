@@ -18,6 +18,8 @@ import {
   resetRow,
   resourceRow,
 } from './recovery-rows.ts';
+import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
+import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
 import { draftSchema, type ReplyDraft } from '../tasks/feedback/reply-store.ts';
 import {
   notificationResetSchema,
@@ -114,6 +116,75 @@ import {
   type AgentSystemLifecycleFinding,
   type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
+
+/** Inspect the same per-conversation collection as DirectEntryStore, on either side of batch 3. */
+function checkDirectEntries(client: DatabaseSync) {
+  const { scope, kind, id, value } = directEntries;
+  const rawValue = sql<string>`${value}`;
+  drizzle({ client }).transaction((tx) => {
+    const extracted = client
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('direct_entries') WHERE name='implementation_target'",
+      )
+      .get();
+    for (const group of tx.selectDistinct({ scope, kind }).from(directEntries).all()) {
+      const key = and(eq(scope, group.scope), eq(kind, group.kind));
+      // Decode JSON after reading the key so malformed payloads retain an actionable diagnostic.
+      const rows: (
+        | { id: string; value: string }
+        | (Omit<AgentRows['directEntries'], 'value'> & { value: string })
+      )[] = extracted
+        ? tx
+            .select({ ...getTableColumns(directEntries), value: rawValue })
+            .from(directEntries)
+            .where(key)
+            .orderBy(id)
+            .all()
+        : tx.select({ id, value: rawValue }).from(directEntries).where(key).orderBy(id).all();
+      function invalid(rowId: string, field: string): never {
+        throw new AgentSystemLifecycleError(
+          'agent-storage',
+          group.kind + '-state-invalid',
+          `direct_entries (scope=${group.scope}, kind=${group.kind}, id=${rowId}) has invalid ${field}`,
+        );
+      }
+      const schema =
+        group.kind === 'implementation' ? implementationEntriesSchema : retirementEntriesSchema;
+      const entries = rows.map((row) => {
+        if (group.kind !== 'implementation' && group.kind !== 'native-retirement')
+          invalid(row.id, 'kind');
+        let payload;
+        try {
+          payload = JSON.parse(row.value);
+        } catch {
+          return invalid(row.id, 'JSON');
+        }
+        const identity = group.kind === 'implementation' ? 'id' : 'digest';
+        if (!('implementationTarget' in row)) {
+          if (payload?.[identity] !== row.id) invalid(row.id, identity);
+          return payload;
+        }
+        try {
+          return directValue({ ...row, value: payload });
+        } catch {
+          const retained = group.kind === 'implementation' ? 'checkout' : 'source';
+          return invalid(row.id, payload?.[retained] === undefined ? retained : 'stored columns');
+        }
+      });
+      if (!Value.Check(schema, entries)) {
+        const error = Value.Errors(schema, entries)[0]!;
+        const [, index, ...path] = error.instancePath.split('/');
+        if (error.keyword === 'required') path.push(...error.params.requiredProperties);
+        if (error.keyword === 'maxItems')
+          invalid(
+            rows[error.params.limit]!.id,
+            `entry count (maximum ${error.params.limit} per scope and kind)`,
+          );
+        invalid(rows[Number(index) || 0]!.id, path.join('.') || error.keyword);
+      }
+    }
+  });
+}
 
 // Check the complete legacy records before splitting them. The runtime validators also cover
 // retained receipts and recovery payloads that SQLite would otherwise copy without inspecting.
@@ -369,29 +440,7 @@ class SqliteDatabase {
         .all()
         .map(({ name }) => name),
     );
-    if (tables.has('direct_entries')) {
-      // Both schemas retain these fields in JSON. Check them even after batch 3 is recorded.
-      const invalid = client
-        .prepare(
-          `
-        SELECT scope, kind, id,
-               CASE kind WHEN 'implementation' THEN 'checkout' ELSE 'source' END AS required
-        FROM direct_entries
-        WHERE kind IN ('implementation', 'native-retirement') AND
-          CASE WHEN json_valid(value) THEN
-            CASE kind WHEN 'implementation' THEN json_type(value, '$.checkout') IS NOT 'object'
-                      ELSE json_type(value, '$.source') IS NOT 'text' END
-          ELSE 1 END
-        LIMIT 1`,
-        )
-        .get();
-      if (invalid)
-        throw new AgentSystemLifecycleError(
-          this.component,
-          invalid.kind + '-state-invalid',
-          `direct_entries (scope=${invalid.scope}, kind=${invalid.kind}, id=${invalid.id}) has missing or invalid ${invalid.required}`,
-        );
-    }
+    if (tables.has('direct_entries')) checkDirectEntries(client);
     for (const family of ['intake', 'dispatch'] as const) {
       const records = family + '_records';
       const headers = family + '_state';

@@ -934,7 +934,7 @@ describe('agent database', () => {
     };
     const source = { turnId: 'turn', inputId: 'input' };
     const implementation = {
-      id: 'impl',
+      id: 'a'.repeat(64),
       target: 'issue',
       repositoryId: 'repo',
       subjectId: 'subject',
@@ -970,18 +970,22 @@ describe('agent database', () => {
       insert.run('implementation', 'scope', implementation.id, JSON.stringify(implementation));
       insert.run('native-retirement', 'scope', retirement.digest, JSON.stringify(retirement));
       const checkDirectEntries = async () => {
-        for (const [kind, id, key] of [
-          ['implementation', implementation.id, 'checkout'],
-          ['native-retirement', retirement.digest, 'source'],
+        for (const [kind, id, key, damage] of [
+          ['implementation', implementation.id, 'checkout', "json_remove(value, '$.checkout')"],
+          [
+            'implementation',
+            implementation.id,
+            'checkout.revision',
+            "json_remove(value, '$.checkout.revision')",
+          ],
+          ['native-retirement', retirement.digest, 'source', "json_remove(value, '$.source')"],
+          ['native-retirement', retirement.digest, 'source', "json_set(value, '$.source', '')"],
         ] as const) {
           const get = () => a.prepare('SELECT value FROM direct_entries WHERE id=?').get(id)!.value;
           const original = get();
           assert(typeof original === 'string');
           const history = a.prepare('SELECT * FROM __drizzle_migrations').all();
-          a.prepare('UPDATE direct_entries SET value=json_remove(value, ?) WHERE id=?').run(
-            '$.' + key,
-            id,
-          );
+          a.prepare(`UPDATE direct_entries SET value=${damage} WHERE id=?`).run(id);
           const damaged = get();
           const finding = await pair.agent.inspect();
           assert.equal(finding.status, 'blocked');
@@ -1021,6 +1025,24 @@ describe('agent database', () => {
       assert.deepEqual(await pair.agent.readDirectEntries('scope', 'native-retirement'), [
         retirement,
       ]);
+      const conflictingReceipts = [retirement, { ...retirement, digest: 'second' }];
+      await pair.agent.saveDirectEntries('scope', 'native-retirement', conflictingReceipts, [
+        retirement,
+      ]);
+      await assert.rejects(
+        pair.agent.install(),
+        /scope=scope, kind=native-retirement, id=second.*maximum 1/,
+      );
+      assert.deepEqual(
+        await pair.agent.readDirectEntries('scope', 'native-retirement'),
+        conflictingReceipts,
+      );
+      await pair.agent.saveDirectEntries(
+        'scope',
+        'native-retirement',
+        [retirement],
+        conflictingReceipts,
+      );
       await pair.agent.saveDirectEntries(
         'scope',
         'implementation',
@@ -1032,8 +1054,9 @@ describe('agent database', () => {
         /entry-conflict/,
       );
       assert.equal(
-        a.prepare('SELECT implementation_target FROM direct_entries WHERE id=?').get('impl')
-          ?.implementation_target,
+        a
+          .prepare('SELECT implementation_target FROM direct_entries WHERE id=?')
+          .get(implementation.id)?.implementation_target,
         'new',
       );
       const [pickup] = (
