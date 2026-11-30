@@ -55,7 +55,7 @@ cd "$TMPDIR"
 node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$root/user-bin" --json | jq -e '.launcher.code == "launcher-ready"'
 binding_file=$("$root/user-bin/agent-system" binding inspect --json | jq -er 'select(.preview.manifest.agentId == "codex-example") | .path')
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked")'
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked") and any(.findings[]; .code == "agent-system-storage-migrations-pending")'
 export PATH="$root/user-bin:$PATH"
 test "$(command -v agent-system)" = "$root/user-bin/agent-system"
 NO_COLOR=1 agent-system --help | grep -F 'agent: codex-example'

@@ -142,6 +142,7 @@ export interface BoundStorage {
   installation: StorageDatabase &
     WorkflowRecords<InstallationRows> & {
       readCodexLauncher(): Promise<Omit<InstallationRows['codexLaunchers'], 'id'> | undefined>;
+      saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>): Promise<void>;
       saveAssignmentClaims(
         state: AssignmentClaimState,
         previous?: AssignmentClaimState,

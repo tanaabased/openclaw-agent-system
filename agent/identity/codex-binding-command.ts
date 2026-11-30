@@ -102,12 +102,7 @@ export async function codexBindingCommand(action: string, options: BindingOption
             const store = await codexLauncherStore(pluginData, manifest);
             const previous = await store.readCodexLauncher();
             const { finding, record } = await bindCodexLauncher(options.destination, previous);
-            if (record) {
-              await store.install();
-              await store.write([
-                { table: 'codexLaunchers', action: 'save', row: { id: 'launcher', ...record } },
-              ]);
-            }
+            if (record) await store.saveCodexLauncher(record);
             return finding;
           },
         );
