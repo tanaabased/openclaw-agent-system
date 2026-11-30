@@ -312,11 +312,7 @@ export async function inspectCodexSetup(
       f.code === 'automation-thread-ownership-invalid' ||
       f.code === 'automation-storage-source-missing',
   );
-  const scheduleMigrationCode = databaseFindings.some(({ storageMigration }) =>
-    storageMigration?.pending.some((name) => name.endsWith('_retire-installation-schedules')),
-  )
-    ? 'automation-storage-migration-pending'
-    : migration?.code;
+  const scheduleMigrationCode = migration?.code;
   return {
     status: 'inspected' as const,
     agentId: selected.agentId,
@@ -370,13 +366,7 @@ export async function inspectCodexSetup(
         : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
             doctor: true,
           }).catch((error: unknown) => {
-            if (
-              !(error instanceof Error) ||
-              !('code' in error) ||
-              (error.code !== 'automation-storage-migration-pending' &&
-                error.code !== 'automation-storage-source-missing')
-            )
-              throw error;
+            if (!(error instanceof AgentSystemLifecycleError)) throw error;
             return blockedScheduleInspection(error.code);
           }),
   };

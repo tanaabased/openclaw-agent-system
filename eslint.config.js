@@ -70,7 +70,7 @@ export default defineConfig([
       '{agent,api,channels,cli,core,credentials,environment,hooks,manifest,paths,tools,utils}/**/*.ts',
     ],
     ignores: [
-      'agent/storage/{backend,sqlite-backend,agent-database,sqlite-records,reply-publication,schema,installation-schema}.ts',
+      'agent/storage/{backend,sqlite-backend,sqlite-migrations,agent-database,sqlite-records,reply-publication,schema,installation-schema}.ts',
     ],
     rules: {
       'no-restricted-syntax': [

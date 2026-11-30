@@ -63,7 +63,7 @@ export type AgentSystemLifecycleFindingStatus =
 export interface AgentSystemLifecycleFinding extends AgentSystemLifecycleAutomationFacts {
   providerDiagnostic?: ProviderDiagnostic;
   sessionDispatchDiagnostic?: SessionDispatchDiagnostic;
-  storageMigration?: { database: string; pending: string[] };
+  storageMigration?: { database: string; pending: string[]; recoveryTag?: string };
   code: string;
   component: string;
   stepId?: string;

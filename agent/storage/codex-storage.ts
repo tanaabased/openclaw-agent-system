@@ -9,7 +9,7 @@ import { readBoundCodexWorkspace } from '../identity/codex-workspace-binding.ts'
 
 export function codexStoragePaths(pluginData: string) {
   return {
-    migrateCodexSchedules: true,
+    verifyCodexScheduleSource: true,
     agentRoot: join(pluginData, 'agent-system-storage'),
     installationRoot: resolve(pluginData, 'instance'),
     schemaRoot: fileURLToPath(new URL('../../agent/storage/', import.meta.url)),

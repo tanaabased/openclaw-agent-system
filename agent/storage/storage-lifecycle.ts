@@ -18,19 +18,30 @@ import type { IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 import type { StorageBackend } from '../../manifest/storage-schema.ts';
 import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
-import { bindAgentStore, bindInstallationStore, defaultStorageBackend } from './backend.ts';
+import {
+  bindAgentStore,
+  bindInstallationStore,
+  defaultStorageBackend,
+  listAgentStores,
+} from './backend.ts';
 
 export interface SqliteInstallation {
   agentRoot: string;
   installationRoot: string;
   schemaRoot: string;
-  migrateCodexSchedules?: boolean;
+  verifyCodexScheduleSource?: boolean;
   readInstallationBackend?(): Promise<StorageBackend | undefined>;
   readAgentBackend?(agentId: string): Promise<StorageBackend | undefined>;
 }
 
 export function pendingStorageMigration(finding: AgentSystemLifecycleFinding): boolean {
   return finding.storageMigration !== undefined;
+}
+
+export function storageMigrationNotice(code?: string) {
+  return /^(agent-storage|agent-system-storage)-(migrations-pending|pilot-recovery-required)$/u.test(
+    code ?? '',
+  );
 }
 
 export interface StorageSchema {
@@ -40,7 +51,7 @@ export interface StorageSchema {
 
 export async function requireCurrentStorage(store: StorageSchema): Promise<void> {
   const finding = await store.inspect(true);
-  if (pendingStorageMigration(finding))
+  if (pendingStorageMigration(finding) || finding.status === 'blocked')
     throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
 }
 
@@ -151,8 +162,6 @@ export interface BoundStorage {
         scope: string,
         change: SidebarPlacementChange,
       ): Promise<SidebarChange['result']>;
-      scheduleCutoverPending(): Promise<boolean>;
-      checkCodexScheduleCutover(): Promise<void>;
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;
     };
@@ -184,10 +193,40 @@ export function storageLifecycles(
   const installation = storageSchemaLifecycle('agent-system-storage', () =>
     bindInstallationStore({ sqliteInstallation: location }),
   );
+  const agent = storageSchemaLifecycle('agent-storage', ({ manifest }) =>
+    bindAgentStore(manifest.agent.id, location, manifest.storage?.backend),
+  );
   return [
-    storageSchemaLifecycle('agent-storage', ({ manifest }) =>
-      bindAgentStore(manifest.agent.id, location, manifest.storage?.backend),
-    ),
+    {
+      ...agent,
+      async reconcile(context: AgentSystemLifecycleContext) {
+        // An earlier pilot recovery build cannot open a database whose journal
+        // has already been replaced. Verify the other database before cutting over.
+        const shared = await bindInstallationStore({ sqliteInstallation: location });
+        const finding = await shared.inspect(true);
+        if (finding.status === 'blocked')
+          throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
+        const pending: StorageSchema[] = [];
+        if (location.verifyCodexScheduleSource) {
+          // Standalone Codex reads schedule ownership from every local agent database.
+          // Catch those databases up in the same Install before that lookup resumes.
+          for await (const owner of listAgentStores(location)) {
+            if (owner.agentId === context.manifest.agent.id) continue;
+            const inspection = await owner.agent.inspect(true);
+            if (inspection.status === 'blocked')
+              throw new AgentSystemLifecycleError(
+                inspection.component,
+                inspection.code,
+                inspection.message,
+              );
+            if (pendingStorageMigration(inspection)) pending.push(owner.agent);
+          }
+        }
+        const result = await agent.reconcile(context);
+        for (const owner of pending) result.outcomes.push(await owner.install());
+        return result;
+      },
+    },
     {
       ...installation,
       async reconcile(context: AgentSystemLifecycleContext) {

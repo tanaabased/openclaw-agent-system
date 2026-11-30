@@ -6,6 +6,7 @@ import { Value } from 'typebox/value';
 import codexStorageLocation, { codexPickupStore } from '../storage/codex-storage.ts';
 import automationLedgerStorage from '../storage/automation-backend.ts';
 import { bindStorage, listAgentStores } from '../storage/backend.ts';
+import { requireCurrentStorage } from '../storage/storage-lifecycle.ts';
 import {
   issuePickupAutomationId,
   issuePickupConfigurationCode,
@@ -67,7 +68,8 @@ export async function readCodexAutomationSnapshot(
     location,
     bound.manifest.storage?.backend,
   );
-  await installation.checkCodexScheduleCutover();
+  await requireCurrentStorage(installation);
+  await requireCurrentStorage(agent);
   const retained: { ledger: Ledger; agent: typeof agent }[] = [];
   const currentScope = automationHash({
     runtime: 'codex',
@@ -76,6 +78,7 @@ export async function readCodexAutomationSnapshot(
     agentId: bound.manifest.agent.id,
   });
   for await (const owner of listAgentStores(location)) {
+    if (owner.agentId !== bound.manifest.agent.id) await requireCurrentStorage(owner.agent);
     const headers = await owner.agent.listScheduleOwners();
     for (const { scope, savedScope, version, codexHome: home, workspace, agentId } of headers) {
       const header = {
