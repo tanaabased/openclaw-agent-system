@@ -1,3 +1,4 @@
+import { pickupValue } from './storage/local-operation-rows.ts';
 import { IntakeError } from '../channels/github/intake/record-store.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -44,16 +45,12 @@ export default class IssuePickupEnrollmentStore {
     private readonly sqlite: { agentId: string; agent: BoundStorage['agent'] },
   ) {}
 
-  async read() {
+  async read(key: { runtime?: 'codex' | 'openclaw'; scope?: string } = {}) {
     const { agent, agentId } = this.sqlite;
-    const { pickupEnrollments } = await agent.read({ pickupEnrollments: {} });
-    const records = pickupEnrollments.map(({ runtime, scope, value }) => {
-      if (
-        !Value.Check(recordSchema, value) ||
-        value.enrollment.agentId !== agentId ||
-        value.enrollment.scope !== scope ||
-        value.enrollment.runtime !== runtime
-      )
+    const { pickupEnrollments } = await agent.read({ pickupEnrollments: key });
+    const records = pickupEnrollments.map((row) => {
+      const value = pickupValue(row);
+      if (!Value.Check(recordSchema, value) || value.enrollment.agentId !== agentId)
         throw new IntakeError('issue-pickup-enrollment-invalid');
       return value;
     });
@@ -102,9 +99,7 @@ export default class IssuePickupEnrollmentStore {
 
   async inspect(policy: GitHubNotificationPolicy, runtime: 'codex' | 'openclaw', scope: string) {
     const identity = await this.owner();
-    const matches = (await this.read()).records.filter(
-      (record) => record.enrollment.scope === scope && record.enrollment.runtime === runtime,
-    );
+    const { records: matches } = await this.read({ runtime, scope });
     if (matches.length !== 1) throw new IntakeError('issue-pickup-activation-required');
     const record = matches[0]!;
     if (

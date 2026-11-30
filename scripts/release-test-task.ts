@@ -592,6 +592,57 @@ try {
     assert.equal(repaired.launcher.code, 'launcher-ready');
     assert.deepEqual(repaired.binding, JSON.parse(binding.output).binding);
 
+    // Exercise the installed command and generated shim together, including host PATH
+    // lookup when the shim has the same name as its target.
+    const declaration = [
+      'schema-version: 1',
+      'agent: {id: example}',
+      'environment: {set: {SELECTED: fixture, PRIVATE: unrelated}}',
+      'tools: {site-cli: {executable: site-cli, environment: [SELECTED]}}',
+    ].join('\n');
+    const manifestPath = join(workspace, 'agent.yaml');
+    await writeFile(manifestPath, declaration);
+    await writeFile(
+      join(bin, 'site-cli'),
+      [
+        '#!/bin/sh',
+        'test "$SELECTED" = fixture && test -z "$PRIVATE" || exit 8',
+        'printf "%s\\n" "$@"',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const shimDirectory = join(data, 'declared-bin');
+    const shim = join(shimDirectory, 'site-cli');
+    assert.ok(
+      (await inspect()).findings.some(
+        (finding: { code: string }) => finding.code === 'declared-shims-drift',
+      ),
+    );
+    await assert.rejects(access(shim));
+    await run(cli, ['install', '--non-interactive', '--json'], options);
+    const shell = {
+      ...options,
+      env: {
+        ...options.env,
+        PATH: shimDirectory + ':' + options.env.PATH,
+        CODEX_HOME: join(home, 'other-profile'),
+      },
+    };
+    for (const cwd of [workspace, temporaryRoot]) {
+      for (const executable of ['site-cli', shim]) {
+        assert.equal(
+          (await run(executable, ['--help', '--', 'two words', ''], { ...shell, cwd })).output,
+          '--help\n--\ntwo words\n\n',
+        );
+      }
+    }
+    await writeFile(manifestPath, 'schema-version: 1\nagent: {id: example}\n');
+    await assert.rejects(run(shim, [], shell), /declared tool is unavailable/iu);
+    await run(cli, ['install', '--non-interactive', '--json'], options);
+    await assert.rejects(access(shim));
+    await writeFile(manifestPath, declaration);
+    await run(cli, ['install', '--non-interactive', '--json'], options);
+
     const upgraded = join(cache, 'next-version');
     await mkdir(join(upgraded, '.codex-plugin'), { recursive: true });
     await writeFile(
@@ -603,6 +654,7 @@ try {
     await select('next-version');
     await rm(join(cache, manifest.version));
     assert.equal((await run(cli, ['--version'], options)).output.trim(), 'upgraded');
+    assert.equal((await run(shim, ['unchanged-shim'], shell)).output.trim(), 'upgraded');
   });
 
   await check(

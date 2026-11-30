@@ -1,3 +1,4 @@
+import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declared-shims.ts';
 import { inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation from '../storage/codex-storage.ts';
@@ -10,7 +11,10 @@ import instanceIdentity from '../identity/instance-identity.ts';
 import { inspectCodexIntake } from '../codex-intake.ts';
 import { inspectCodexPickup } from '../automations/codex-pickup-readiness.ts';
 import { inspectCodexAutomations } from '../automations/codex-automations.ts';
-import type { CodexAutomationInputs } from '../automations/codex-automation-plan.ts';
+import type {
+  CodexAutomationInputs,
+  CodexAutomationPlan,
+} from '../automations/codex-automation-plan.ts';
 import runCodexSetupProcess from '../codex-process-runner.ts';
 import {
   inspectCodexWorkspaceBinding,
@@ -93,9 +97,9 @@ function unavailable(inspection: CodexWorkspaceBindingInspection): never {
   throw new CodexSetupError('codex-setup-unavailable', 'Codex setup is unavailable.');
 }
 
-async function snapshot(
+export async function codexBindingSnapshot(
   pluginData: string,
-  inspectBinding: typeof inspectCodexWorkspaceBinding,
+  inspectBinding = inspectCodexWorkspaceBinding,
 ): Promise<CodexSetupSnapshot> {
   const inspection = await inspectBinding(pluginData);
   if (
@@ -117,7 +121,7 @@ async function snapshot(
   };
 }
 
-function sameSnapshot(left: CodexSetupSnapshot, right: CodexSetupSnapshot): boolean {
+export function sameBindingSnapshot(left: CodexSetupSnapshot, right: CodexSetupSnapshot): boolean {
   return (
     left.agentId === right.agentId &&
     left.bindingPath === right.bindingPath &&
@@ -128,13 +132,47 @@ function sameSnapshot(left: CodexSetupSnapshot, right: CodexSetupSnapshot): bool
   );
 }
 
+/** Resolve through this profile's enrollment, preserving shared environment precedence. */
+export async function resolveCodexSelectedEnvironment(
+  pluginData: string,
+  selected: CodexSetupSnapshot,
+  names: ReadonlySet<string>,
+  dependencies: CodexSetupDependencies,
+  signal?: AbortSignal,
+) {
+  const manifest = selected.manifest.manifest;
+  const environment = manifest.environment;
+  const credential = await codexOpCredential(pluginData, dependencies.op);
+  return resolveWorkspaceEnvironment(
+    {
+      ...manifest,
+      environment: {
+        ...environment,
+        required: environment?.required?.filter((name) => names.has(name)),
+        set: Object.fromEntries(
+          Object.entries(environment?.set ?? {}).filter(([name]) => names.has(name)),
+        ),
+      },
+    },
+    selected.workspaceDir,
+    {
+      hostEnvironment: dependencies.baseEnvironment ?? process.env,
+      ...(credential && {
+        opEnvironmentService: {
+          load: () => credential.loadBindingEnvironment(selected.manifestDigest, names, signal),
+        },
+      }),
+    },
+  );
+}
+
 async function runtime(
   pluginData: string,
   signal: AbortSignal | undefined,
   dependencies: CodexSetupDependencies,
 ) {
   const inspectBinding = dependencies.inspectBinding ?? inspectCodexWorkspaceBinding;
-  const selected = await snapshot(pluginData, inspectBinding);
+  const selected = await codexBindingSnapshot(pluginData, inspectBinding);
   const baseEnvironment = dependencies.baseEnvironment ?? process.env;
   const run = createSetupCommandRunner({
     baseEnvironment,
@@ -165,8 +203,8 @@ async function runtime(
     runtime: 'codex' as const,
     ...(signal === undefined ? {} : { signal }),
     async assertCurrent() {
-      const current = await snapshot(pluginData, inspectBinding);
-      if (!sameSnapshot(selected, current)) {
+      const current = await codexBindingSnapshot(pluginData, inspectBinding);
+      if (!sameBindingSnapshot(selected, current)) {
         throw new CodexSetupError(
           'codex-setup-stale',
           'The Codex workspace binding or manifest changed during setup.',
@@ -189,25 +227,13 @@ async function runtime(
     async resolve(input) {
       const environment = input.manifest.environment!;
       const names = new Set([...environment.export!.variables, ...(environment.required ?? [])]);
-      const exportManifest = {
-        ...input.manifest,
-        environment: {
-          ...environment,
-          set: Object.fromEntries(
-            Object.entries(environment.set ?? {}).filter(([name]) => names.has(name)),
-          ),
-        },
-      };
-      const credential = await codexOpCredential(pluginData, dependencies.op);
-      return resolveWorkspaceEnvironment(exportManifest, input.workspaceDir, {
-        hostEnvironment: baseEnvironment,
-        ...(credential && {
-          opEnvironmentService: {
-            load: () =>
-              credential.loadBindingEnvironment(selected.manifestDigest, names, input.signal),
-          },
-        }),
-      });
+      return resolveCodexSelectedEnvironment(
+        pluginData,
+        selected,
+        names,
+        dependencies,
+        input.signal,
+      );
     },
   });
   return { context, environmentExport, lifecycle, selected, storage };
@@ -231,6 +257,15 @@ export async function withCodexSetupSignal<T>(run: (signal: AbortSignal) => Prom
   }
 }
 
+function blockedScheduleInspection(
+  code: string,
+): Pick<
+  CodexAutomationPlan,
+  'status' | 'actions' | 'findings' | 'sidebarPlacement' | 'conversations'
+> {
+  return { status: 'blocked', actions: [], findings: [{ id: 'schedules', code }] };
+}
+
 /** inspect standalone setup and desired/saved automation state without applying repairs. */
 export async function inspectCodexSetup(
   pluginData: string,
@@ -247,6 +282,16 @@ export async function inspectCodexSetup(
     'codex',
   );
   const intake = await inspectCodexIntake(pluginData, dependencies);
+  const launcher = await inspectCodexLauncher();
+  const databaseFindings = (
+    await Promise.all(storage.map((database) => database.inspect(context)))
+  ).flat();
+  const blockedSchedule = databaseFindings.find(
+    (f) =>
+      f.code === 'automation-ownership-invalid' ||
+      f.code === 'automation-thread-ownership-invalid' ||
+      f.code === 'automation-storage-source-missing',
+  );
   return {
     status: 'inspected' as const,
     agentId: selected.agentId,
@@ -254,7 +299,8 @@ export async function inspectCodexSetup(
     manifestDigest: selected.manifestDigest,
     intake,
     findings: [
-      await inspectCodexLauncher(),
+      launcher,
+      ...(await codexShimFinding(pluginData, context.manifest, launcher)),
       ...(await opFindings(pluginData, dependencies)),
       ...(await inspectCodexPickup(pluginData, dependencies)),
       ...(intake.storage && intake.storage.level !== 'normal'
@@ -272,7 +318,7 @@ export async function inspectCodexSetup(
         ...finding,
         component: environmentExport.id,
       })),
-      ...(await Promise.all(storage.map((database) => database.inspect(context)))).flat(),
+      ...databaseFindings,
       ...(await instanceIdentity(codexInstanceStore(pluginData)).inspect!(context)).map(
         (finding) => ({ ...finding, component: 'instance-identity' }),
       ),
@@ -281,11 +327,20 @@ export async function inspectCodexSetup(
         ...diagnostic,
       })),
     ],
-    automations: await inspectCodexAutomations(
-      pluginData,
-      dependencies.automationInputs,
-      dependencies,
-    ),
+    automations: blockedSchedule
+      ? blockedScheduleInspection(blockedSchedule.code)
+      : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
+          doctor: true,
+        }).catch((error: unknown) => {
+          if (
+            !(error instanceof Error) ||
+            !('code' in error) ||
+            (error.code !== 'automation-storage-migration-pending' &&
+              error.code !== 'automation-storage-source-missing')
+          )
+            throw error;
+          return blockedScheduleInspection(error.code);
+        }),
   };
 }
 
@@ -331,6 +386,10 @@ export async function installCodexSetup(
   result.outcomes.push(
     ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
   );
+  await context.assertCurrent();
+  const shims = await reconcileCodexShims(pluginData, context.manifest);
+  result.outcomes.push(...shims.outcomes);
+  result.warnings.push(...shims.warnings);
   const exportSettings = context.manifest.environment?.export;
   const bindingBlocked = blockedCredentials.some(({ code }) =>
     code.startsWith('codex-op-binding-'),

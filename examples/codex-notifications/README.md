@@ -232,7 +232,7 @@ printf '%s\n' '{"nativeInventory":{"schemaVersion":4,"sections":[],"unavailableH
   | jq -e 'any(.findings[]; .code == "automation-thread-sync-required") and (.conversations | length) == 2'
 node "$GITHUB_WORKSPACE/scripts/codex-sidebar-fixture.mjs" "$runtime" "$plugin_data" "$root/notification-sidebar-input.json" | jq -e '.status == "verified" and .threads["github-issue-assignment"].settings.requested == {model: "gpt-6.1-sol", effort: "low"} and .threads["github-issue-assignment"].settings.observed == .threads["github-issue-assignment"].settings.requested and .threads["github-review-request"].settings.requested == {model: "gpt-6-luna", effort: "medium"} and .threads["github-review-request"].settings.observed == .threads["github-review-request"].settings.requested'
 node "$runtime" setup inspect --plugin-data "$plugin_data" \
-  | jq -e 'all(.findings[]; .code != "github-notification-runtime-unsupported")'
+  | jq -e 'all(.findings[]; .code != "github-notification-runtime-unsupported") and .automations.sidebarPlacement.code == "automation-sidebar-inventory-required" and all(.automations.findings[]; .id != "threads" and .code != "automation-thread-sync-required")'
 test ! -e "$GITHUB_WORKSPACE/examples/codex-notifications/active/.setup-applied"
 test ! -d "$CODEX_HOME/automations"
 

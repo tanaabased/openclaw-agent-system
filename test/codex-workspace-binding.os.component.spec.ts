@@ -100,13 +100,15 @@ describe('agent/codex-workspace-binding', () => {
     );
   });
 
-  it('should replace the previous workspace binding', async () => {
+  it('should replace the previous workspace binding without accessing either database', async () => {
     const root = await temporaryRoot();
     const pluginData = join(root, 'plugin-data');
     const first = await validWorkspace(root, 'first');
     const second = await validWorkspace(root, 'second');
 
     assert.equal((await bindCodexWorkspace(pluginData, first)).status, 'bound');
+    await writeFile(join(pluginData, 'agent-system-storage'), 'unavailable');
+    await writeFile(join(pluginData, 'instance'), 'unavailable');
     assert.equal((await bindCodexWorkspace(pluginData, second)).status, 'bound');
 
     const inspected = await inspectCodexWorkspaceBinding(pluginData);

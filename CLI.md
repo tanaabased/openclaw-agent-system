@@ -12,6 +12,7 @@ Separate decisions, such as confirmation, may still require a prompt.
 
 **Core commands**
 
+- [`agent-system tool`](#agent-system-tool) — Run a declared CLI from standalone Codex or the terminal.
 - [`openclaw agent-system automations list`](#openclaw-agent-system-automations-list) — Inspect saved automations and configuration drift.
 - [`openclaw agent-system automations run`](#openclaw-agent-system-automations-run) — Queue one synchronized automation through the native scheduler.
 - [`openclaw agent-system automations runs`](#openclaw-agent-system-automations-runs) — Read automation execution and delivery history.
@@ -32,7 +33,7 @@ Separate decisions, such as confirmation, may still require a prompt.
 - [`openclaw agent-system instance inspect`](#openclaw-agent-system-instance-inspect) — Inspect the installation UUID and readable name.
 - [`openclaw agent-system instance rename`](#openclaw-agent-system-instance-rename) — Change the readable name while preserving the UUID.
 - [`openclaw agent-system instance rotate`](#openclaw-agent-system-instance-rotate) — Replace the UUID and detach old assignment claims.
-- [`openclaw agent-system tool`](#openclaw-agent-system-tool) — Run a registered command as the selected agent.
+- [`openclaw agent-system tool`](#openclaw-agent-system-tool) — Run a registered or declared command as the selected agent.
 - [`openclaw agent-system validate`](#openclaw-agent-system-validate) — Validate a manifest without changing installed state.
 
 <a id="openclaw-agent-system-notifications"></a>
@@ -52,6 +53,35 @@ Separate decisions, such as confirmation, may still require a prompt.
 
 - [Credential storage](#credential-storage)
 - [Trust boundary](#trust-boundary)
+
+## `agent-system tool`
+
+Run a [workspace-declared CLI](./MANIFEST.md#tools) using the current standalone Codex profile's binding.
+
+### Options
+
+| Option or argument | Required | Default     | Description                                                          |
+| ------------------ | -------- | ----------- | -------------------------------------------------------------------- |
+| `-- <args...>`     | no       | none        | Pass arguments to the child, including flags such as `--help`.       |
+| `--debug`          | no       | environment | Show Agent System diagnostics on stderr.                             |
+| `--json`           | no       | off         | Write one structured result with the child's output and exit status. |
+| `<id>`             | yes      | none        | Select a tool ID declared in the bound workspace.                    |
+
+### Usage
+
+```text
+agent-system tool [options] <id> [-- <args...>]
+```
+
+```sh
+# show the declared netlify command's own help.
+agent-system tool netlify -- --help
+
+# return the result as json while passing status to netlify.
+agent-system tool --json netlify -- status
+```
+
+By default the command writes the child's stdout and stderr to their respective streams and returns its exit status. For short-name invocation, see [Codex shell setup](./CODEX.md#run-a-declared-cli).
 
 ## `openclaw agent-system automations list`
 
@@ -815,26 +845,28 @@ openclaw agent-system instance rotate --expected-id "$current_id" --json
 
 ## `openclaw agent-system tool`
 
-Run a registered command as the selected agent. This is an operator interface;
-agents use the corresponding native `agent_system_*` tool.
+Run a registered command or a [workspace-declared CLI](./MANIFEST.md#tools) as the selected agent. This is an operator interface. Agents use the corresponding native tool, including `agent_system_run_declared` for declared CLIs.
 
 ### Options
 
-| Option or argument  | Required | Default             | Description                                                         |
-| ------------------- | -------- | ------------------- | ------------------------------------------------------------------- |
-| `-- <arguments...>` | yes      | none                | Pass the remaining arguments to the selected command.               |
-| `--agent <id>`      | no       | workspace discovery | Use the exact configured workspace for an installed OpenClaw agent. |
-| `<command>`         | yes      | none                | Use a **Command** value from the table below.                       |
+| Option or argument | Required | Default             | Description                                                                   |
+| ------------------ | -------- | ------------------- | ----------------------------------------------------------------------------- |
+| `-- <args...>`     | no       | none                | Pass the remaining arguments to the selected command.                         |
+| `--agent <id>`     | no       | workspace discovery | Use the exact configured workspace for an installed OpenClaw agent.           |
+| `<command>`        | yes      | none                | Select a built-in command below or a tool ID declared in the agent workspace. |
 
 ### Usage
 
 ```text
-openclaw agent-system tool <command> [--agent <id>] -- <arguments...>
+openclaw agent-system tool <command> [--agent <id>] [-- <args...>]
 ```
 
 ```sh
 # verify the configured github identity of one installed agent.
 openclaw agent-system tool gh --agent tanaabot -- api user --jq .login
+
+# show the declared netlify command's own help.
+openclaw as tool netlify -- --help
 ```
 
 | ID                          | Command    | CLI                                                              | Shim                                                               |

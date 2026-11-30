@@ -67,6 +67,7 @@ export interface CommandLike {
   helpInformation(): string;
   option(flags: string, description: string): CommandLike;
   opts(): Record<string, unknown>;
+  usage(synopsis: string): CommandLike;
 }
 
 export interface RegisterAgentSystemCliOptions {
@@ -546,7 +547,10 @@ export default function registerAgentSystemCli(
   });
   const tool = agentSystem
     .command('tool <command> [args...]')
-    .description('run one registered command through its agent system tool.')
+    .usage('<command> [options] [-- <args...>]')
+    .description(
+      'run a registered command or a workspace-declared CLI. pass its arguments after --.',
+    )
     .option('--agent <id>', 'use the configured workspace for an openclaw agent.')
     .addOption(agentSystem.createOption('--shim [mode]').hideHelp())
     .action(async (command, args) => {

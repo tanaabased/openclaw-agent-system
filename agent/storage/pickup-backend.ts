@@ -1,3 +1,5 @@
+import { claimValue } from './recovery-rows.ts';
+import { instanceValue } from './local-operation-rows.ts';
 import { assignmentClaimLockPath } from './workflow-lock.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
 import IssuePickupEnrollmentStore from '../issue-pickup-enrollment.ts';
@@ -23,11 +25,10 @@ export function bindInstanceStore(installation: SqliteInstallation) {
       const { instances, assignmentClaims } = rows;
       if (!instances.length && !assignmentClaims.length) return undefined;
       const row = instances[0];
-      if (instances.length !== 1 || !row || row.id !== row.value?.instanceId)
-        throw new Error('assignment-claim-state-invalid');
+      if (instances.length !== 1 || !row) throw new Error('assignment-claim-state-invalid');
       return {
-        ...row.value,
-        claims: Object.fromEntries(assignmentClaims.map(({ id, value }) => [id, value])),
+        ...instanceValue(row),
+        claims: Object.fromEntries(assignmentClaims.map((row) => [row.id, claimValue(row)])),
       };
     },
     async save(state, saved) {

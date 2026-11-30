@@ -275,12 +275,21 @@ export async function inspectCodexIntake(pluginData: string, deps: CodexIntakeDe
   } catch (error) {
     code = error instanceof IntakeError ? error.code : 'intake-inspection-failed';
   }
+  let dispatch;
+  if (journal) {
+    try {
+      dispatch = await journal.inspectIntake();
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'dispatch-state-invalid') throw error;
+      code = 'dispatch-state-invalid';
+    }
+  }
   return {
     version: 1,
     status: code ? 'blocked' : 'ready',
     ...(code ? { code, remediation: intakeRemediation(code) } : {}),
     ...context,
-    ...(journal ? { storage: (await journal.inspectIntake()).storage } : {}),
+    ...(dispatch ? { storage: dispatch.storage } : {}),
     baselineAt: state?.baselineAt ?? null,
     checkpoint: state?.checkpoint ?? null,
     blocker: state?.blocker ?? null,

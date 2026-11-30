@@ -36,6 +36,15 @@ const baselineEnvironmentNames = [
   'TERM',
 ] as const;
 
+export function baselineEnvironment(host: Readonly<NodeJS.ProcessEnv>): Record<string, string> {
+  const environment: Record<string, string> = {};
+  for (const name of baselineEnvironmentNames) {
+    const value = host[name];
+    if (value !== undefined) environment[name] = value;
+  }
+  return environment;
+}
+
 interface ExecuteAgentSystemCliToolOptions<
   TParameters extends TSchema,
   TDeclaredConfiguration,
@@ -168,11 +177,7 @@ export default async function executeAgentSystemCliTool<
       ? { configurationMode: options.scope.configurationMode }
       : {}),
   });
-  const childEnvironment: NodeJS.ProcessEnv = {};
-  for (const name of baselineEnvironmentNames) {
-    const value = options.baseEnvironment[name];
-    if (value !== undefined) childEnvironment[name] = value;
-  }
+  const childEnvironment: NodeJS.ProcessEnv = baselineEnvironment(options.baseEnvironment);
   Object.assign(
     childEnvironment,
     options.definition.runner.environment?.(resolvedConfiguration, {

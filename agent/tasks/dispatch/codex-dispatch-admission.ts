@@ -408,6 +408,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
   );
   for (const pending of state.records.filter(
     (record) =>
+      (record.retryAfter ?? 0) <= now &&
       !record.denial &&
       !record.supersededBy &&
       !record.retirement &&
@@ -419,8 +420,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
         (dispatchCreationStatus(record) !== 'blocked' &&
           (Boolean(record.retry) || dispatchRecheckable(record.blocker))) ||
         (successors.has(record.id) &&
-          ['dispatch-assignment-removed', 'dispatch-issue-closed'].includes(record.blocker))) &&
-      (record.retryAfter ?? 0) <= now,
+          ['dispatch-assignment-removed', 'dispatch-issue-closed'].includes(record.blocker))),
   )) {
     const intake = dispatchAdmission(pending, admitted.records);
     if (!intake) return fail(pending, new Error('dispatch-intake-record-missing'));
@@ -542,6 +542,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
     .filter(({ intake }) => !liveWorkflowPolicy(current.manifest, 'codex', intake))
     .find(
       ({ record, intake }) =>
+        (record?.retryAfter ?? 0) <= now &&
         codexCapacity(
           state,
           current.policy?.policy.maxConcurrentItems ?? 3,
@@ -558,8 +559,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
           Boolean(record.retry) ||
           dispatchRecheckable(record.blocker, true) ||
           (record.blocker === 'dispatch-creation-not-prepared' && unpreparedDispatch(record)) ||
-          record.intakeId !== intake.id) &&
-        (record?.retryAfter ?? 0) <= now,
+          record.intakeId !== intake.id),
     )?.intake;
   if (!intake)
     return checked(

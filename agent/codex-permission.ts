@@ -31,6 +31,13 @@ async function permissionDecision(
       !isAbsolute(args[1]!)
     )
       return {};
+    // A declared tool runs external code. Its command keeps native shell approval even
+    // when reached through the installed runtime instead of the ordinary public launcher.
+    if (
+      args[2] === 'operator' &&
+      args.slice(5).find((argument) => !argument.startsWith('-')) === 'tool'
+    )
+      return {};
     const expected = join(runtime.pluginRoot, 'dist/codex/codex-runtime.js');
     const executable =
       args[0] === 'node'

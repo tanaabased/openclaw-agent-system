@@ -19,9 +19,14 @@ const scope = createHash('sha256')
     }),
   )
   .digest('hex');
-const db = new DatabaseSync(join(pluginData, 'instance', 'agent-system.sqlite'));
-db.prepare('INSERT INTO automation_state (scope, value) VALUES (?, ?)').run(
+const db = new DatabaseSync(join(pluginData, 'agent-system-storage', binding.agentId + '.sqlite'));
+db.prepare(
+  'INSERT INTO automation_state (scope, codex_home, workspace, agent_id, data) VALUES (?, ?, ?, ?, ?)',
+).run(
   scope,
-  JSON.stringify({ version: 1, scope, binding, pending: { broken: true } }),
+  binding.codexHome,
+  binding.workspace,
+  binding.agentId,
+  JSON.stringify({ version: 1, scope, pending: { broken: true } }),
 );
 db.close();

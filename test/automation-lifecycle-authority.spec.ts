@@ -130,11 +130,7 @@ describe('agent/automation-lifecycle-authority', () => {
       ReturnType<NotificationScheduler['list']>
     >[number] & { agentId: string; payload: Record<string, unknown> };
     record.nativeHash = nativeAutomationHash(native);
-    store.read = async () => ({
-      version: 1,
-      scope: store.scope,
-      records: [record],
-    });
+    store.recordsForNativeId = async (id) => (record.nativeId === id ? [record] : []);
     const service = {
       async scope() {
         return { context, store };

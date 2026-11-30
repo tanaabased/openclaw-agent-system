@@ -48,6 +48,11 @@ openclaw agent-system tool worktree -- prepare remote 306-runtime-context HEAD -
 cd "$(jq -er .path "$probe_state/worktree-remote.json")"
 openclaw agent-system tool git -- remote get-url origin | grep -Fx git@github.com:tanaabased/big-test-bucket.git
 
+# should rediscover the prepared checkout through its stored repository record
+cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session"
+worktree_path=$(jq -er .path "$TMPDIR/worktree-remote.json")
+openclaw agent-system tool worktree -- list remote | jq -e --arg path "$worktree_path" 'any(.[]; .path == $path and .status == "active")'
+
 # should execute an ordinary worktree session with canonical agent context and identity
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/diagnose.sh" first "$step" "$rc" >&2 || true; fi; exit "$rc"' EXIT
 step=openclaw-gateway-start
