@@ -66,7 +66,7 @@
 - Keep `package.json#codexTools.managedPaths` limited to the Codex runtime and skill paths owned by cache reconciliation; it does not control what native Codex copies during installation.
 - Do not update the live Codex installation during routine development or validation, including to resolve cache drift against a task worktree. Use isolated caches for development verification. For Me-managed installations, routine live updates belong to explicitly operator-requested Agent System Install against the trusted Me binding or the authorized nightly refresh, using merged `main` from the designated source checkouts with unchanged installation inputs. Do not invoke Install or direct cache sync incidentally during task work.
 - Use kebab-case for schema-owned YAML keys and camelCase inside TypeScript.
-- Keep `utils/encode.ts` and `utils/decode.ts` faithful to their Core Next behavior. Apply them through schema-aware callers; never deep-convert literal data maps such as environment-variable names or user-defined identifiers.
+- Convert keys only in schema-aware callers. Never deep-convert literal data maps such as environment-variable names or user-defined identifiers.
 
 ## OpenClaw integration
 
