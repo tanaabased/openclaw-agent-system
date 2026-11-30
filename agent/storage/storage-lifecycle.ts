@@ -8,10 +8,11 @@ import type { RegistrationLedger } from './automation-backend.ts';
 import type { DispatchEnvelope } from './dispatch-backend.ts';
 import type { SidebarChange, SidebarState } from '../codex-sidebar-journal.ts';
 import type { AgentRows, InstallationRows, WorkflowRecords } from './workflow-records.ts';
-import type {
-  AgentSystemLifecycleContext,
-  AgentSystemLifecycleFinding,
-  AgentSystemLifecycleOutcome,
+import {
+  AgentSystemLifecycleError,
+  type AgentSystemLifecycleContext,
+  type AgentSystemLifecycleFinding,
+  type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
 import type { IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
@@ -28,9 +29,19 @@ export interface SqliteInstallation {
   readAgentBackend?(agentId: string): Promise<StorageBackend | undefined>;
 }
 
+export function pendingStorageMigration(finding: AgentSystemLifecycleFinding): boolean {
+  return finding.storageMigration !== undefined;
+}
+
 export interface StorageSchema {
-  inspect(): Promise<AgentSystemLifecycleFinding>;
+  inspect(migrationOnly?: boolean): Promise<AgentSystemLifecycleFinding>;
   install(): Promise<AgentSystemLifecycleOutcome>;
+}
+
+export async function requireCurrentStorage(store: StorageSchema): Promise<void> {
+  const finding = await store.inspect(true);
+  if (pendingStorageMigration(finding))
+    throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
 }
 
 export interface StorageDatabase extends StorageSchema {

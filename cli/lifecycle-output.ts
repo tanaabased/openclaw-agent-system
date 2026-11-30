@@ -17,6 +17,8 @@ import {
   writeCliDiagnosticNotices,
   writeCliJson,
   writeCliLifecycleTable,
+  writeCliLines,
+  renderCliSummary,
 } from './output.ts';
 
 export function presentDoctor<T extends { workspaceDir: string }>(
@@ -25,8 +27,41 @@ export function presentDoctor<T extends { workspaceDir: string }>(
   findings: AgentSystemLifecycleFinding[],
   agentId: string,
 ) {
-  if (options.json) writeCliJson(options.output, result);
-  else
+  if (options.json) {
+    writeCliJson(options.output, result);
+    return;
+  }
+  const migrations = findings.flatMap(({ storageMigration }) =>
+    storageMigration ? [storageMigration] : [],
+  );
+  if (migrations.length) {
+    const lines = renderCliSummary(
+      [
+        { label: 'storage', style: 'field', value: 'update required', valueStyle: 'warning' },
+        ...migrations.flatMap(({ database, pending }) => [
+          {
+            label: 'database',
+            style: 'field' as const,
+            value: database,
+            valueStyle: 'target' as const,
+          },
+          { label: 'pending', style: 'field' as const, value: pending.join(', ') },
+        ]),
+        { label: 'doctor', style: 'field', value: 'remaining checks not run' },
+        {
+          label: 'next',
+          style: 'field',
+          value: 'openclaw agent-system install',
+          valueStyle: 'action',
+        },
+        { label: 'then', style: 'field', value: 'openclaw agent-system doctor' },
+        { label: 'workspace', style: 'field', value: result.workspaceDir, valueStyle: 'bold' },
+      ],
+      options.styles,
+      { terminalColumns: options.terminalColumns },
+    );
+    writeCliLines(options.output, ['', ...lines, '']);
+  } else
     writeCliLifecycleTable(
       options.output,
       lifecycleTableLines(

@@ -37,8 +37,24 @@ export default class AgentDoctorService {
     this.#dependencies = dependencies;
   }
 
-  async inspect(input: AgentSystemLifecycleExecutionContext): Promise<AgentDoctorResult> {
-    const findings = await this.#dependencies.lifecycleRegistry.inspect(input);
+  async inspect(
+    input: AgentSystemLifecycleExecutionContext,
+    stopOnStorageMigration = false,
+  ): Promise<AgentDoctorResult> {
+    const findings = await this.#dependencies.lifecycleRegistry.inspect(
+      input,
+      stopOnStorageMigration,
+    );
+    if (
+      stopOnStorageMigration &&
+      findings.some(({ storageMigration }) => storageMigration !== undefined)
+    )
+      return {
+        agentId: input.manifest.agent.id,
+        findings,
+        status: 'blocked',
+        workspaceDir: input.workspaceDir,
+      };
     if (input.runtime === 'openclaw' && this.#dependencies.toolRegistry) {
       const exclusions = excludedToolExecutableDirectories(
         input.manifest,
