@@ -152,36 +152,40 @@ export const dispatchState = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.scope] })],
 );
-export const notificationResets = sqliteTable('notification_resets', {
-  scope: text().primaryKey().notNull(),
-  resetId: text('reset_id').notNull(),
-  runtime: text({ enum: ['codex', 'openclaw'] }).notNull(),
-  agentId: text('agent_id').notNull(),
-  workspace: text().notNull(),
-  phase: text().$type<NotificationResetRecord['phase']>().notNull(),
-  purge: integer({ mode: 'boolean' }).notNull(),
-  fresh: integer({ mode: 'boolean' }),
-  createdAt: integer('created_at').notNull(),
-  baselineAt: integer('baseline_at'),
-  data: text({ mode: 'json' })
-    .$type<
-      Omit<
-        NotificationResetRecord,
-        | 'scope'
-        | 'id'
-        | 'runtime'
-        | 'agentId'
-        | 'workspace'
-        | 'phase'
-        | 'purge'
-        | 'fresh'
-        | 'createdAt'
-        | 'baselineAt'
-        | 'resources'
-      >
-    >()
-    .notNull(),
-});
+export const notificationResets = sqliteTable(
+  'notification_resets',
+  {
+    scope: text().notNull(),
+    resetId: text('reset_id').notNull(),
+    runtime: text({ enum: ['codex', 'openclaw'] }).notNull(),
+    agentId: text('agent_id').notNull(),
+    workspace: text().notNull(),
+    phase: text().$type<NotificationResetRecord['phase']>().notNull(),
+    purge: integer({ mode: 'boolean' }).notNull(),
+    fresh: integer({ mode: 'boolean' }),
+    createdAt: integer('created_at').notNull(),
+    baselineAt: integer('baseline_at'),
+    data: text({ mode: 'json' })
+      .$type<
+        Omit<
+          NotificationResetRecord,
+          | 'scope'
+          | 'id'
+          | 'runtime'
+          | 'agentId'
+          | 'workspace'
+          | 'phase'
+          | 'purge'
+          | 'fresh'
+          | 'createdAt'
+          | 'baselineAt'
+          | 'resources'
+        >
+      >()
+      .notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope] })],
+);
 export const notificationResetResources = sqliteTable(
   'notification_reset_resources',
   {
@@ -262,15 +266,19 @@ export const automationRegistrations = sqliteTable(
     index('automation_registrations_native').on(t.scope, t.nativeId),
   ],
 );
-export const automationState = sqliteTable('automation_state', {
-  scope: text().primaryKey().notNull(),
-  codexHome: text('codex_home'),
-  workspace: text(),
-  agentId: text('agent_id'),
-  data: text({ mode: 'json' })
-    .$type<Omit<CodexAutomationLedger, 'records' | 'binding'>>()
-    .notNull(),
-});
+export const automationState = sqliteTable(
+  'automation_state',
+  {
+    scope: text().notNull(),
+    codexHome: text('codex_home'),
+    workspace: text(),
+    agentId: text('agent_id'),
+    data: text({ mode: 'json' })
+      .$type<Omit<CodexAutomationLedger, 'records' | 'binding'>>()
+      .notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope] })],
+);
 
 export const automationThreads = sqliteTable(
   'automation_threads',

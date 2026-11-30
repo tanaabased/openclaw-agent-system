@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "9e071727-9ca6-4c67-9e04-204da9d8c561",
-  "prevIds": ["a8f1ea87-399c-42e8-b3fc-85a621127238"],
+  "id": "0f705f93-65cb-4c57-af66-161c403bd7f4",
+  "prevIds": ["00000000-0000-0000-0000-000000000000"],
   "ddl": [
     {
       "name": "automation_registrations",
@@ -45,6 +45,10 @@
       "entityType": "tables"
     },
     {
+      "name": "notification_reset_resources",
+      "entityType": "tables"
+    },
+    {
       "name": "notification_resets",
       "entityType": "tables"
     },
@@ -82,7 +86,7 @@
     },
     {
       "table": "automation_registrations",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -222,7 +226,7 @@
     },
     {
       "table": "automation_reports",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -242,7 +246,37 @@
     },
     {
       "table": "automation_state",
-      "name": "value",
+      "name": "codex_home",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "workspace",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "agent_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -272,7 +306,7 @@
     },
     {
       "table": "automation_threads",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -342,7 +376,7 @@
     },
     {
       "table": "direct_entries",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -442,7 +476,7 @@
     },
     {
       "table": "dispatch_records",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -572,7 +606,7 @@
     },
     {
       "table": "dispatch_state",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -702,7 +736,7 @@
     },
     {
       "table": "intake_records",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -802,7 +836,7 @@
     },
     {
       "table": "intake_state",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -871,6 +905,76 @@
       "entityType": "columns"
     },
     {
+      "table": "notification_reset_resources",
+      "name": "scope",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "position",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "resource_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "kind",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "state",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "identity",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "data",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
       "table": "notification_resets",
       "name": "scope",
       "type": "text",
@@ -882,7 +986,97 @@
     },
     {
       "table": "notification_resets",
-      "name": "value",
+      "name": "reset_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "runtime",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "agent_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "workspace",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "phase",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "purge",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "fresh",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "created_at",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "baseline_at",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "notification_resets",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -902,7 +1096,7 @@
     },
     {
       "table": "path_projections",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -982,7 +1176,7 @@
     },
     {
       "table": "pickup_enrollments",
-      "name": "value",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -1012,7 +1206,97 @@
     },
     {
       "table": "reply_drafts",
-      "name": "value",
+      "name": "turn_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "input_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "author_login",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "author_node_id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "owner_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "publication",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "attempted",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "receipt_node_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "receipt_database_id",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "reply_drafts",
+      "name": "data",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -1193,6 +1477,17 @@
       "entityType": "indexes"
     },
     {
+      "table": "notification_reset_resources",
+      "name": "fk_notification_reset_resources_scope_notification_resets_scope_fk",
+      "columns": ["scope"],
+      "tableTo": "notification_resets",
+      "columnsTo": ["scope"],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
       "table": "automation_registrations",
       "name": "automation_registrations_pk",
       "columns": ["scope", "id"],
@@ -1259,6 +1554,13 @@
       "table": "intake_state",
       "name": "intake_state_pk",
       "columns": ["scope"],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "table": "notification_reset_resources",
+      "name": "notification_reset_resources_pk",
+      "columns": ["scope", "position"],
       "nameExplicit": false,
       "entityType": "pks"
     },

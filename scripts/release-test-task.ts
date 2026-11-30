@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import {
   access,
   chmod,
-  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -22,6 +21,7 @@ import { automationHash } from '../agent/automation-hash.ts';
 import { codexAutomationMarker } from '../agent/automations/codex-automation-plan.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
+import { sqlitePilotHistory } from '../agent/storage/sqlite-pilot-history.ts';
 
 import { clawHubSourceMaps, withoutClawHubSourceMapReference } from './clawhub-fallback.ts';
 import validateClawHubReport from './clawhub-validation.ts';
@@ -667,7 +667,10 @@ try {
       ),
     );
     await assert.rejects(access(shim));
+    const beforeInstall = savedLauncher();
     await run(cli, ['install', '--non-interactive', '--json'], options);
+    assert.deepEqual(savedLauncher(), beforeInstall);
+    assert.equal(database.prepare('SELECT count(*) AS n FROM __drizzle_migrations').get()?.n, 1);
     const terminalDoctor = async (invocation: typeof options) =>
       JSON.parse((await run(cli, ['doctor', '--json'], invocation)).output);
     const terminalReport = await terminalDoctor(options);
@@ -963,27 +966,16 @@ try {
     assert.equal(result.output, 'agent-system\n');
   });
 
-  await check('leave pre-cutover databases unchanged until explicit Codex Install', async () => {
+  await check('cut over the final pilot journals through the packaged Codex Install', async () => {
     const root = join(temporaryRoot, 'launcher-before-cutover');
     const data = join(root, 'plugin-data');
     const location = codexStoragePaths(data);
-    const priorSchema = join(root, 'prior-schema');
-    const cutover = '20261130020651';
-    for (const family of ['migrations', 'installation-migrations']) {
-      for (const name of await readdir(join(location.schemaRoot, family))) {
-        if (name < cutover)
-          await cp(join(location.schemaRoot, family, name), join(priorSchema, family, name), {
-            recursive: true,
-          });
-      }
-    }
-
     const workspace = join(root, 'workspace');
     const otherWorkspace = join(root, 'other-workspace');
     const codexHome = join(root, 'home');
     const destination = join(root, 'bin');
     const owner = 'other-agent';
-    const prior = bindSqliteStorage({ ...location, schemaRoot: priorSchema }, owner);
+    const prior = bindSqliteStorage(location, owner);
     await prior.installation.install();
     await prior.agent.install();
     for (const path of [workspace, codexHome, destination]) await mkdir(path, { mode: 0o700 });
@@ -1007,27 +999,34 @@ try {
     };
     using shared = new DatabaseSync(join(location.installationRoot, 'agent-system.sqlite'));
     using other = new DatabaseSync(join(location.agentRoot, owner + '.sqlite'));
-    shared
+    other
       .prepare(
         'INSERT INTO automation_state(scope,codex_home,workspace,agent_id,data) VALUES (?,?,?,?,?)',
       )
       .run(scope, codexHome, otherWorkspace, owner, JSON.stringify({ version: 1, scope }));
-    shared
+    other
       .prepare(
         'INSERT INTO automation_registrations(scope,id,native_id,position,removed,data) VALUES (?,?,?,0,0,?)',
       )
       .run(scope, 'job', 'native-job', JSON.stringify({ definition }));
+    for (const [db, history] of [
+      [shared, sqlitePilotHistory.installation],
+      [other, sqlitePilotHistory.agent],
+    ] as const) {
+      db.exec('DELETE FROM __drizzle_migrations');
+      const insert = db.prepare('INSERT INTO __drizzle_migrations(name,hash) VALUES (?,?)');
+      for (const { name, hash } of history) insert.run(name, hash);
+    }
 
     const journals = () =>
       [shared, other].map((db) =>
         db.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all(),
       );
-    const schedules = () =>
-      [shared, other].map((db) => [
-        db.prepare('SELECT * FROM automation_state').all(),
-        db.prepare('SELECT * FROM automation_registrations').all(),
-      ]);
-    const before = { journals: journals(), schedules: schedules() };
+    const scheduleRows = () => [
+      other.prepare('SELECT * FROM automation_state').all(),
+      other.prepare('SELECT * FROM automation_registrations').all(),
+    ];
+    const before = { journals: journals(), schedules: scheduleRows() };
     const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
     const options = {
       cwd: root,
@@ -1051,9 +1050,9 @@ try {
     const savedLauncher = () => shared.prepare('SELECT path, sha256 FROM codex_launchers').get();
     const saved = savedLauncher();
     assert.equal(saved?.path, binding.launcher.path);
-    assert.deepEqual({ journals: journals(), schedules: schedules() }, before);
-    assert.equal((await prior.installation.inspect()).status, 'healthy');
-    assert.equal((await prior.agent.inspect()).status, 'healthy');
+    assert.deepEqual({ journals: journals(), schedules: scheduleRows() }, before);
+    assert.equal((await prior.installation.inspect()).status, 'drift');
+    assert.equal((await prior.agent.inspect()).status, 'drift');
 
     const installed = await command(['setup', 'install']);
     assert.equal(
@@ -1062,11 +1061,11 @@ try {
       )?.status,
       'updated',
     );
-    assert.equal(
-      shared.prepare("SELECT name FROM sqlite_schema WHERE name='automation_state'").get(),
-      undefined,
+    assert.deepEqual(
+      journals().map((journal) => journal.length),
+      [1, 1],
     );
-    assert.notDeepEqual(journals(), before.journals);
+    assert.deepEqual(scheduleRows(), before.schedules);
     assert.deepEqual(savedLauncher(), saved);
     const { agent } = bindSqliteStorage(location, owner);
     assert.deepEqual(await agent.readAutomationLedger(scope), {

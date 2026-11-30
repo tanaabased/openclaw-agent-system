@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { link, mkdir, unlink } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { bindStorage, type RuntimeStorageOptions } from './backend.ts';
@@ -24,34 +24,10 @@ export async function captureStorageBackup(
     await created(directory);
   }
 
-  async function capture(suffix = '') {
-    for (const role of roles) {
-      const target = join(stage, paths[role]) + suffix;
-      await db[role].exportSnapshot(target);
-      await created(target);
-    }
-  }
-
-  if (
-    sqliteInstallation?.migrateCodexSchedules &&
-    (await db.installation.scheduleCutoverPending())
-  ) {
-    // Install may move the only authoritative schedules between the two exports.
-    const suffix = '.before-cutover';
-    await capture(suffix);
-    if (await db.installation.scheduleCutoverPending()) {
-      for (const role of roles) {
-        const target = join(stage, paths[role]);
-        await link(target + suffix, target);
-        await created(target);
-      }
-    } else {
-      // The handoff commits once. Both replacement snapshots now follow the commit.
-      await capture();
-    }
-    for (const role of roles) await unlink(join(stage, paths[role]) + suffix);
-  } else {
-    await capture();
+  for (const role of roles) {
+    const target = join(stage, paths[role]);
+    await db[role].exportSnapshot(target);
+    await created(target);
   }
 
   async function digest(role: keyof BackupStorage) {

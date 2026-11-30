@@ -7,6 +7,16 @@ check the [host versions](#minimum-version-changes), migrate any
 [GitHub repository rules](#github-workflow-configuration), and review your
 [automation model defaults](#automation-model-defaults).
 
+## SQLite v1
+
+Before upgrading from a pilot build, back up both the installation database and
+the per-agent databases. If Install reports an older pilot schema, follow the
+[source installation instructions](./DEVELOPMENT.md#install-from-source) from the
+[`sqlite-pilot-final` tag](https://github.com/tanaabased/openclaw-agent-system/tree/sqlite-pilot-final).
+Run Install for every affected workspace with that build, then retry with v1.
+Keep the final pilot backup until v1 passes Doctor and a repeat Install reports
+the databases unchanged.
+
 ## GoG activation receipts
 
 After upgrading, run `openclaw agent-system install` for each GoG-enabled agent before

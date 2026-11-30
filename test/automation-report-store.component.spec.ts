@@ -1,10 +1,7 @@
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
-import codexStorageLocation from '../agent/storage/codex-storage.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { cp, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 
 import deliverAutomationReport from '../agent/automations/automation-report-delivery.ts';
 import AutomationReportStore, {
@@ -148,59 +145,6 @@ describe('agent/automation-report-store', () => {
     });
     assert.equal(replay.code, 'automation-report-expired');
     assert.equal(await store.read(complete.executionId), undefined);
-  });
-
-  it('should backfill report state and completion time and preserve records on reinstall', async () => {
-    const location = codexStorageLocation(root);
-    const oldSchemas = join(root, 'old-schema');
-    for (const name of await readdir(join(location.schemaRoot, 'migrations'))) {
-      if (name <= '20261124062356_index_automation_report_retention')
-        await cp(
-          join(location.schemaRoot, 'migrations', name),
-          join(oldSchemas, 'migrations', name),
-          { recursive: true },
-        );
-    }
-    await bindSqliteStorage({ ...location, schemaRoot: oldSchemas }, 'a').agent.install();
-    const records = [report('submitted'), report('delivered'), report('failed')];
-    records[1]!.completedAt = new Date(now).toUTCString();
-    const db = new DatabaseSync(join(location.agentRoot, 'a.sqlite'));
-    try {
-      const insert = db.prepare(
-        'INSERT INTO automation_reports(execution_id, value) VALUES (?, ?)',
-      );
-      for (const record of records) insert.run(record.executionId, JSON.stringify(record));
-      const { agent } = bindSqliteStorage(location, 'a');
-      assert.equal((await agent.install()).status, 'updated');
-      assert.equal((await agent.install()).status, 'unchanged');
-      const reopened = new AutomationReportStore({ agent, agentId: 'a' }, () => now);
-      for (const record of records) {
-        assert.deepEqual(await reopened.read(record.executionId), record);
-        const row = db
-          .prepare(
-            'SELECT state, completed_at, automation_id, started_at, outcome, data FROM automation_reports WHERE execution_id = ?',
-          )
-          .get(record.executionId)!;
-        assert.equal(row.state, record.state);
-        assert.equal(row.completed_at, record.completedAt ?? null);
-        assert.equal(row.automation_id, record.input.id);
-        assert.equal(row.started_at, record.input.startedAt);
-        assert.equal(row.outcome, record.input.outcome);
-        const payload = JSON.parse(String(row.data));
-        assert.ok(
-          !('id' in payload.input) &&
-            !('startedAt' in payload.input) &&
-            !('outcome' in payload.input),
-        );
-        assert.ok(!('state' in payload) && !('completedAt' in payload));
-      }
-      assert.deepEqual(
-        new Set(await reopened.recoveryIds()),
-        new Set([records[0]!.executionId, records[2]!.executionId]),
-      );
-    } finally {
-      db.close();
-    }
   });
 
   it('should resume and prune reports in each sqlite agent database after restart', async () => {

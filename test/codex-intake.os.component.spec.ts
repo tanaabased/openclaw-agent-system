@@ -3,7 +3,7 @@ import { readCodexAutomationSnapshot } from '../agent/automations/codex-automati
 import codexStorageLocation from '../agent/storage/codex-storage.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import assert from 'node:assert/strict';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -75,7 +75,7 @@ describe('agent/codex-intake', () => {
   afterEach(async () => {
     await rm(root, { force: true, recursive: true });
   });
-  it('should migrate prior intake ownership and verify deletion before enrolling the rebound agent', async () => {
+  it('should verify deletion of prior intake ownership before enrolling the rebound agent', async () => {
     pluginData = join(root, 'upgrade');
     await bindCodexWorkspace(pluginData, workspace);
     const agentId = 'previous';
@@ -88,16 +88,9 @@ describe('agent/codex-intake', () => {
       workspaceDir: previousWorkspace,
     });
     const location = codexStorageLocation(pluginData);
-    const legacy = join(root, 'legacy-schema');
-    const initial = '20261123221502_installation_state';
-    await cp(
-      join(location.schemaRoot, 'installation-migrations', initial),
-      join(legacy, 'installation-migrations', initial),
-      { recursive: true },
-    );
-    await bindSqliteStorage({ ...location, schemaRoot: legacy }, agentId).installation.install();
     const { agent, installation } = bindSqliteStorage(location, agentId);
     await agent.install();
+    await installation.install();
     const binding = { agentId, workspace: previousWorkspace, codexHome: profile };
     const registration = {
       id: intakeAutomationId,
@@ -119,7 +112,6 @@ describe('agent/codex-intake', () => {
       { version: 1, scope, binding, records: [registration] },
       { version: 1, scope, records: [] },
     );
-    await installation.install();
     const recovered = await readCodexAutomationSnapshot(pluginData, { codexHome });
     assert.equal(recovered.cleanupOnly, true);
     assert.equal(recovered.workspace, previousWorkspace);

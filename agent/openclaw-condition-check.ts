@@ -1,6 +1,7 @@
 import DiscoveryBudget, { DiscoveryPaused } from './discovery-budget.ts';
 import codexIssueNotice from './codex-issue-notice.ts';
 import workflowFailure from './tasks/workflow-failure.ts';
+import { storageMigrationNotice } from './storage/storage-lifecycle.ts';
 
 /** reserve ten seconds of the host's thirty-second gate for preparation and final commits. */
 export default async function openClawConditionCheck<T>(
@@ -24,10 +25,7 @@ export default async function openClawConditionCheck<T>(
             : error instanceof Error && error.name === 'SyntaxError'
               ? 'syntax-error'
               : failure.code;
-    const migration =
-      !signal?.aborted &&
-      (failure.code === 'agent-storage-migrations-pending' ||
-        failure.code === 'agent-system-storage-migrations-pending');
+    const migration = !signal?.aborted && storageMigrationNotice(failure.code);
     return {
       ...(migration && {
         notice: codexIssueNotice({ event: 'failure', changed: true, code: failure.code }),

@@ -38,7 +38,7 @@ export function presentDoctor<T extends { workspaceDir: string }>(
     const lines = renderCliSummary(
       [
         { label: 'storage', style: 'field', value: 'update required', valueStyle: 'warning' },
-        ...migrations.flatMap(({ database, pending }) => [
+        ...migrations.flatMap(({ database, pending, recoveryTag }) => [
           {
             label: 'database',
             style: 'field' as const,
@@ -46,12 +46,17 @@ export function presentDoctor<T extends { workspaceDir: string }>(
             valueStyle: 'target' as const,
           },
           { label: 'pending', style: 'field' as const, value: pending.join(', ') },
+          ...(recoveryTag
+            ? [{ label: 'recovery build', style: 'field' as const, value: recoveryTag }]
+            : []),
         ]),
         { label: 'doctor', style: 'field', value: 'remaining checks not run' },
         {
           label: 'next',
           style: 'field',
-          value: 'openclaw agent-system install',
+          value: migrations.some(({ recoveryTag }) => recoveryTag)
+            ? 'run openclaw agent-system install from the recovery build first'
+            : 'openclaw agent-system install',
           valueStyle: 'action',
         },
         { label: 'then', style: 'field', value: 'openclaw agent-system doctor' },
