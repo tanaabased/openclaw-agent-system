@@ -285,13 +285,20 @@ export async function inspectCodexSetup(
   const databaseFindings = (
     await Promise.all(storage.map((database) => database.inspect(context)))
   ).flat();
-  const migration = databaseFindings.find(pendingStorageMigration);
-  const intake = migration
+  // Workflow-record findings can leave other consumers usable. Block dependent checks only
+  // when the database itself cannot be used or its installation source is missing.
+  const storageBlocker =
+    databaseFindings.find(
+      ({ status, code, component }) =>
+        status === 'blocked' &&
+        (code.startsWith(`${component}-`) || code === 'automation-storage-source-missing'),
+    ) ?? databaseFindings.find(pendingStorageMigration);
+  const intake = storageBlocker
     ? {
         version: 1,
         status: 'blocked',
-        code: migration.code,
-        remediation: migration.remediation,
+        code: storageBlocker.code,
+        remediation: storageBlocker.remediation,
         baselineAt: null,
         checkpoint: null,
         blocker: null,
@@ -306,13 +313,12 @@ export async function inspectCodexSetup(
     .catch(() => undefined);
   const launcher = await inspectCodexLauncher({ saved, environment, signal });
   const lookup = await codexLauncherLookup(launcher, environment.PATH, source === 'operator-cli');
-  const blockedSchedule = databaseFindings.find(
-    (f) =>
-      f.code === 'automation-ownership-invalid' ||
-      f.code === 'automation-thread-ownership-invalid' ||
-      f.code === 'automation-storage-source-missing',
-  );
-  const scheduleMigrationCode = migration?.code;
+  const scheduleBlocker =
+    storageBlocker ??
+    databaseFindings.find(
+      ({ code }) =>
+        code === 'automation-ownership-invalid' || code === 'automation-thread-ownership-invalid',
+    );
   return {
     status: 'inspected' as const,
     agentId: selected.agentId,
@@ -324,13 +330,13 @@ export async function inspectCodexSetup(
       ...lookup,
       ...(await codexShimFinding(pluginData, context.manifest, launcher)),
       ...(await opFindings(pluginData, dependencies)),
-      ...(migration
+      ...(storageBlocker
         ? [
             {
               component: 'issue-pickup',
               status: 'blocked' as const,
-              code: migration.code,
-              message: 'Issue pickup readiness is waiting for Agent System Install.',
+              code: storageBlocker.code,
+              message: 'Issue pickup readiness requires usable Agent System storage.',
             },
           ]
         : await inspectCodexPickup(pluginData, dependencies)),
@@ -350,7 +356,7 @@ export async function inspectCodexSetup(
         component: environmentExport.id,
       })),
       ...databaseFindings,
-      ...(migration
+      ...(storageBlocker
         ? []
         : (await instanceIdentity(codexInstanceStore(pluginData)).inspect!(context)).map(
             (finding) => ({ ...finding, component: 'instance-identity' }),
@@ -360,15 +366,14 @@ export async function inspectCodexSetup(
         ...diagnostic,
       })),
     ],
-    automations:
-      blockedSchedule?.code || scheduleMigrationCode
-        ? blockedScheduleInspection(blockedSchedule?.code ?? scheduleMigrationCode!)
-        : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
-            doctor: true,
-          }).catch((error: unknown) => {
-            if (!(error instanceof AgentSystemLifecycleError)) throw error;
-            return blockedScheduleInspection(error.code);
-          }),
+    automations: scheduleBlocker
+      ? blockedScheduleInspection(scheduleBlocker.code)
+      : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
+          doctor: true,
+        }).catch((error: unknown) => {
+          if (!(error instanceof AgentSystemLifecycleError)) throw error;
+          return blockedScheduleInspection(error.code);
+        }),
   };
 }
 

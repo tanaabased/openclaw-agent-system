@@ -84,7 +84,10 @@ export function sqliteMigrationPlan(
   const known = new Map(migrations.map(({ name, hash }) => [name, hash]));
   for (const [index, { name, hash }] of rows.entries()) {
     if (typeof name !== 'string' || !known.has(name))
-      fail('unknown-migration', `unknown applied migration ${name}. use a build that includes it`);
+      fail(
+        'unknown-migration',
+        `unknown applied migration ${name}. use a build that includes it. if restoring a pre-v1 backup, follow the SQLite v1 recovery guide at https://github.com/tanaabased/openclaw-agent-system/blob/main/UPGRADING.md#sqlite-v1`,
+      );
     if (hash !== known.get(String(name)))
       fail('checksum-mismatch', 'migration checksum mismatch for ' + name);
     if (name !== migrations[index]?.name)

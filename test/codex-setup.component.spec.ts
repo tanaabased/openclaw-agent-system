@@ -113,9 +113,9 @@ describe('agent/codex-setup', () => {
     }
 
     await rename(sharedPath, sharedPath + '.backup');
-    const missing = await bound.installation.inspect();
-    assert.equal(missing.status, 'blocked');
-    assert.equal(missing.code, 'automation-storage-source-missing');
+    const missing = await inspectCodexSetup(pluginData, undefined, deps);
+    assert.equal(missing.automations.status, 'blocked');
+    assert.ok(missing.findings.some(({ code }) => code === 'automation-storage-source-missing'));
     await assert.rejects(installCodexSetup(pluginData, undefined, deps), {
       code: 'automation-storage-source-missing',
     });
@@ -126,6 +126,34 @@ describe('agent/codex-setup', () => {
     assert(ready.findings.some((row) => row.code === 'agent-system-storage-ready'));
     assert.equal(ready.automations.status, 'aligned');
     assert.equal((await bound.agent.listScheduleOwners())[0]?.scope, scope);
+  });
+
+  it('should report an unrecognized storage journal without reopening it for pickup', async () => {
+    await manifest('');
+    const location = codexStoragePaths(pluginData);
+    const { agent, installation } = bindSqliteStorage(location, 'emori');
+    await agent.install();
+    await installation.install();
+    const file = join(location.agentRoot, 'emori.sqlite');
+    {
+      using db = new DatabaseSync(file);
+      db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
+    }
+    const before = await readFile(file);
+    const result = await inspectCodexSetup(pluginData, undefined, dependencies);
+    const code = 'agent-storage-unknown-migration';
+    assert.equal(result.intake.code, code);
+    assert.equal(result.automations.status, 'blocked');
+    const storage = result.findings.find(({ component }) => component === 'agent-storage');
+    assert.equal(storage?.code, code);
+    assert.match(storage.message, /UPGRADING\.md#sqlite-v1/u);
+    assert.ok(
+      result.findings.some(
+        (finding) => finding.component === 'issue-pickup' && finding.code === code,
+      ),
+    );
+    assert.ok(result.findings.some(({ code }) => code === 'agent-system-storage-ready'));
+    assert.deepEqual(await readFile(file), before);
   });
 
   it('should check shared and other agent journals before initializing the bound agent', async () => {

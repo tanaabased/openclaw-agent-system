@@ -190,6 +190,22 @@ NODE
 jq -nc --arg id "$original" '{expectedInstanceId:$id}' | node "$runtime" instance rotate --plugin-data "$plugin_data" | jq -e --arg id "$original" '.status == "rotated" and .instanceId != $id and .displayName == "ci-laptop"'
 node "$runtime" setup inspect --plugin-data "$plugin_data" | jq -e 'any(.findings[]; .code == "instance-identity-ready") and any(.findings[]; .code == "agent-storage-ready") and any(.findings[]; .code == "agent-system-storage-ready")'
 
+# should show recovery guidance for an unrecognized journal in a staged restore
+root="$TMPDIR/agent-system-codex-install"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+restored="$root/storage-restore"
+cp -R "$root/plugin-data" "$restored"
+database="$restored/instance/agent-system.sqlite"
+node --input-type=module - "$database" <<'NODE'
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2]);
+db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
+db.close();
+NODE
+before=$(cksum "$database")
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$restored" | jq -e '.status == "inspected" and any(.findings[]; .code == "agent-system-storage-unknown-migration" and (.message | contains("UPGRADING.md#sqlite-v1")))'
+test "$(cksum "$database")" = "$before"
+
 # should report a blocked setup check when an exited parent leaves inherited pipes open
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
