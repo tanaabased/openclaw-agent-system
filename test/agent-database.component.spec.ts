@@ -6,7 +6,7 @@ import { codexAutomationMarker } from '../agent/automations/codex-automation-pla
 import { automationHash } from '../agent/automation-hash.ts';
 import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, readdir, rm, stat, symlink } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -537,6 +537,15 @@ describe('agent database', () => {
           recursive: true,
         });
     }
+    // This installation predates shared schedules; its journal proves the agent copies are authoritative.
+    for (const name of await readdir(join(schemaRoot, 'installation-migrations')))
+      if (name < '20261128163537')
+        await cp(
+          join(schemaRoot, 'installation-migrations', name),
+          join(prior, 'installation-migrations', name),
+          { recursive: true },
+        );
+    await bind(root, 'older', prior).installation.install();
     for (const id of ['older', 'upgraded']) {
       const { scope, binding, definition } = scheduleFixture(id, 'job');
       const payload = JSON.stringify({ definition }, null, 2);
@@ -582,6 +591,37 @@ describe('agent database', () => {
       });
     }
     assert.equal((await installation.install()).status, 'unchanged');
+  });
+
+  it('should preserve and identify agent registrations without headers before and after the upgrade', async () => {
+    const old = join(root, 'batch-five');
+    for (const name of await readdir(join(schemaRoot, 'migrations')))
+      if (name < '20261130020651')
+        await cp(join(schemaRoot, 'migrations', name), join(old, 'migrations', name), {
+          recursive: true,
+        });
+    for (const id of ['legacy', 'current']) {
+      await bind(root, id, id === 'legacy' ? old : schemaRoot).agent.install();
+      const { agent } = bind(root, id);
+      const db = new DatabaseSync(join(root, 'agents', id + '.sqlite'));
+      try {
+        db.prepare(
+          'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES (?,?,?,0,0)',
+        ).run('test-scope', 'lost-owner', '{}');
+        const history = db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all();
+        const finding = await agent.inspect();
+        assert.equal(finding.code, 'automation-ownership-invalid');
+        assert.match(finding.message, /lost-owner.*test-scope/);
+        await assert.rejects(agent.install(), { code: 'automation-ownership-invalid' });
+        assert.deepEqual(
+          db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all(),
+          history,
+        );
+        assert.equal(db.prepare('SELECT id FROM automation_registrations').get()?.id, 'lost-owner');
+      } finally {
+        db.close();
+      }
+    }
   });
 
   it('should keep authoritative schedules recoverable across an interrupted multi-agent cutover', async () => {
@@ -652,6 +692,22 @@ describe('agent database', () => {
       );
       assert.equal(source.prepare('SELECT count(*) n FROM automation_registrations').get()?.n, 2);
       await assert.rejects(pair.installation.checkCodexScheduleCutover(), /migration pending/);
+      const sharedFile = join(location.installationRoot, 'agent-system.sqlite');
+      await rename(sharedFile, sharedFile + '.backup');
+      try {
+        await assert.rejects(pair.installation.checkCodexScheduleCutover(), {
+          code: 'automation-storage-source-missing',
+        });
+        const finding = await pair.installation.inspect();
+        assert.equal(finding.status, 'blocked');
+        assert.match(finding.remediation ?? '', /restore.*agent-system.sqlite/i);
+        await assert.rejects(pair.installation.install(), {
+          code: 'automation-storage-source-missing',
+        });
+        await assert.rejects(stat(sharedFile), { code: 'ENOENT' });
+      } finally {
+        await rename(sharedFile + '.backup', sharedFile);
+      }
       const second = new DatabaseSync(join(location.agentRoot, 'second.sqlite'));
       try {
         assert.equal(

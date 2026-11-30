@@ -237,6 +237,16 @@ function checkRecoveryMigration(client: DatabaseSync, pending: readonly { name: 
     );
 }
 
+function hasMigrationHistory(client: DatabaseSync) {
+  return !!(
+    client
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__drizzle_migrations'")
+      .get() && client.prepare('SELECT 1 FROM __drizzle_migrations LIMIT 1').get()
+  );
+}
+
+const restoreScheduleSource =
+  'Restore the matching agent-system.sqlite from backup before running Install.';
 const retireSchedulesMigration = '20261130020651_retire-installation-schedules';
 
 class SqliteDatabase {
@@ -357,6 +367,26 @@ class SqliteDatabase {
         .all()
         .map(({ name }) => name),
     );
+    if (tables.has('automation_registrations')) {
+      const orphan = client
+        .prepare(
+          'SELECT scope, id FROM automation_registrations r ' +
+            (tables.has('automation_state')
+              ? 'WHERE NOT EXISTS (SELECT 1 FROM automation_state h WHERE h.scope = r.scope) '
+              : '') +
+            'LIMIT 1',
+        )
+        .get();
+      if (orphan)
+        throw new AgentSystemLifecycleError(
+          this.component,
+          'automation-ownership-invalid',
+          'automation registration ' +
+            orphan.id +
+            ' has no schedule owner in scope ' +
+            orphan.scope,
+        );
+    }
     if (tables.has('direct_entries')) checkDirectEntries(client);
     for (const family of ['intake', 'dispatch'] as const) {
       const records = family + '_records';
@@ -805,6 +835,29 @@ class SqliteAgentStore extends SqliteDatabase {
 
   async stageReplyMigration(shared: DatabaseSync) {
     return this.use(true, (db) => stageReplyPublications(shared, db.$client));
+  }
+
+  async requireNoCodexScheduleOwner() {
+    await this.use(true, (db) => {
+      const client = db.$client;
+      const columns = client
+        .prepare("SELECT name FROM pragma_table_info('automation_state')")
+        .all();
+      if (!columns.length) return;
+      const binding = columns.some((c) => c.name === 'agent_id')
+        ? 'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL'
+        : 'json_type(' +
+          migrationPayloadColumn(client, 'automation_state') +
+          ", '$.binding') IS NOT NULL";
+      const owner = client
+        .prepare('SELECT scope FROM automation_state WHERE ' + binding + ' LIMIT 1')
+        .get();
+      if (owner)
+        throw new CodexAutomationError(
+          'automation-storage-source-missing',
+          `Cannot verify schedule ownership for ${owner.scope} in ${this.path}. ${restoreScheduleSource}`,
+        );
+    });
   }
 
   async stageCodexSchedules(shared: DatabaseSync, agentId: string) {
@@ -1316,6 +1369,21 @@ class SqliteAgentStore extends SqliteDatabase {
 }
 
 class SqliteInstallationStore extends SqliteDatabase {
+  constructor(
+    private readonly location: SqliteInstallation,
+    prepare: (pending: string[], client: DatabaseSync) => Promise<void>,
+    transfer: (client: DatabaseSync) => Promise<void>,
+  ) {
+    super(
+      location.installationRoot,
+      'agent-system.sqlite',
+      'agent-system-storage',
+      join(location.schemaRoot, 'installation-migrations'),
+      prepare,
+      transfer,
+    );
+  }
+
   private readonly records = sqliteRecords<InstallationRows>(
     installationTables,
     this.use.bind(this),
@@ -1323,24 +1391,57 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  async checkCodexScheduleCutover() {
-    // An interrupted copy can leave a readable but stale agent ledger. A fresh profile
-    // has no source ledger; Doctor must still be able to preview its first Install.
-    try {
-      await this.use(true, (db) => {
-        if (
-          !db.$client
-            .prepare('SELECT 1 FROM __drizzle_migrations WHERE name=?')
-            .get(retireSchedulesMigration)
-        )
-          throw new CodexAutomationError(
-            'automation-storage-migration-pending',
-            'Codex schedule ownership migration pending; run Agent System install',
-          );
-      });
-    } catch (error) {
+  private async scheduleCutoverPending() {
+    const state = await this.use(true, (db) => {
+      if (!hasMigrationHistory(db.$client)) return 'missing';
+      return db.$client
+        .prepare('SELECT 1 FROM __drizzle_migrations WHERE name=?')
+        .get(retireSchedulesMigration)
+        ? 'complete'
+        : 'pending';
+    }).catch((error: unknown) => {
       if (nodeErrorCode(error) !== 'ENOENT') throw error;
+      return 'missing';
+    });
+    if (state === 'missing') await requireNoCodexScheduleOwners(this.location);
+    return state === 'pending';
+  }
+
+  override async inspect(): Promise<AgentSystemLifecycleFinding> {
+    const finding = await super.inspect();
+    if (this.location.migrateCodexSchedules && finding.status === 'drift') {
+      try {
+        await this.scheduleCutoverPending();
+      } catch (error) {
+        if (
+          !(error instanceof CodexAutomationError) ||
+          error.code !== 'automation-storage-source-missing'
+        )
+          throw error;
+        return {
+          component: finding.component,
+          status: 'blocked',
+          code: error.code,
+          message: error.message,
+          remediation: restoreScheduleSource,
+        };
+      }
     }
+    return finding;
+  }
+
+  override async install() {
+    // Check before creating the file so a missing source stays recoverable in place.
+    if (this.location.migrateCodexSchedules) await this.scheduleCutoverPending();
+    return super.install();
+  }
+
+  async checkCodexScheduleCutover() {
+    if (await this.scheduleCutoverPending())
+      throw new CodexAutomationError(
+        'automation-storage-migration-pending',
+        'Codex schedule ownership migration pending; run Agent System install',
+      );
   }
 
   async attachForReply(client: DatabaseSync) {
@@ -1478,13 +1579,18 @@ class SqliteInstallationStore extends SqliteDatabase {
   }
 }
 
+async function requireNoCodexScheduleOwners(location: SqliteInstallation) {
+  for await (const { agent } of sqliteAgentDatabases(location))
+    await agent.requireNoCodexScheduleOwner();
+}
+
 export function bindSqliteInstallation(installation: SqliteInstallation) {
   return new SqliteInstallationStore(
-    installation.installationRoot,
-    'agent-system.sqlite',
-    'agent-system-storage',
-    join(installation.schemaRoot, 'installation-migrations'),
+    installation,
     async (pending, client) => {
+      // Recheck on the locked connection in case the file changed after preflight.
+      if (installation.migrateCodexSchedules && !hasMigrationHistory(client))
+        await requireNoCodexScheduleOwners(installation);
       if (pending.includes('20261125030731_reserve-reply-publications')) {
         client.exec(
           'CREATE TEMP TABLE prior_reply_publications (publisher TEXT, target TEXT, PRIMARY KEY (publisher, target))',
