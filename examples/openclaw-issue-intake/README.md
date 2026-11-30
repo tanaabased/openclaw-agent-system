@@ -174,7 +174,7 @@ import { DatabaseSync } from 'node:sqlite';
 const { agentDatabases } = await import(process.env.GITHUB_WORKSPACE + '/scripts/sqlite-example-state.mjs');
 for (const path of agentDatabases()) {
   const db = new DatabaseSync(path, { timeout: 5000 });
-  db.exec("UPDATE dispatch_records SET value = json_set(value, '$.routingNote', 'unused', '$.reservationVersion', 1) WHERE scope NOT LIKE 'pickup:%'");
+  db.exec("UPDATE dispatch_records SET data = json_set(data, '$.routingNote', 'unused', '$.reservationVersion', 1) WHERE scope NOT LIKE 'pickup:%'");
   db.close();
 }
 NODE
