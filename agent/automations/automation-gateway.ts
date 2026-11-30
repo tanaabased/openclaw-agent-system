@@ -326,26 +326,27 @@ export const requestAutomationGateway: AutomationGateway = async (method, params
 };
 operatorGateways.add(requestAutomationGateway);
 
-export interface NativeAutomation extends Record<string, unknown> {
+export interface ObservedAutomation extends Record<string, unknown> {
   id: string;
   declarationKey: string;
   agentId: string;
   enabled: boolean;
-  configRevision: string;
   schedule: Record<string, unknown>;
   payload: Record<string, unknown>;
   state: Record<string, unknown>;
 }
 
-export function nativeAutomation(value: unknown): NativeAutomation {
-  const job = value as NativeAutomation | undefined;
+export interface NativeAutomation extends ObservedAutomation {
+  configRevision: string;
+}
+
+export function observedAutomation(value: unknown): ObservedAutomation {
+  const job = value as ObservedAutomation | undefined;
   if (
     !job ||
     !nativeObject(value) ||
     typeof job.id !== 'string' ||
     !job.id ||
-    typeof job.configRevision !== 'string' ||
-    !job.configRevision ||
     typeof job.enabled !== 'boolean' ||
     !nativeObject(job.schedule) ||
     !nativeObject(job.payload) ||
@@ -353,6 +354,13 @@ export function nativeAutomation(value: unknown): NativeAutomation {
   ) {
     throw new AutomationError('automation-native-response-invalid');
   }
+  return job;
+}
+
+export function nativeAutomation(value: unknown): NativeAutomation {
+  const job = observedAutomation(value) as NativeAutomation;
+  if (typeof job.configRevision !== 'string' || !job.configRevision)
+    throw new AutomationError('automation-native-response-invalid');
   return job;
 }
 
