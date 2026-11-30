@@ -467,7 +467,7 @@ class SqliteDatabase {
     }
   }
 
-  async inspect(): Promise<AgentSystemLifecycleFinding> {
+  async inspect(migrationOnly = false): Promise<AgentSystemLifecycleFinding> {
     const component = this.component;
     const remediation = 'run Agent System install';
     try {
@@ -488,13 +488,16 @@ class SqliteDatabase {
       const client = connection.db.$client;
       try {
         const pending = this.pendingMigrations(client);
-        this.checkWorkflowRecords(client);
-        checkRecoveryMigration(client, pending);
+        if (!migrationOnly) {
+          this.checkWorkflowRecords(client);
+          checkRecoveryMigration(client, pending);
+        }
         if (pending.length)
           return {
             component,
             code: component + '-migrations-pending',
             status: 'drift',
+            storageMigration: { database: this.filename, pending: pending.map(({ name }) => name) },
             message:
               '`' +
               this.filename +
@@ -563,7 +566,7 @@ class SqliteDatabase {
         component: this.component,
         code: this.component + '-ready',
         status: changes ? (empty ? 'created' : 'updated') : 'unchanged',
-        message: '`' + this.filename + '` is ready',
+        message: '`' + this.filename + (changes && !empty ? '` updated' : '` is ready'),
       };
     } finally {
       db.$client.close();
@@ -1443,9 +1446,9 @@ class SqliteInstallationStore extends SqliteDatabase {
     return state === 'pending';
   }
 
-  override async inspect(): Promise<AgentSystemLifecycleFinding> {
-    const finding = await super.inspect();
-    if (this.location.migrateCodexSchedules && finding.status === 'drift') {
+  override async inspect(migrationOnly = false): Promise<AgentSystemLifecycleFinding> {
+    const finding = await super.inspect(migrationOnly);
+    if (!migrationOnly && this.location.migrateCodexSchedules && finding.status === 'drift') {
       try {
         await this.scheduleCutoverPending();
       } catch (error) {

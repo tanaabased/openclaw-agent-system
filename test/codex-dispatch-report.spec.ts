@@ -225,7 +225,7 @@ describe('agent/codex-dispatch-report', () => {
       },
     };
     const update = prepareDispatchReport({ ...input, intake: current });
-    assert.match(update.response, /> ## ✨ UPDATE AVAILABLE/);
+    assert.match(update.response, /> ## ✨ UPDATE REQUIRED/);
     assert.match(update.response, /New intake is paused/);
     assert.match(update.response, /Install.*update.*resume intake/);
     assert.match(update.response, /`intake-automation-update-required`/);

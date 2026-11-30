@@ -164,6 +164,47 @@ describe('agent/codex-setup', () => {
     assert.equal(ready.automations.status, 'aligned');
   });
 
+  it('should defer schema-dependent checks and preserve pins through install', async () => {
+    await manifest('');
+    const location = codexStoragePaths(pluginData);
+    const old = join(root, 'pre-pins');
+    for (const name of await readdir(join(location.schemaRoot, 'migrations'))) {
+      if (name < '20261129133526')
+        await cp(join(location.schemaRoot, 'migrations', name), join(old, 'migrations', name), {
+          recursive: true,
+        });
+    }
+    await bindSqliteStorage({ ...location, schemaRoot: old }, 'emori').agent.install();
+    const path = join(location.agentRoot, 'emori.sqlite');
+    const pin = { login: 'operator', nodeId: 'U_operator', type: 'User' };
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare('INSERT INTO github_identity_pins (scope,id,value) VALUES (?,?,?)').run(
+        'fixture',
+        '@operator',
+        JSON.stringify(pin),
+      );
+    } finally {
+      db.close();
+    }
+    const before = await readFile(path);
+    const preview = await inspectCodexSetup(pluginData, undefined, dependencies);
+    assert.equal(preview.intake.code, 'agent-storage-migrations-pending');
+    assert(
+      preview.findings.some(({ storageMigration }) =>
+        storageMigration?.pending.includes('20261129133526_extract-github-identity-pins'),
+      ),
+    );
+    assert(preview.findings.some(({ component }) => component === 'issue-pickup'));
+    assert.deepEqual(await readFile(path), before);
+    await installCodexSetup(pluginData, undefined, dependencies);
+    const ready = await inspectCodexSetup(pluginData, undefined, dependencies);
+    assert(ready.findings.some(({ code }) => code === 'agent-storage-ready'));
+    assert.notEqual(ready.intake.code, preview.intake.code);
+    const current = bindSqliteStorage(location, 'emori');
+    assert.deepEqual(await current.agent.readIdentityPins('fixture'), { '@operator': pin });
+  });
+
   it('should report an orphaned active registration through doctor', async () => {
     await manifest('');
     const deps = { ...dependencies, codexHome: join(root, 'codex') };

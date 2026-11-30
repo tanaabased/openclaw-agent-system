@@ -63,6 +63,7 @@ export type AgentSystemLifecycleFindingStatus =
 export interface AgentSystemLifecycleFinding extends AgentSystemLifecycleAutomationFacts {
   providerDiagnostic?: ProviderDiagnostic;
   sessionDispatchDiagnostic?: SessionDispatchDiagnostic;
+  storageMigration?: { database: string; pending: string[] };
   code: string;
   component: string;
   stepId?: string;
@@ -225,9 +226,22 @@ export default class AgentSystemLifecycleRegistry {
 
   async inspect(
     context: AgentSystemLifecycleExecutionContext,
+    stopOnStorageMigration = false,
   ): Promise<AgentSystemLifecycleFinding[]> {
     const findings: AgentSystemLifecycleFinding[] = [];
-    for (const contribution of this.#ordered(context)) {
+    const ordered = this.#ordered(context);
+    const isStorage = ({ id }: OrderedContribution) =>
+      id === 'agent-storage' || id === 'agent-system-storage';
+    const inspectionOrder = stopOnStorageMigration
+      ? [...ordered.filter(isStorage), ...ordered.filter((entry) => !isStorage(entry))]
+      : ordered;
+    for (const contribution of inspectionOrder) {
+      if (
+        stopOnStorageMigration &&
+        !isStorage(contribution) &&
+        findings.some(({ storageMigration }) => storageMigration !== undefined)
+      )
+        return findings.filter(({ status }) => status !== 'healthy');
       context.signal?.throwIfAborted();
       await context.assertCurrent?.();
       let result;
