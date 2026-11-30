@@ -603,11 +603,7 @@ try {
     ]);
     const databasePath = join(data, 'instance', 'agent-system.sqlite');
     using database = new DatabaseSync(databasePath);
-    const savedLauncher = () =>
-      JSON.parse(String(database.prepare('SELECT value FROM codex_launchers').get()?.value)) as {
-        path: string;
-        sha256: string;
-      };
+    const savedLauncher = () => database.prepare('SELECT path, sha256 FROM codex_launchers').get()!;
     assert.equal(savedLauncher().path, cli);
     database.exec('DELETE FROM codex_launchers');
     assert.equal(finding(await inspect(), 'launcher-ready')?.message, cli);

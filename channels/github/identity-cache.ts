@@ -74,13 +74,12 @@ export default class GitHubIdentityCache {
   }
 
   async read() {
-    const rows = await this.storage
-      .read({ githubIdentityPins: { scope: this.location.scope } })
+    const entries = await this.storage
+      .readIdentityPins(this.location.scope)
       .catch((error: unknown) => {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
-        return { githubIdentityPins: [] };
+        return {};
       });
-    const entries = Object.fromEntries(rows.githubIdentityPins.map(({ id, value }) => [id, value]));
     const state = { version: 1 as const, entries };
     if (!Value.Check(cacheSchema, state)) throw new Error('github-identity-cache-invalid');
     return state;

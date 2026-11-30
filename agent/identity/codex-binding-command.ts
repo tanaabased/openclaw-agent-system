@@ -105,7 +105,7 @@ export async function codexBindingCommand(action: string, options: BindingOption
             if (record) {
               await store.install();
               await store.write([
-                { table: 'codexLaunchers', action: 'save', row: { id: 'launcher', value: record } },
+                { table: 'codexLaunchers', action: 'save', row: { id: 'launcher', ...record } },
               ]);
             }
             return finding;

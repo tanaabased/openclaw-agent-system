@@ -1,5 +1,11 @@
 import type { BoundStorage } from '../agent/storage/storage-lifecycle.ts';
-import type { AgentRows } from '../agent/storage/workflow-records.ts';
+import {
+  dispatchRecordRow,
+  dispatchStateRow,
+  dispatchRecordValue,
+  dispatchStateValue,
+} from '../agent/storage/journal-rows.ts';
+import type { DispatchEnvelope } from '../agent/storage/dispatch-backend.ts';
 
 // Seed retained rows directly so the journal can be tested against damaged and older payloads.
 export async function seedDispatchRows(
@@ -10,13 +16,13 @@ export async function seedDispatchRows(
   const { records, ...header } = state;
   const ids = new Set<string>();
   const rows = records.map((record, index) => {
-    const value = record as AgentRows['dispatchRecords']['value'];
+    const value = record as DispatchEnvelope['records'][number];
     const id = value?.id && !ids.has(value.id) ? value.id : 'damaged-' + index;
     ids.add(id);
     return {
       table: 'dispatchRecords' as const,
       action: 'insert' as const,
-      row: { scope, id, value },
+      row: { scope, id, position: index, ...dispatchRecordRow(value) },
     };
   });
   await agent.write([
@@ -24,7 +30,7 @@ export async function seedDispatchRows(
     {
       table: 'dispatchState',
       action: 'save',
-      row: { scope, value: header as AgentRows['dispatchState']['value'] },
+      row: { scope, ...dispatchStateRow(header as Omit<DispatchEnvelope, 'records'>) },
     },
     ...rows,
   ]);
@@ -35,6 +41,11 @@ export async function readDispatchRows(agent: BoundStorage['agent'], scope: stri
     dispatchState: { scope },
     dispatchRecords: { scope },
   });
-  const header = dispatchState[0]?.value;
-  return header && { ...header, records: dispatchRecords.map(({ value }) => value) };
+  const header = dispatchState[0] && dispatchStateValue(dispatchState[0]);
+  return (
+    header && {
+      ...header,
+      records: dispatchRecords.sort((a, b) => a.position - b.position).map(dispatchRecordValue),
+    }
+  );
 }

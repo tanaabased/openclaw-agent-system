@@ -1,4 +1,5 @@
 CREATE TABLE `codex_launchers` (
 	`id` text PRIMARY KEY,
-	`value` text NOT NULL
+	`path` text NOT NULL,
+	`sha256` text NOT NULL
 );
