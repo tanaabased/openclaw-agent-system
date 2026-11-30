@@ -509,7 +509,6 @@ describe('agent/openclaw task-launch', () => {
           action: 'launch',
           operation: 'prepare',
           target,
-          fresh: true,
           title: 'additional collaboration',
           assessment: { complexity: 'low', reason: 'Bounded independent collaboration.' },
         },
@@ -523,7 +522,7 @@ describe('agent/openclaw task-launch', () => {
             fixtureState.manifest,
             fixtureState.root,
             who,
-            { action: 'launch', operation: 'context', target, fresh: true },
+            { action: 'launch', operation: 'context', target },
             true,
           )
         ).status,

@@ -9,12 +9,6 @@ export const launchRequestSchema = Type.Object(
     action: Type.Literal('launch'),
     target: Type.String({ minLength: 1, maxLength: 4096 }),
     repository: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
-    fresh: Type.Optional(
-      Type.Boolean({
-        description:
-          'Legacy accepted field. New operator issue-launch requests already create independent tasks; retries retain the original attempt.',
-      }),
-    ),
     pullRequest: Type.Optional(
       Type.String({
         minLength: 1,
