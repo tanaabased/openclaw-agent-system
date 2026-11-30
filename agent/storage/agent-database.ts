@@ -69,12 +69,7 @@ import packageMetadata from '../../package.json' with { type: 'json' };
 import * as agentTables from './schema.ts';
 import * as installationTables from './installation-schema.ts';
 import sqliteRecords from './sqlite-records.ts';
-import {
-  launcherTableStatement,
-  replacePilotJournal,
-  sqliteMigrationPlan,
-} from './sqlite-migrations.ts';
-import { pilotRecovery } from './sqlite-pilot-history.ts';
+import { launcherTableStatement, sqliteMigrationPlan } from './sqlite-migrations.ts';
 import type { AgentRows, InstallationRows } from './workflow-records.ts';
 import {
   automationThreads,
@@ -357,23 +352,9 @@ class SqliteDatabase {
       const client = connection.db.$client;
       try {
         client.exec('BEGIN');
-        const { kind, pending, recovery } = this.migrationPlan(client);
-        if (recovery)
-          return {
-            component,
-            code: component + '-pilot-recovery-required',
-            status: 'blocked',
-            storageMigration: {
-              database: this.filename,
-              pending: recovery.pending,
-              recoveryTag: recovery.tag,
-            },
-            message: '`' + this.filename + '` has an older pilot schema. ' + pilotRecovery,
-            remediation: pilotRecovery,
-          };
+        const { kind, pending } = this.migrationPlan(client);
         if (kind === 'fresh') await this.verifyFresh?.();
-        else if (!migrationOnly && (kind === 'pilot' || !pending.length))
-          this.checkWorkflowRecords(client);
+        else if (!migrationOnly && !pending.length) this.checkWorkflowRecords(client);
         if (pending.length)
           return {
             component,
@@ -446,25 +427,9 @@ class SqliteDatabase {
         client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
       }
       const plan = before.pending.length ? this.migrationPlan(client, migrations) : before;
-      if (plan.recovery)
-        throw new AgentSystemLifecycleError(
-          this.component,
-          this.component + '-pilot-recovery-required',
-          '`' + this.filename + '` has an older pilot schema. ' + pilotRecovery,
-        );
       if (plan.kind === 'fresh') await this.verifyFresh?.();
-      if (plan.kind === 'pilot')
-        db.transaction(
-          () => {
-            this.checkWorkflowRecords(client);
-            replacePilotJournal(client, migrations[0]!);
-          },
-          { behavior: 'immediate' },
-        );
-      if (plan.kind !== 'pilot' || plan.pending.length > 1) {
-        if (plan.pending.length) migrateSync(migrations, db._.session);
-        db.transaction(() => this.checkWorkflowRecords(client));
-      }
+      if (plan.pending.length) migrateSync(migrations, db._.session);
+      db.transaction(() => this.checkWorkflowRecords(client));
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,
@@ -723,14 +688,13 @@ class SqliteAgentStore extends SqliteDatabase {
       const client = db.$client;
       const plan = this.migrationPlan(client);
       const owner =
-        plan.kind === 'older-pilot' ||
-        (plan.kind !== 'fresh' &&
-          client
-            .prepare(
-              'SELECT 1 FROM automation_state WHERE ' +
-                'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL LIMIT 1',
-            )
-            .get());
+        plan.kind !== 'fresh' &&
+        client
+          .prepare(
+            'SELECT 1 FROM automation_state WHERE ' +
+              'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL LIMIT 1',
+          )
+          .get();
       if (owner)
         throw new AgentSystemLifecycleError(
           'agent-system-storage',

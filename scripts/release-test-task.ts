@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   access,
   chmod,
@@ -16,12 +17,6 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-import { automationHash } from '../agent/automation-hash.ts';
-import { codexAutomationMarker } from '../agent/automations/codex-automation-plan.ts';
-import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
-import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
-import { sqlitePilotHistory } from '../agent/storage/sqlite-pilot-history.ts';
 
 import { clawHubSourceMaps, withoutClawHubSourceMapReference } from './clawhub-fallback.ts';
 import validateClawHubReport from './clawhub-validation.ts';
@@ -668,6 +663,13 @@ try {
     );
     await assert.rejects(access(shim));
     const beforeInstall = savedLauncher();
+    assert.equal(beforeInstall.path, cli);
+    assert.equal(
+      beforeInstall.sha256,
+      createHash('sha256')
+        .update(await readFile(cli))
+        .digest('hex'),
+    );
     await run(cli, ['install', '--non-interactive', '--json'], options);
     assert.deepEqual(savedLauncher(), beforeInstall);
     assert.equal(database.prepare('SELECT count(*) AS n FROM __drizzle_migrations').get()?.n, 1);
@@ -964,116 +966,6 @@ try {
     await access(commandPath);
     const result = await run(commandPath, ['--agent-system']);
     assert.equal(result.output, 'agent-system\n');
-  });
-
-  await check('cut over the final pilot journals through the packaged Codex Install', async () => {
-    const root = join(temporaryRoot, 'launcher-before-cutover');
-    const data = join(root, 'plugin-data');
-    const location = codexStoragePaths(data);
-    const workspace = join(root, 'workspace');
-    const otherWorkspace = join(root, 'other-workspace');
-    const codexHome = join(root, 'home');
-    const destination = join(root, 'bin');
-    const owner = 'other-agent';
-    const prior = bindSqliteStorage(location, owner);
-    await prior.installation.install();
-    await prior.agent.install();
-    for (const path of [workspace, codexHome, destination]) await mkdir(path, { mode: 0o700 });
-    await writeFile(join(workspace, 'agent.yaml'), 'schema-version: 1\nagent: {id: bound-agent}\n');
-
-    const scope = automationHash({
-      runtime: 'codex',
-      profile: codexHome,
-      workspaceDir: otherWorkspace,
-      agentId: owner,
-    });
-    const definition = {
-      name: 'saved',
-      kind: 'heartbeat',
-      destination: 'thread',
-      targetThreadId: 'thread',
-      status: 'ACTIVE',
-      rrule: 'FREQ=DAILY',
-      notificationPolicy: null,
-      prompt: codexAutomationMarker(scope, 'job'),
-    };
-    using shared = new DatabaseSync(join(location.installationRoot, 'agent-system.sqlite'));
-    using other = new DatabaseSync(join(location.agentRoot, owner + '.sqlite'));
-    other
-      .prepare(
-        'INSERT INTO automation_state(scope,codex_home,workspace,agent_id,data) VALUES (?,?,?,?,?)',
-      )
-      .run(scope, codexHome, otherWorkspace, owner, JSON.stringify({ version: 1, scope }));
-    other
-      .prepare(
-        'INSERT INTO automation_registrations(scope,id,native_id,position,removed,data) VALUES (?,?,?,0,0,?)',
-      )
-      .run(scope, 'job', 'native-job', JSON.stringify({ definition }));
-    for (const [db, history] of [
-      [shared, sqlitePilotHistory.installation],
-      [other, sqlitePilotHistory.agent],
-    ] as const) {
-      db.exec('DELETE FROM __drizzle_migrations');
-      const insert = db.prepare('INSERT INTO __drizzle_migrations(name,hash) VALUES (?,?)');
-      for (const { name, hash } of history) insert.run(name, hash);
-    }
-
-    const journals = () =>
-      [shared, other].map((db) =>
-        db.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all(),
-      );
-    const scheduleRows = () => [
-      other.prepare('SELECT * FROM automation_state').all(),
-      other.prepare('SELECT * FROM automation_registrations').all(),
-    ];
-    const before = { journals: journals(), schedules: scheduleRows() };
-    const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
-    const options = {
-      cwd: root,
-      env: { ...environment, HOME: codexHome, CODEX_HOME: codexHome },
-    };
-    const command = async (args: string[]) =>
-      JSON.parse(
-        (await run(process.execPath, [runtime, ...args, '--plugin-data', data], options)).output,
-      );
-    const binding = await command([
-      'binding',
-      'bind',
-      '--workspace',
-      workspace,
-      '--confirm',
-      '--launcher',
-      '--destination',
-      destination,
-    ]);
-    assert.equal(binding.launcher.code, 'launcher-ready');
-    const savedLauncher = () => shared.prepare('SELECT path, sha256 FROM codex_launchers').get();
-    const saved = savedLauncher();
-    assert.equal(saved?.path, binding.launcher.path);
-    assert.deepEqual({ journals: journals(), schedules: scheduleRows() }, before);
-    assert.equal((await prior.installation.inspect()).status, 'drift');
-    assert.equal((await prior.agent.inspect()).status, 'drift');
-
-    const installed = await command(['setup', 'install']);
-    assert.equal(
-      installed.outcomes.find(
-        (outcome: { component: string }) => outcome.component === 'agent-system-storage',
-      )?.status,
-      'updated',
-    );
-    assert.deepEqual(
-      journals().map((journal) => journal.length),
-      [1, 1],
-    );
-    assert.deepEqual(scheduleRows(), before.schedules);
-    assert.deepEqual(savedLauncher(), saved);
-    const { agent } = bindSqliteStorage(location, owner);
-    assert.deepEqual(await agent.readAutomationLedger(scope), {
-      version: 1,
-      scope,
-      binding: { codexHome, workspace: otherWorkspace, agentId: owner },
-      records: [{ id: 'job', nativeId: 'native-job', definition, removed: false }],
-    });
   });
 
   await check('ship the reusable Agent System tool launcher', async () => {

@@ -11,12 +11,11 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 
 import GoogleClient from '../tools/google/client.ts';
 import GoogleStore from '../tools/google/store.ts';
 import { fakeGoogle, googleConfiguration, googleValues, material } from './google-test-fixture.ts';
-import sqliteAgentFixture, { seedPilotJournal } from './sqlite-agent-fixture.ts';
+import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import type { AgentSystemCliRunRequest } from '../api/types.ts';
 
 describe('google store', () => {
@@ -293,12 +292,6 @@ describe('google store', () => {
       owned.reconcile('two', googleConfiguration.account, material(), workspace, [], home),
       { code: 'tool_identity_mismatch' },
     );
-    assert.equal(await install(), 'unchanged');
-    {
-      using db = new DatabaseSync(join(root, 'storage', 'instance', 'agent-system.sqlite'));
-      seedPilotJournal(db, 'installation');
-    }
-    assert.equal((await database.install()).status, 'updated');
     assert.equal(await install(), 'unchanged');
     assert.deepEqual(await activation(home), receipt);
     assert.deepEqual(await readdir(home), [receipt.generation]);

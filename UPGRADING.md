@@ -9,13 +9,18 @@ check the [host versions](#minimum-version-changes), migrate any
 
 ## SQLite v1
 
-Before upgrading from a pilot build, back up both the installation database and
-the per-agent databases. If Install reports an older pilot schema, follow the
-[source installation instructions](./DEVELOPMENT.md#install-from-source) from the
-[`sqlite-pilot-final` tag](https://github.com/tanaabased/openclaw-agent-system/tree/sqlite-pilot-final).
-Run Install for every affected workspace with that build, then retry with v1.
-Keep the final pilot backup until v1 passes Doctor and a repeat Install reports
-the databases unchanged.
+Before upgrading a pilot installation or restoring a pilot backup, keep a copy of
+the installation database and every per-agent database. Use the source installation
+instructions at each pinned revision and run Agent System Install for every affected
+workspace in this order:
+
+1. [`sqlite-pilot-final` (`788ced16`)](https://github.com/tanaabased/openclaw-agent-system/tree/788ced16cd29c2415a682bf4e78079ff8fe0d3c0)
+   applies any remaining pilot migrations.
+2. [SQLite v1 bridge (`e0c53d8d`)](https://github.com/tanaabased/openclaw-agent-system/tree/e0c53d8d8747919a93652b2c4ab329ce91d29b00)
+   converts the final pilot databases to v1.
+
+After the bridge passes Doctor and a repeat Install reports the databases unchanged,
+upgrade to the current version. Installations already on SQLite v1 can upgrade directly.
 
 ## GoG activation receipts
 

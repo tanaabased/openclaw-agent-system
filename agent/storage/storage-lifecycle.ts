@@ -39,9 +39,7 @@ export function pendingStorageMigration(finding: AgentSystemLifecycleFinding): b
 }
 
 export function storageMigrationNotice(code?: string) {
-  return /^(agent-storage|agent-system-storage)-(migrations-pending|pilot-recovery-required)$/u.test(
-    code ?? '',
-  );
+  return /^(agent-storage|agent-system-storage)-migrations-pending$/u.test(code ?? '');
 }
 
 export interface StorageSchema {
@@ -200,8 +198,7 @@ export function storageLifecycles(
     {
       ...agent,
       async reconcile(context: AgentSystemLifecycleContext) {
-        // An earlier pilot recovery build cannot open a database whose journal
-        // has already been replaced. Verify the other database before cutting over.
+        // Check the shared database before applying any agent migrations.
         const shared = await bindInstallationStore({ sqliteInstallation: location });
         const finding = await shared.inspect(true);
         if (finding.status === 'blocked')

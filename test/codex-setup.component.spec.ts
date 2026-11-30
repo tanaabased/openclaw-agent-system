@@ -6,8 +6,6 @@ import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { join } from 'node:path';
-import { seedPilotJournal } from './sqlite-agent-fixture.ts';
-import { sqlitePilotHistory, sqlitePilotTag } from '../agent/storage/sqlite-pilot-history.ts';
 
 import { bindCodexWorkspace } from '../agent/identity/codex-workspace-binding.ts';
 import {
@@ -90,14 +88,12 @@ describe('agent/codex-setup', () => {
     });
   });
 
-  it('should preserve a missing installation source guard and cut over all codex agent journals', async () => {
+  it('should refuse to recreate missing installation storage while a codex schedule has an owner', async () => {
     await manifest('');
     const deps = { ...dependencies, codexHome: join(root, 'codex') };
     const location = codexStoragePaths(pluginData);
     const bound = bindSqliteStorage(location, 'emori');
-    const other = bindSqliteStorage(location, 'other');
     await bound.agent.install();
-    await other.agent.install();
     await bound.installation.install();
     const scope = automationHash({
       runtime: 'codex',
@@ -106,85 +102,62 @@ describe('agent/codex-setup', () => {
       agentId: 'emori',
     });
     const path = join(location.agentRoot, 'emori.sqlite');
-    const otherPath = join(location.agentRoot, 'other.sqlite');
     const sharedPath = join(location.installationRoot, 'agent-system.sqlite');
     {
       using agent = new DatabaseSync(path);
-      using inactive = new DatabaseSync(otherPath);
-      using shared = new DatabaseSync(sharedPath);
       agent
         .prepare(
           'INSERT INTO automation_state(scope,workspace,codex_home,agent_id,data) VALUES(?,?,?,?,?)',
         )
         .run(scope, workspace, deps.codexHome, 'emori', JSON.stringify({ version: 1, scope }));
-      seedPilotJournal(agent, 'agent');
-      seedPilotJournal(inactive, 'agent');
-      seedPilotJournal(shared, 'installation');
     }
 
     await rename(sharedPath, sharedPath + '.backup');
-    const missing = await inspectCodexSetup(pluginData, undefined, deps);
-    assert(
-      missing.automations.findings.some((row) => row.code === 'automation-storage-source-missing'),
-    );
+    const missing = await bound.installation.inspect();
+    assert.equal(missing.status, 'blocked');
+    assert.equal(missing.code, 'automation-storage-source-missing');
     await assert.rejects(installCodexSetup(pluginData, undefined, deps), {
       code: 'automation-storage-source-missing',
     });
     await assert.rejects(access(sharedPath), { code: 'ENOENT' });
     await rename(sharedPath + '.backup', sharedPath);
-    const preview = await inspectCodexSetup(pluginData, undefined, deps);
-    assert.equal(preview.automations.status, 'blocked');
-    assert(preview.findings.some((row) => row.code === 'agent-system-storage-migrations-pending'));
     await installCodexSetup(pluginData, undefined, deps);
     const ready = await inspectCodexSetup(pluginData, undefined, deps);
     assert(ready.findings.some((row) => row.code === 'agent-system-storage-ready'));
     assert.equal(ready.automations.status, 'aligned');
-    assert.equal((await other.agent.inspect()).status, 'healthy');
     assert.equal((await bound.agent.listScheduleOwners())[0]?.scope, scope);
   });
 
-  it('should require the recovery build before installing across incompatible pilot journals', async () => {
+  it('should check shared and other agent journals before initializing the bound agent', async () => {
     await manifest('');
     const location = codexStoragePaths(pluginData);
-    const current = bindSqliteStorage(location, 'emori');
-    await current.agent.install();
-    await current.installation.install();
-    const path = join(location.agentRoot, 'emori.sqlite');
-    const sharedPath = join(location.installationRoot, 'agent-system.sqlite');
-    const pin = { login: 'operator', nodeId: 'U_operator', type: 'User' };
-    {
-      using agent = new DatabaseSync(path);
-      using installation = new DatabaseSync(sharedPath);
-      agent
-        .prepare(
-          'INSERT INTO github_identity_pins (scope,id,login,node_id,type) VALUES (?,?,?,?,?)',
-        )
-        .run('fixture', '@operator', pin.login, pin.nodeId, pin.type);
-      seedPilotJournal(agent, 'agent');
-      seedPilotJournal(installation, 'installation', sqlitePilotHistory.installation.length - 2);
-    }
-    const before = await readFile(path);
-    const beforeShared = await readFile(sharedPath);
-    const preview = await inspectCodexSetup(pluginData, undefined, dependencies);
-    assert(
-      preview.findings.some(
-        ({ storageMigration }) => storageMigration?.recoveryTag === sqlitePilotTag,
-      ),
-    );
-    assert(preview.findings.some(({ component }) => component === 'issue-pickup'));
-    await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), {
-      code: 'agent-system-storage-pilot-recovery-required',
-    });
-    assert.deepEqual(await readFile(path), before);
-    assert.deepEqual(await readFile(sharedPath), beforeShared);
-    {
-      using installation = new DatabaseSync(sharedPath);
-      seedPilotJournal(installation, 'installation');
+    const other = bindSqliteStorage(location, 'other');
+    await other.agent.install();
+    await other.installation.install();
+    const boundPath = join(location.agentRoot, 'emori.sqlite');
+
+    for (const [path, code] of [
+      [
+        join(location.installationRoot, 'agent-system.sqlite'),
+        'agent-system-storage-unknown-migration',
+      ],
+      [join(location.agentRoot, 'other.sqlite'), 'agent-storage-unknown-migration'],
+    ] as const) {
+      using db = new DatabaseSync(path);
+      db.prepare('INSERT INTO __drizzle_migrations (name, hash) VALUES (?, ?)').run(
+        'unpackaged',
+        'future',
+      );
+      await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), { code });
+      await assert.rejects(access(boundPath), { code: 'ENOENT' });
+      assert.equal(
+        db.prepare('DELETE FROM __drizzle_migrations WHERE name = ?').run('unpackaged').changes,
+        1,
+      );
     }
     await installCodexSetup(pluginData, undefined, dependencies);
-    const ready = await inspectCodexSetup(pluginData, undefined, dependencies);
-    assert(ready.findings.some(({ code }) => code === 'agent-storage-ready'));
-    assert.deepEqual(await current.agent.readIdentityPins('fixture'), { '@operator': pin });
+    const bound = bindSqliteStorage(location, 'emori');
+    assert.equal((await bound.agent.inspect()).status, 'healthy');
   });
 
   it('should report an orphaned active registration through doctor', async () => {
