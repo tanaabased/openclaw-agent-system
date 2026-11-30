@@ -32,13 +32,16 @@ export default async function openClawEntryContext<T>(
     result?: ImplementationResult,
   ) => Promise<T>,
 ) {
+  const action = input.action;
   const nativeRead =
-    !!input.action &&
-    typeof input.action === 'object' &&
-    'action' in input.action &&
-    input.action.action === 'assessment' &&
-    'operation' in input.action &&
-    input.action.operation === 'context';
+    !!action &&
+    typeof action === 'object' &&
+    'action' in action &&
+    action.action === 'assessment' &&
+    'operation' in action &&
+    action.operation === 'context';
+  const requestedTarget = nativeRead && 'target' in action ? action.target : undefined;
+  const discoverThread = nativeRead && requestedTarget === undefined;
   const implementation =
     !!input.action &&
     typeof input.action === 'object' &&
@@ -83,35 +86,28 @@ export default async function openClawEntryContext<T>(
         evidence: record.context,
       };
     };
-    const records = (await journal.read()).records.filter(
-      (record) => record.threadId === caller.sessionKey,
-    );
+    const records = discoverThread
+      ? await journal.threadContextCandidates(caller.sessionKey)
+      : (await journal.read()).records.filter((record) => record.threadId === caller.sessionKey);
     if (records.length > 1) throw new Error('assessment-managed-owner-ambiguous');
     const admission =
       records[0] && dispatchAdmission(records[0], (await current.store.read())?.records ?? []);
     if (records.length && !admission) throw new Error('assessment-managed-admission-missing');
     const currentTarget = admission ? managedTargetUrl(admission) : undefined;
     const nativeContextRequest =
-      !!records[0] &&
+      records.length > 0 &&
       nativeRead &&
-      !!input.action &&
-      typeof input.action === 'object' &&
-      'operation' in input.action &&
-      input.action.operation === 'context' &&
-      (!('target' in input.action) ||
-        input.action.target === undefined ||
-        input.action.target === currentTarget);
-    const readOnlyNative =
-      nativeContextRequest &&
-      admission &&
-      Boolean(
-        (
-          await managed({
+      (requestedTarget === undefined || requestedTarget === currentTarget);
+    const verified =
+      nativeContextRequest && admission
+        ? await managed({
             repository: `${admission.repository.owner.login}/${admission.repository.name}`,
             number: admission.issue.number,
           })
-        )?.nativeContext,
-      );
+        : undefined;
+    if (discoverThread && records.length && verified?.owner?.id !== records[0]!.id)
+      throw new Error('assessment-managed-context-invalid');
+    const readOnlyNative = Boolean(verified?.nativeContext);
     if (routeManaged) {
       const routed = await managedImplementationRoute({
         action: input.action,

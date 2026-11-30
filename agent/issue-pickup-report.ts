@@ -10,6 +10,7 @@ import card, {
   githubNotificationMarkdownCode as code,
   githubNotificationMarkdownText as text,
 } from '../channels/github/presentation/card.ts';
+import codexIssueNotice from './codex-issue-notice.ts';
 import debugCard from '../channels/github/presentation/debug.ts';
 
 /** One outcome per native scan. The chat owns history; reports never govern admission. */
@@ -29,6 +30,18 @@ export default function issuePickupReport(input: {
   capacity?: { occupied: number; limit: number };
 }) {
   const { outcome } = input;
+  if (
+    outcome.code === 'agent-storage-migrations-pending' ||
+    outcome.code === 'agent-system-storage-migrations-pending'
+  ) {
+    const notice = codexIssueNotice({
+      event: 'failure',
+      changed: true,
+      code: outcome.code,
+      actionMarkdown: 'Run Agent System Install, then retry issue pickup.',
+    });
+    return { response: notice.message, notify: notice.notify };
+  }
   if (['material', 'discovering', 'selection-required'].includes(outcome.status))
     return { response: '', notify: false };
   const repository = outcome.repository;

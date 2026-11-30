@@ -7,6 +7,16 @@ import type { RecordChange, WorkflowRecords } from './workflow-records.ts';
 type Database = ReturnType<typeof drizzle>;
 type Use = <T>(readOnly: boolean, operation: (db: Database) => T) => Promise<T>;
 
+// Inspection and cross-database migration reads can encounter either schema.
+export function migrationPayloadColumn(
+  client: Database['$client'],
+  table: string,
+): 'value' | 'data' {
+  return client.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name='data'").get(table)
+    ? 'data'
+    : 'value';
+}
+
 const primaryKeys = new WeakMap<SQLiteTable, [string, SQLiteColumn][]>();
 function keys(table: SQLiteTable) {
   let keys = primaryKeys.get(table);
@@ -28,7 +38,13 @@ function match(table: SQLiteTable, filter: object, exact: boolean) {
   return and(
     ...fields.map(([name, value]) => {
       const column = columns.find(([field]) => field === name)?.[1];
-      if (!column || typeof value !== 'string' || !value) throw new Error('invalid storage key');
+      if (
+        !column ||
+        (name === 'position'
+          ? !Number.isSafeInteger(value) || value < 0
+          : typeof value !== 'string' || !value)
+      )
+        throw new Error('invalid storage key');
       return eq(column, value);
     }),
   );
@@ -51,7 +67,7 @@ export default function sqliteRecords<Records>(
                 .select()
                 .from(table)
                 .where(where)
-                .orderBy(sql`rowid`)
+                .orderBy(getTableColumns(table).position ?? sql`rowid`)
                 .all(),
             ];
           });

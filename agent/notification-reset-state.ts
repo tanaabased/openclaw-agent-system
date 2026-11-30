@@ -1,3 +1,4 @@
+import { resetValue, resourceValue } from './storage/recovery-rows.ts';
 import withWorkflowLock from './storage/workflow-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -28,7 +29,7 @@ const resource = Type.Object({
     Type.Literal('preserved'),
   ]),
 });
-const schema = Type.Object(
+export const notificationResetSchema = Type.Object(
   {
     version: Type.Literal(1),
     id: text,
@@ -73,7 +74,7 @@ const schema = Type.Object(
   },
   { additionalProperties: false },
 );
-export type NotificationResetRecord = Static<typeof schema>;
+export type NotificationResetRecord = Static<typeof notificationResetSchema>;
 export type NotificationResetResource = Static<typeof resource>;
 
 const access = new AsyncLocalStorage<string>();
@@ -101,17 +102,21 @@ export default class NotificationResetStore {
   ) {}
   private async readSaved(): Promise<unknown> {
     const rows = await this.storage
-      .read({ notificationResets: { scope: this.scope } })
+      .read({
+        notificationResets: { scope: this.scope },
+        notificationResetResources: { scope: this.scope },
+      })
       .catch((error: unknown) => {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
-        return { notificationResets: [] };
+        return { notificationResets: [], notificationResetResources: [] };
       });
-    return rows.notificationResets[0]?.value;
+    const [header] = rows.notificationResets;
+    return header && resetValue(header, rows.notificationResetResources.map(resourceValue));
   }
   async read(): Promise<NotificationResetRecord | undefined> {
     const record = await this.readSaved();
     if (record === undefined) return;
-    if (!Value.Check(schema, record) || record.scope !== this.scope)
+    if (!Value.Check(notificationResetSchema, record) || record.scope !== this.scope)
       throw new Error('notification-reset-state-invalid');
     return record;
   }
@@ -139,19 +144,13 @@ export default class NotificationResetStore {
           await this.read(),
           async (record, checkpoint) => {
             lock.assertHeld();
-            if (!Value.Check(schema, record) || record.scope !== this.scope)
+            if (!Value.Check(notificationResetSchema, record) || record.scope !== this.scope)
               throw new Error('notification-reset-state-invalid');
             const contents = JSON.stringify(record);
             if (Buffer.byteLength(contents) > maximumBytes)
               throw new Error('The notification reset exceeds its size limit.');
             if (checkpoint) return this.storage.beginNotificationReset(record, checkpoint.expected);
-            await this.storage.write([
-              {
-                table: 'notificationResets',
-                action: 'save',
-                row: { scope: this.scope, value: record },
-              },
-            ]);
+            await this.storage.saveNotificationReset(record);
           },
           async () => {
             lock.assertHeld();

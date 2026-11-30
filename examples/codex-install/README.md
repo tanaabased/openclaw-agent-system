@@ -48,13 +48,16 @@ cp "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml" "$root/rebound.
 ## Testing
 
 ```bash
-# should install a shell launcher and discover the profile binding from another directory
+# should verify a custom launcher before adding its directory to terminal path
 root="$TMPDIR/agent-system-codex-install"
 mkdir -p "$root/user-bin"
-export PATH="$root/user-bin:$PATH"
 cd "$TMPDIR"
-node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.launcher.code == "launcher-ready"'
-agent-system binding inspect --json | jq -e '.preview.manifest.agentId == "codex-example"'
+node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$root/user-bin" --json | jq -e '.launcher.code == "launcher-ready"'
+binding_file=$("$root/user-bin/agent-system" binding inspect --json | jq -er 'select(.preview.manifest.agentId == "codex-example") | .path')
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked") and any(.findings[]; .code == "agent-system-storage-migrations-pending")'
+export PATH="$root/user-bin:$PATH"
+test "$(command -v agent-system)" = "$root/user-bin/agent-system"
 NO_COLOR=1 agent-system --help | grep -F 'agent: codex-example'
 agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
 
@@ -180,8 +183,8 @@ node --input-type=module - "$plugin_data/instance/agent-system.sqlite" "$origina
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 const db = new DatabaseSync(process.argv[2], { readOnly: true });
-const row = db.prepare('SELECT value FROM instances WHERE id = ?').get(process.argv[3]);
-assert.equal(JSON.parse(row.value).displayName, 'ci-laptop');
+const row = db.prepare('SELECT display_name FROM instances WHERE id = ?').get(process.argv[3]);
+assert.equal(row.display_name, 'ci-laptop');
 db.close();
 NODE
 jq -nc --arg id "$original" '{expectedInstanceId:$id}' | node "$runtime" instance rotate --plugin-data "$plugin_data" | jq -e --arg id "$original" '.status == "rotated" and .instanceId != $id and .displayName == "ci-laptop"'

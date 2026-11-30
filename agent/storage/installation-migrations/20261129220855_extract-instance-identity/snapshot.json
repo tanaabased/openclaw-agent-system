@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "3e5500f1-fb9a-4e07-beda-a3e60e422208",
-  "prevIds": ["1df90427-9ffb-4545-8f53-dbead26a70c2"],
+  "id": "eb2e63f0-7126-4184-98a6-93675d7dad67",
+  "prevIds": ["10c95b91-edac-4eff-9f44-e503c94b7009"],
   "ddl": [
     {
       "name": "assignment_claims",
@@ -14,10 +14,6 @@
     },
     {
       "name": "automation_state",
-      "entityType": "tables"
-    },
-    {
-      "name": "google_activations",
       "entityType": "tables"
     },
     {
@@ -87,28 +83,18 @@
       "entityType": "columns"
     },
     {
-      "table": "automation_state",
-      "name": "scope",
-      "type": "text",
+      "table": "automation_registrations",
+      "name": "position",
+      "type": "integer",
       "notNull": true,
       "autoincrement": false,
-      "default": null,
+      "default": "0",
       "generated": null,
       "entityType": "columns"
     },
     {
-      "table": "automation_state",
-      "name": "value",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "google_activations",
-      "name": "home",
+      "table": "automation_registrations",
+      "name": "native_id",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -117,7 +103,97 @@
       "entityType": "columns"
     },
     {
-      "table": "google_activations",
+      "table": "automation_registrations",
+      "name": "removed",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_registrations",
+      "name": "retired_at_ms",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_registrations",
+      "name": "generation",
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_registrations",
+      "name": "anchor_ms",
+      "type": "real",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_registrations",
+      "name": "pending_kind",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "scope",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "codex_home",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "workspace",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
+      "name": "agent_id",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_state",
       "name": "value",
       "type": "text",
       "notNull": true,
@@ -129,6 +205,16 @@
     {
       "table": "instances",
       "name": "id",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "instances",
+      "name": "display_name",
       "type": "text",
       "notNull": true,
       "autoincrement": false,
@@ -168,9 +254,29 @@
     },
     {
       "table": "managed_repositories",
-      "name": "value",
+      "name": "source",
       "type": "text",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "managed_repositories",
+      "name": "path",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "managed_repositories",
+      "name": "temporary_path",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -217,6 +323,42 @@
       "entityType": "columns"
     },
     {
+      "table": "automation_registrations",
+      "name": "automation_registrations_position",
+      "columns": [
+        {
+          "value": "scope",
+          "isExpression": false
+        },
+        {
+          "value": "position",
+          "isExpression": false
+        }
+      ],
+      "isUnique": true,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
+      "table": "automation_registrations",
+      "name": "automation_registrations_native",
+      "columns": [
+        {
+          "value": "scope",
+          "isExpression": false
+        },
+        {
+          "value": "native_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "entityType": "indexes"
+    },
+    {
       "table": "assignment_claims",
       "name": "assignment_claims_pk",
       "columns": ["id"],
@@ -227,13 +369,6 @@
       "table": "automation_registrations",
       "name": "automation_registrations_pk",
       "columns": ["scope", "id"],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
-      "table": "automation_state",
-      "name": "automation_state_pk",
-      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
@@ -266,9 +401,9 @@
       "entityType": "pks"
     },
     {
-      "table": "google_activations",
-      "name": "google_activations_pk",
-      "columns": ["home"],
+      "table": "automation_state",
+      "name": "automation_state_pk",
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     }

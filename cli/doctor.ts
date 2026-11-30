@@ -21,11 +21,14 @@ export interface DoctorAgentSystemOptions {
 async function doctorAgentSystem(options: DoctorAgentSystemOptions): Promise<void> {
   const manifest = await loadCommandManifest(options);
   if (!manifest) return;
-  const result = await options.doctorService.inspect({
-    runtime: 'openclaw',
-    manifest: manifest.manifest,
-    workspaceDir: manifest.scope.workspaceDir,
-  });
+  const result = await options.doctorService.inspect(
+    {
+      runtime: 'openclaw',
+      manifest: manifest.manifest,
+      workspaceDir: manifest.scope.workspaceDir,
+    },
+    true,
+  );
   presentDoctor(options, result, result.findings, manifest.manifest.agent.id);
   if (result.status !== 'healthy') options.setExitCode(1);
 }

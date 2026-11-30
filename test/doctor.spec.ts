@@ -18,6 +18,54 @@ const manifest: AgentManifestLoadResult = {
 };
 
 describe('cli/doctor', () => {
+  it('should report required storage updates as blocked in terminal and json', async () => {
+    const result: AgentDoctorResult = {
+      agentId: 'data',
+      workspaceDir: '/workspace',
+      status: 'blocked',
+      findings: [
+        {
+          component: 'agent-storage',
+          code: 'agent-storage-migrations-pending',
+          status: 'drift',
+          message: 'Migration pending',
+          storageMigration: { database: 'data.sqlite', pending: ['migration-id'] },
+        },
+      ],
+    };
+    for (const json of [false, true]) {
+      const output: string[] = [];
+      const exits: number[] = [];
+      await doctorAgentSystem({
+        doctorService: {
+          inspect: async (_input, early) => {
+            assert.equal(early, true);
+            return result;
+          },
+        },
+        json,
+        manifestService: {
+          loadForAgentId: async () => manifest,
+          loadForCommandDirectory: async () => manifest,
+        },
+        output: { writeStderr() {}, writeStdout: (value) => output.push(value) },
+        setExitCode: (code) => exits.push(code),
+        styles: createCliStyles({ NO_COLOR: '1' }),
+        workspaceDir: '/workspace',
+      });
+      assert.deepEqual(exits, [1]);
+      const rendered = output.join('');
+      if (json) assert.deepEqual(JSON.parse(rendered), result);
+      else {
+        assert.match(rendered, /update required/u);
+        assert.match(rendered, /data\.sqlite/u);
+        assert.match(rendered, /migration-id/u);
+        assert.match(rendered, /remaining checks not run/u);
+        assert.match(rendered, /openclaw agent-system install/u);
+      }
+    }
+  });
+
   it('should show retirement as neutral without changing json or command success', async () => {
     const result: AgentDoctorResult = {
       agentId: 'data',

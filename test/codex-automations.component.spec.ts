@@ -2,6 +2,7 @@ import {
   readCodexAutomationSnapshot,
   type CodexAutomationDependencies,
 } from '../agent/automations/codex-automation-snapshot.ts';
+import { scheduleHeader, scheduleHeaderRow } from '../agent/storage/automation-rows.ts';
 import type { AgentRows } from '../agent/storage/workflow-records.ts';
 import { codexInstanceStore } from '../agent/tasks/dispatch/codex-assignment-claims.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
@@ -284,12 +285,12 @@ describe('agent/codex-automations', () => {
     const { ledger, writeLedger } = await readCodexAutomationSnapshot(pluginData, deps());
     return { ledger, bytes: JSON.stringify(ledger), writeLedger };
   }
-  async function seedHeader(scope: string, value: unknown, agent = storage.installation) {
+  async function seedHeader(scope: string, value: unknown, agent = storage.agent) {
     await agent.write([
       {
         table: 'automationState',
         action: 'save',
-        row: { scope, value: value as AgentRows['automationState']['value'] },
+        row: scheduleHeaderRow(scope, value as AgentRows['automationState']['data']),
       },
     ]);
   }
@@ -543,7 +544,9 @@ describe('agent/codex-automations', () => {
     const { scope, header } = await unrelatedDamagedLedger();
     assert.deepEqual(await inspect(), expected);
     assert.deepEqual(
-      (await storage.installation.read({ automationState: { scope } })).automationState[0]?.value,
+      scheduleHeader(
+        (await storage.agent.read({ automationState: { scope } })).automationState[0]!,
+      ),
       header,
     );
   });
@@ -562,10 +565,7 @@ describe('agent/codex-automations', () => {
             agentId: binding.agentId,
           })
         : 'a'.repeat(64);
-      const { installation: agent } = await sqliteAgentFixture(
-        pluginData,
-        binding?.agentId ?? 'fixture',
-      );
+      const { agent } = await sqliteAgentFixture(pluginData, binding?.agentId ?? 'fixture');
       await seedHeader(scope, { version: 1, scope, binding, pending: { broken: true } }, agent);
       await assert.rejects(inspect(), rejectsCode('automation-ownership-invalid'));
       await agent.write([{ table: 'automationState', action: 'clearScope', scope }]);
@@ -1697,9 +1697,7 @@ describe('agent/codex-automations', () => {
     await installation.install();
     const dependencies = { ...deps(), threadAdapter: adapter };
     await syncThreads(dependencies);
-    assert.ok(
-      (await installation.read({ sidebarPlacements: {} })).sidebarPlacements[0]?.value.sectionId,
-    );
+    assert.ok((await installation.read({ sidebarPlacements: {} })).sidebarPlacements[0]?.sectionId);
     await syncOne(dependencies);
     await manifest(declaration('desired'));
     const drift = await inspectCodexAutomations(pluginData, inputs(), dependencies);
@@ -1736,8 +1734,8 @@ describe('agent/codex-automations', () => {
       dependencies,
     );
     const readThread = async () =>
-      (await agent.read({ automationThreads: {} })).automationThreads[0]?.value;
-    assert.equal((await readThread())?.settingsUpdate?.phase, 'uncertain');
+      (await agent.read({ automationThreads: {} })).automationThreads[0];
+    assert.equal((await readThread())?.data.settingsUpdate?.phase, 'uncertain');
     assert.equal(effect.status, 'native-action');
     assert.ok('request' in effect && effect.request.tool === 'send_message_to_thread');
     assert.equal(effect.request.arguments.threadId, 'thread-1');
@@ -1786,7 +1784,7 @@ describe('agent/codex-automations', () => {
     assert.equal(creates, 1);
     const ready = await readThread();
     assert.equal(ready?.nativeId, 'thread-1');
-    assert.equal(ready?.settingsUpdate, undefined);
+    assert.equal(ready?.data.settingsUpdate, undefined);
   });
 
   it('should preserve doctor schedule findings when sidebar placement cannot be checked', async () => {
@@ -2278,7 +2276,7 @@ describe('agent/codex-automations', () => {
   });
 
   it('should reject a stale plan and serialize pending writes until exact recovery', async () => {
-    const { installation: agent } = await sqliteAgentFixture(pluginData, 'fixture');
+    const { agent } = await sqliteAgentFixture(pluginData, 'fixture');
     const dependencies = { ...deps() };
     const inspectSelected = () => inspectCodexAutomations(pluginData, inputs(), dependencies);
     const plan = await inspectSelected();
@@ -2315,16 +2313,16 @@ describe('agent/codex-automations', () => {
     );
     assert.equal((await inspectSelected()).status, 'blocked');
     const pending = await agent.read({ automationState: {}, automationRegistrations: {} });
-    assert.equal(pending.automationState[0]?.value.pending?.digest, fresh.digest);
+    assert.equal(pending.automationState[0]?.data.pending?.digest, fresh.digest);
     assert.equal(pending.automationRegistrations.length, 0);
     await nativeWrite(fresh.actions[0]!.expected);
     await assert.rejects(cancelCodexAutomation(pluginData, fresh.digest, dependencies));
     await acknowledgeCodexAutomation(pluginData, fresh.digest, undefined, dependencies);
     assert.equal((await inspectSelected()).status, 'aligned');
     const verified = await agent.read({ automationState: {}, automationRegistrations: {} });
-    assert.equal(verified.automationState[0]?.value.pending, undefined);
+    assert.equal(verified.automationState[0]?.data.pending, undefined);
     assert.deepEqual(
-      verified.automationRegistrations.map(({ id, value }) => [id, value.nativeId]),
+      verified.automationRegistrations.map(({ id, nativeId }) => [id, nativeId]),
       [['review', 'fixture-native']],
     );
   });

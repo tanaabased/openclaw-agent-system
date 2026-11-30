@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import {
   access,
   chmod,
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -16,6 +17,11 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { automationHash } from '../agent/automation-hash.ts';
+import { codexAutomationMarker } from '../agent/automations/codex-automation-plan.ts';
+import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
+import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 
 import { clawHubSourceMaps, withoutClawHubSourceMapReference } from './clawhub-fallback.ts';
 import validateClawHubReport from './clawhub-validation.ts';
@@ -541,14 +547,23 @@ try {
     await rm(cli);
     const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
     const data = join(home, 'plugins/data/agent-system-local');
-    const inspect = async () =>
+    const inspect = async (invocation = options) =>
       JSON.parse(
-        (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], options))
-          .output,
+        (
+          await run(
+            process.execPath,
+            [runtime, 'setup', 'inspect', '--plugin-data', data],
+            invocation,
+          )
+        ).output,
       );
+    const finding = (
+      report: { findings: { code: string; status: string; message: string }[] },
+      code: string,
+    ) => report.findings.find((entry) => entry.code === code);
     assert.ok(
       (await inspect()).findings.some(
-        (finding: { code: string }) => finding.code === 'launcher-missing',
+        (finding: { code: string }) => finding.code === 'launcher-unverified',
       ),
     );
     await assert.rejects(access(cli));
@@ -576,21 +591,54 @@ try {
       ...options,
       env: { ...options.env, PATH: conflict + ':' + options.env.PATH },
     };
-    const report = JSON.parse(
-      (await run(process.execPath, [runtime, 'setup', 'inspect', '--plugin-data', data], shadowed))
-        .output,
-    );
-    assert.ok(
-      report.findings.some(
-        (finding: { code: string; message: string }) =>
-          finding.code === 'launcher-shadowed' && finding.message.includes(unrelated),
-      ),
-    );
+    const shadowedGui = await inspect(shadowed);
+    assert.equal(finding(shadowedGui, 'launcher-ready')?.message, cli);
+    assert.equal(finding(shadowedGui, 'terminal-launcher-not-checked')?.status, 'skipped');
     assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
     await chmod(cli, 0o600);
     const repaired = JSON.parse((await run(process.execPath, [packaged, ...bind], options)).output);
     assert.equal(repaired.launcher.code, 'launcher-ready');
     assert.deepEqual(repaired.binding, JSON.parse(binding.output).binding);
+
+    const bindingPath = join(data, 'workspace-binding.json');
+    const legacyBinding = JSON.parse(await readFile(bindingPath, 'utf8'));
+    assert.deepEqual(Object.keys(legacyBinding).sort(), [
+      'credentialScope',
+      'schemaVersion',
+      'workspaceDir',
+    ]);
+    const databasePath = join(data, 'instance', 'agent-system.sqlite');
+    using database = new DatabaseSync(databasePath);
+    assert.equal(
+      database.prepare("SELECT name FROM sqlite_schema WHERE name='__drizzle_migrations'").get(),
+      undefined,
+    );
+    const savedLauncher = () => database.prepare('SELECT path, sha256 FROM codex_launchers').get()!;
+    assert.equal(savedLauncher().path, cli);
+    database.exec('DELETE FROM codex_launchers');
+    assert.equal(finding(await inspect(), 'launcher-ready')?.message, cli);
+
+    const customBin = join(temporaryRoot, 'custom launcher bin');
+    await mkdir(customBin, { mode: 0o700 });
+    const custom = join(customBin, 'agent-system');
+    const relocated = JSON.parse(
+      (await run(cli, [...bind, '--destination', customBin], options)).output,
+    );
+    assert.equal(relocated.launcher.path, custom);
+    assert.equal(savedLauncher().path, custom);
+    assert.deepEqual(JSON.parse(await readFile(bindingPath, 'utf8')), legacyBinding);
+    const guiReport = await inspect();
+    assert.equal(finding(guiReport, 'launcher-ready')?.message, custom);
+    assert.equal(finding(guiReport, 'launcher-off-path')?.status, 'skipped');
+    assert.equal(finding(guiReport, 'terminal-launcher-not-checked')?.status, 'skipped');
+    await chmod(custom, 0o600);
+    assert.equal(finding(await inspect(), 'launcher-unusable')?.status, 'drift');
+    const repairedCustom = JSON.parse((await run(cli, bind, options)).output);
+    assert.equal(repairedCustom.launcher.path, custom);
+    assert.equal(savedLauncher().path, custom);
+    assert.deepEqual(JSON.parse(await readFile(bindingPath, 'utf8')), legacyBinding);
+    assert.equal(finding(await inspect(), 'launcher-ready')?.message, custom);
+    await run(cli, [...bind, '--destination', bin], options);
 
     // Exercise the installed command and generated shim together, including host PATH
     // lookup when the shim has the same name as its target.
@@ -620,6 +668,28 @@ try {
     );
     await assert.rejects(access(shim));
     await run(cli, ['install', '--non-interactive', '--json'], options);
+    const terminalDoctor = async (invocation: typeof options) =>
+      JSON.parse((await run(cli, ['doctor', '--json'], invocation)).output);
+    const terminalReport = await terminalDoctor(options);
+    assert.equal(terminalReport.status, 'healthy');
+    assert.equal(finding(terminalReport, 'terminal-launcher-ready')?.message, cli);
+    const terminalShadowed = await terminalDoctor(shadowed);
+    assert.equal(terminalShadowed.status, 'healthy');
+    assert.ok(finding(terminalShadowed, 'launcher-shadowed')?.message.includes(unrelated));
+
+    const dependencyBin = join(temporaryRoot, 'dependency-bin');
+    await mkdir(dependencyBin);
+    await symlink(join(bin, 'codex'), join(dependencyBin, 'codex'));
+    const terminalMissing = await terminalDoctor({
+      ...options,
+      env: {
+        ...options.env,
+        PATH: [dependencyBin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
+      },
+    });
+    assert.equal(terminalMissing.status, 'healthy');
+    assert.equal(finding(terminalMissing, 'terminal-launcher-missing')?.status, 'warning');
+
     const shell = {
       ...options,
       env: {
@@ -822,10 +892,15 @@ try {
       });
     const setupInspection = JSON.parse(
       (await setup('inspect', '--plugin-data', pluginData)).output,
-    ) as { findings?: Array<{ code?: string; stepId?: string }> };
+    ) as { findings?: Array<{ component?: string; code?: string; stepId?: string }> };
     assert.deepEqual(
       setupInspection.findings
-        ?.filter((item) => !item.code?.startsWith('launcher-'))
+        ?.filter(
+          ({ component }) =>
+            !['shell-launcher', 'shell-launcher-path', 'terminal-launcher'].includes(
+              component ?? '',
+            ),
+        )
         .map(({ code, stepId }) => ({ code, stepId })),
       [
         { code: 'setup-drift', stepId: 'shared' },
@@ -886,6 +961,120 @@ try {
     await access(commandPath);
     const result = await run(commandPath, ['--agent-system']);
     assert.equal(result.output, 'agent-system\n');
+  });
+
+  await check('leave pre-cutover databases unchanged until explicit Codex Install', async () => {
+    const root = join(temporaryRoot, 'launcher-before-cutover');
+    const data = join(root, 'plugin-data');
+    const location = codexStoragePaths(data);
+    const priorSchema = join(root, 'prior-schema');
+    const cutover = '20261130020651';
+    for (const family of ['migrations', 'installation-migrations']) {
+      for (const name of await readdir(join(location.schemaRoot, family))) {
+        if (name < cutover)
+          await cp(join(location.schemaRoot, family, name), join(priorSchema, family, name), {
+            recursive: true,
+          });
+      }
+    }
+
+    const workspace = join(root, 'workspace');
+    const otherWorkspace = join(root, 'other-workspace');
+    const codexHome = join(root, 'home');
+    const destination = join(root, 'bin');
+    const owner = 'other-agent';
+    const prior = bindSqliteStorage({ ...location, schemaRoot: priorSchema }, owner);
+    await prior.installation.install();
+    await prior.agent.install();
+    for (const path of [workspace, codexHome, destination]) await mkdir(path, { mode: 0o700 });
+    await writeFile(join(workspace, 'agent.yaml'), 'schema-version: 1\nagent: {id: bound-agent}\n');
+
+    const scope = automationHash({
+      runtime: 'codex',
+      profile: codexHome,
+      workspaceDir: otherWorkspace,
+      agentId: owner,
+    });
+    const definition = {
+      name: 'saved',
+      kind: 'heartbeat',
+      destination: 'thread',
+      targetThreadId: 'thread',
+      status: 'ACTIVE',
+      rrule: 'FREQ=DAILY',
+      notificationPolicy: null,
+      prompt: codexAutomationMarker(scope, 'job'),
+    };
+    using shared = new DatabaseSync(join(location.installationRoot, 'agent-system.sqlite'));
+    using other = new DatabaseSync(join(location.agentRoot, owner + '.sqlite'));
+    shared
+      .prepare(
+        'INSERT INTO automation_state(scope,codex_home,workspace,agent_id,data) VALUES (?,?,?,?,?)',
+      )
+      .run(scope, codexHome, otherWorkspace, owner, JSON.stringify({ version: 1, scope }));
+    shared
+      .prepare(
+        'INSERT INTO automation_registrations(scope,id,native_id,position,removed,data) VALUES (?,?,?,0,0,?)',
+      )
+      .run(scope, 'job', 'native-job', JSON.stringify({ definition }));
+
+    const journals = () =>
+      [shared, other].map((db) =>
+        db.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all(),
+      );
+    const schedules = () =>
+      [shared, other].map((db) => [
+        db.prepare('SELECT * FROM automation_state').all(),
+        db.prepare('SELECT * FROM automation_registrations').all(),
+      ]);
+    const before = { journals: journals(), schedules: schedules() };
+    const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
+    const options = {
+      cwd: root,
+      env: { ...environment, HOME: codexHome, CODEX_HOME: codexHome },
+    };
+    const command = async (args: string[]) =>
+      JSON.parse(
+        (await run(process.execPath, [runtime, ...args, '--plugin-data', data], options)).output,
+      );
+    const binding = await command([
+      'binding',
+      'bind',
+      '--workspace',
+      workspace,
+      '--confirm',
+      '--launcher',
+      '--destination',
+      destination,
+    ]);
+    assert.equal(binding.launcher.code, 'launcher-ready');
+    const savedLauncher = () => shared.prepare('SELECT path, sha256 FROM codex_launchers').get();
+    const saved = savedLauncher();
+    assert.equal(saved?.path, binding.launcher.path);
+    assert.deepEqual({ journals: journals(), schedules: schedules() }, before);
+    assert.equal((await prior.installation.inspect()).status, 'healthy');
+    assert.equal((await prior.agent.inspect()).status, 'healthy');
+
+    const installed = await command(['setup', 'install']);
+    assert.equal(
+      installed.outcomes.find(
+        (outcome: { component: string }) => outcome.component === 'agent-system-storage',
+      )?.status,
+      'updated',
+    );
+    assert.equal(
+      shared.prepare("SELECT name FROM sqlite_schema WHERE name='automation_state'").get(),
+      undefined,
+    );
+    assert.notDeepEqual(journals(), before.journals);
+    assert.deepEqual(savedLauncher(), saved);
+    const { agent } = bindSqliteStorage(location, owner);
+    assert.deepEqual(await agent.readAutomationLedger(scope), {
+      version: 1,
+      scope,
+      binding: { codexHome, workspace: otherWorkspace, agentId: owner },
+      records: [{ id: 'job', nativeId: 'native-job', definition, removed: false }],
+    });
   });
 
   await check('ship the reusable Agent System tool launcher', async () => {

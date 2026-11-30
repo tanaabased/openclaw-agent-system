@@ -750,7 +750,7 @@ runCodexRuntime().catch((error: unknown) => {
   const pickup = error instanceof IssuePickupFailure ? error : undefined;
   const notice =
     !pickup &&
-    ['intake', 'dispatch', 'continuation', 'delivery', 'model-routing'].includes(
+    ['intake', 'dispatch', 'review', 'continuation', 'delivery', 'model-routing'].includes(
       process.argv[2] ?? '',
     )
       ? codexIssueNotice({

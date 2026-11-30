@@ -3,7 +3,7 @@ import { readCodexAutomationSnapshot } from '../agent/automations/codex-automati
 import codexStorageLocation from '../agent/storage/codex-storage.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -87,7 +87,16 @@ describe('agent/codex-intake', () => {
       profile,
       workspaceDir: previousWorkspace,
     });
-    const { agent, installation } = bindSqliteStorage(codexStorageLocation(pluginData), agentId);
+    const location = codexStorageLocation(pluginData);
+    const legacy = join(root, 'legacy-schema');
+    const initial = '20261123221502_installation_state';
+    await cp(
+      join(location.schemaRoot, 'installation-migrations', initial),
+      join(legacy, 'installation-migrations', initial),
+      { recursive: true },
+    );
+    await bindSqliteStorage({ ...location, schemaRoot: legacy }, agentId).installation.install();
+    const { agent, installation } = bindSqliteStorage(location, agentId);
     await agent.install();
     const binding = { agentId, workspace: previousWorkspace, codexHome: profile };
     const registration = {
@@ -161,7 +170,7 @@ describe('agent/codex-intake', () => {
     assert.deepEqual(current.ledger.records, []);
     assert.equal(
       (await agent.read({ automationRegistrations: { scope } })).automationRegistrations.length,
-      1,
+      0,
     );
   });
   it('should retain the sqlite checkpoint across repeated scans and a damaged manifest', async () => {

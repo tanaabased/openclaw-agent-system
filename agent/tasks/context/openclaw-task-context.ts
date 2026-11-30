@@ -1,7 +1,7 @@
 import OpenClawDispatchStore from '../dispatch/openclaw-dispatch-state.ts';
 import { sqliteDispatchPersistence, pickupDispatchScope } from '../../storage/dispatch-backend.ts';
-import type { SqliteInstallation } from '../../storage/storage-lifecycle.ts';
-import { bindAgentStore, bindIntakeStore } from '../../storage/backend.ts';
+import { requireCurrentStorage, type SqliteInstallation } from '../../storage/storage-lifecycle.ts';
+import { bindStorage, bindIntakeStore } from '../../storage/backend.ts';
 import { realpath } from 'node:fs/promises';
 import { intakeLocation } from '../../../channels/github/intake/record-store.ts';
 import type AgentManifestService from '../../../manifest/service.ts';
@@ -25,11 +25,13 @@ export async function selectOpenClawTaskContext(
   const workspace = await realpath(workspaceDir);
   const selected =
     options.resolvePolicy === false ? undefined : assignmentIntakePolicy(manifest, 'openclaw');
-  const agent = await bindAgentStore(
+  const { agent, installation } = await bindStorage(
     manifest.agent.id,
     deps.sqliteInstallation,
     manifest.storage?.backend,
   );
+  await requireCurrentStorage(agent);
+  await requireCurrentStorage(installation);
   const store = bindIntakeStore(
     intakeLocation({
       runtime: 'openclaw',

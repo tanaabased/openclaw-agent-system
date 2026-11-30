@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  cp,
+  readdir,
+  rename,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
+import { automationHash } from '../agent/automation-hash.ts';
+import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { join } from 'node:path';
 
 import { bindCodexWorkspace } from '../agent/identity/codex-workspace-binding.ts';
@@ -82,6 +97,189 @@ describe('agent/codex-setup', () => {
       status: 'blocked',
       code: 'retirement-configuration-unavailable',
     });
+  });
+
+  it('should preview a pending schedule transfer and finish it in one install', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    const location = codexStoragePaths(pluginData),
+      previous = join(root, 'prior');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(location.schemaRoot, chain)))
+        if (name < '20261130020651')
+          await cp(join(location.schemaRoot, chain, name), join(previous, chain, name), {
+            recursive: true,
+          });
+    const prior = bindSqliteStorage({ ...location, schemaRoot: previous }, 'emori');
+    await prior.agent.install();
+    await prior.installation.install();
+    const binding = { workspace, codexHome: deps.codexHome, agentId: 'emori' };
+    const scope = automationHash({
+      runtime: 'codex',
+      workspaceDir: workspace,
+      profile: deps.codexHome,
+      agentId: 'emori',
+    });
+    const agent = new DatabaseSync(join(location.agentRoot, 'emori.sqlite'));
+    const sharedPath = join(location.installationRoot, 'agent-system.sqlite');
+    const shared = new DatabaseSync(sharedPath);
+    try {
+      agent
+        .prepare('INSERT INTO automation_state(scope,data) VALUES(?,?)')
+        .run(scope, JSON.stringify({ version: 1, scope, binding }));
+      shared
+        .prepare(
+          'INSERT INTO automation_state(scope,workspace,codex_home,agent_id,data) VALUES(?,?,?,?,?)',
+        )
+        .run(scope, workspace, deps.codexHome, 'emori', JSON.stringify({ version: 1, scope }));
+    } finally {
+      agent.close();
+      shared.close();
+    }
+    await rename(sharedPath, sharedPath + '.backup');
+    const missing = await inspectCodexSetup(pluginData, undefined, deps);
+    assert(
+      missing.automations.findings.some((row) => row.code === 'automation-storage-source-missing'),
+    );
+    assert(
+      missing.findings.some(
+        (row) => row.status === 'blocked' && row.code === 'automation-storage-source-missing',
+      ),
+    );
+    await assert.rejects(installCodexSetup(pluginData, undefined, deps), {
+      code: 'automation-storage-source-missing',
+    });
+    await rename(sharedPath + '.backup', sharedPath);
+    const preview = await inspectCodexSetup(pluginData, undefined, deps);
+    assert.equal(preview.automations.status, 'blocked');
+    assert(
+      preview.automations.findings.some(
+        (row) => row.code === 'automation-storage-migration-pending',
+      ),
+    );
+    assert(preview.findings.some((row) => row.code === 'agent-system-storage-migrations-pending'));
+    await installCodexSetup(pluginData, undefined, deps);
+    const ready = await inspectCodexSetup(pluginData, undefined, deps);
+    assert(ready.findings.some((row) => row.code === 'agent-system-storage-ready'));
+    assert.equal(ready.automations.status, 'aligned');
+  });
+
+  it('should defer schema-dependent checks and preserve pins through install', async () => {
+    await manifest('');
+    const location = codexStoragePaths(pluginData);
+    const old = join(root, 'pre-pins');
+    for (const name of await readdir(join(location.schemaRoot, 'migrations'))) {
+      if (name < '20261129133526')
+        await cp(join(location.schemaRoot, 'migrations', name), join(old, 'migrations', name), {
+          recursive: true,
+        });
+    }
+    await bindSqliteStorage({ ...location, schemaRoot: old }, 'emori').agent.install();
+    const path = join(location.agentRoot, 'emori.sqlite');
+    const pin = { login: 'operator', nodeId: 'U_operator', type: 'User' };
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare('INSERT INTO github_identity_pins (scope,id,value) VALUES (?,?,?)').run(
+        'fixture',
+        '@operator',
+        JSON.stringify(pin),
+      );
+    } finally {
+      db.close();
+    }
+    const before = await readFile(path);
+    const preview = await inspectCodexSetup(pluginData, undefined, dependencies);
+    assert.equal(preview.intake.code, 'agent-storage-migrations-pending');
+    assert(
+      preview.findings.some(({ storageMigration }) =>
+        storageMigration?.pending.includes('20261129133526_extract-github-identity-pins'),
+      ),
+    );
+    assert(preview.findings.some(({ component }) => component === 'issue-pickup'));
+    assert.deepEqual(await readFile(path), before);
+    await installCodexSetup(pluginData, undefined, dependencies);
+    const ready = await inspectCodexSetup(pluginData, undefined, dependencies);
+    assert(ready.findings.some(({ code }) => code === 'agent-storage-ready'));
+    assert.notEqual(ready.intake.code, preview.intake.code);
+    const current = bindSqliteStorage(location, 'emori');
+    assert.deepEqual(await current.agent.readIdentityPins('fixture'), { '@operator': pin });
+  });
+
+  it('should report an orphaned active registration through doctor', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    await installCodexSetup(pluginData, undefined, deps);
+    const scope = automationHash({
+      runtime: 'codex',
+      profile: deps.codexHome,
+      workspaceDir: workspace,
+      agentId: 'emori',
+    });
+    const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
+    try {
+      db.prepare(
+        'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES(?,?,?,0,0)',
+      ).run(scope, 'orphaned-job', '{}');
+      const result = await inspectCodexSetup(pluginData, undefined, deps);
+      assert.equal(result.automations.status, 'blocked');
+      const finding = result.findings.find((f) => f.code === 'automation-ownership-invalid');
+      assert(finding?.message.includes(scope) && finding.message.includes('orphaned-job'));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('should identify the unreadable automation thread through doctor', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    await installCodexSetup(pluginData, undefined, deps);
+    const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
+    try {
+      db.prepare('INSERT INTO automation_threads(scope,id,phase,data) VALUES(?,?,?,?)').run(
+        'saved-scope',
+        'saved-thread',
+        'ready',
+        '{}',
+      );
+      const result = await inspectCodexSetup(pluginData, undefined, deps);
+      assert.equal(result.automations.status, 'blocked');
+      const finding = result.findings.find((f) => f.code === 'automation-thread-ownership-invalid');
+      assert.match(finding?.message ?? '', /scope=saved-scope, key=saved-thread/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('should report a damaged active dispatch journal alongside the installation findings', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    await installCodexSetup(pluginData, undefined, deps);
+    const { intake } = await inspectCodexSetup(pluginData, undefined, deps);
+    assert.ok(intake.scope);
+    const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
+    try {
+      db.prepare('INSERT INTO dispatch_records(scope,id,data) VALUES (?,?,?)').run(
+        intake.scope,
+        'item',
+        '{"id":"item"}',
+      );
+      const inspected = await inspectCodexSetup(pluginData, undefined, deps);
+      assert.equal(inspected.intake.code, 'dispatch-state-invalid');
+      const storage = inspected.findings.find((f) => f.component === 'agent-storage');
+      assert.equal(storage?.status, 'blocked');
+      assert.ok(storage.message.includes(intake.scope));
+      assert.ok(
+        inspected.findings.some(
+          (f) => f.component === 'agent-system-storage' && f.status === 'healthy',
+        ),
+      );
+      await assert.rejects(
+        installCodexSetup(pluginData, undefined, deps),
+        /dispatch-state-invalid/,
+      );
+    } finally {
+      db.close();
+    }
   });
 
   it('should plan paused assignment and review workflows without github access', async () => {

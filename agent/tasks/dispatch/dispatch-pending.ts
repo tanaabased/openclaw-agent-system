@@ -25,26 +25,30 @@ export default function pendingDispatchAssignments<R extends SharedDispatchRecor
     records: ManagedIssue[];
     observedAssignments?: IntakeObservation[];
   },
+  history = Map.groupBy(state.records, (record) => record.issueKey),
 ) {
   const latest = new Map<string, IntakeRecord>();
   for (const item of intake.records) if (item.assignment) latest.set(issueKey(item), item);
+  if (!latest.size) return [];
+  const owners = new Map(state.records.map((record) => [record.id, record]));
+  const isolated = new Set(state.isolatedRecords?.map((record) => record.issueKey));
+  const observations = new Map<string, IntakeObservation>();
+  const cutoffs = new Map<string, number>();
+  for (const entry of intake.observedAssignments ?? []) {
+    if (!observations.has(entry.id)) observations.set(entry.id, entry);
+    if (entry.consumedThrough !== undefined) {
+      const key = issueKey(entry);
+      cutoffs.set(key, Math.max(cutoffs.get(key) ?? -1, entry.consumedThrough));
+    }
+  }
   return [...latest].flatMap(([key, item]) => {
-    if (state.isolatedRecords?.some((record) => record.issueKey === key)) return [];
-    if (
-      intake.observedAssignments?.some(
-        (entry) =>
-          entry.consumedThrough !== undefined &&
-          issueKey(entry) === key &&
-          Date.parse(item.assignment.createdAt) <= entry.consumedThrough,
-      )
-    )
-      return [];
-    const consumed = intake.observedAssignments?.find((entry) => entry.id === item.id)?.consumedBy;
+    if (isolated.has(key)) return [];
+    const cutoff = cutoffs.get(key);
+    if (cutoff !== undefined && Date.parse(item.assignment.createdAt) <= cutoff) return [];
+    const consumed = observations.get(item.id)?.consumedBy;
     if (consumed) {
-      const owner = state.records.find(
-        (entry) => entry.id === consumed && entry.intakeId === item.id,
-      );
-      return owner &&
+      const owner = owners.get(consumed);
+      return owner?.intakeId === item.id &&
         !owner.retirement &&
         !owner.reset &&
         !owner.supersededBy &&
@@ -53,14 +57,13 @@ export default function pendingDispatchAssignments<R extends SharedDispatchRecor
         ? [{ intake: item, record: owner }]
         : [];
     }
-    const matching = state.records.filter(
+    const matching = (history.get(key) ?? []).filter(
       (record) =>
-        record.issueKey === key &&
-        (!record.manualIssue ||
-          record.intakeId === item.id ||
-          record.retirement ||
-          record.reset ||
-          (record.manualIssue && !record.manualIssue.assignmentAttempt?.event)),
+        !record.manualIssue ||
+        record.intakeId === item.id ||
+        record.retirement ||
+        record.reset ||
+        (record.manualIssue && !record.manualIssue.assignmentAttempt?.event),
     );
     const previous = matching.findLast((record) => !record.manualIssue?.fresh) ?? matching.at(-1);
     if (previous?.manualIssue && !previous.retirement && !previous.reset) return [];
