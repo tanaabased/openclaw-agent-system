@@ -2,6 +2,7 @@ import NotificationResetStore, {
   type NotificationResetRecord,
 } from '../agent/notification-reset-state.ts';
 import { claimValue } from '../agent/storage/recovery-rows.ts';
+import { codexAutomationMarker } from '../agent/automations/codex-automation-plan.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
@@ -33,6 +34,27 @@ function bind(root: string, agentId: string, schemas = schemaRoot) {
     },
     agentId,
   );
+}
+
+function scheduleFixture(agentId: string, id: string) {
+  const binding = { agentId, workspace: '/' + agentId, codexHome: '/profile' };
+  const scope = automationHash({
+    runtime: 'codex',
+    profile: binding.codexHome,
+    workspaceDir: binding.workspace,
+    agentId,
+  });
+  const definition = {
+    name: 'saved',
+    kind: 'heartbeat',
+    destination: 'thread',
+    targetThreadId: 'thread',
+    status: 'ACTIVE',
+    rrule: 'FREQ=DAILY',
+    notificationPolicy: null,
+    prompt: codexAutomationMarker(scope, id),
+  };
+  return { binding, scope, definition };
 }
 
 function sampleDraft(id = 'a'.repeat(64)) {
@@ -515,24 +537,20 @@ describe('agent database', () => {
           recursive: true,
         });
     }
-    const payload = '{ "definition" : { "name" : "saved" } }';
-    const header = (id: string) => ({
-      version: 1,
-      scope: id,
-      binding: { agentId: id, workspace: '/' + id, codexHome: '/profile' },
-    });
     for (const id of ['older', 'upgraded']) {
+      const { scope, binding, definition } = scheduleFixture(id, 'job');
+      const payload = JSON.stringify({ definition }, null, 2);
       await bind(root, id, prior).agent.install();
       const agent = new DatabaseSync(join(root, 'agents', id + '.sqlite'));
       try {
         agent
           .prepare('INSERT INTO automation_state(scope,value) VALUES (?,?)')
-          .run(id, JSON.stringify(header(id)));
+          .run(scope, JSON.stringify({ scope, binding, version: 1 }));
         agent
           .prepare(
             'INSERT INTO automation_registrations(scope,id,native_id,removed,position,value) VALUES (?,?,?,0,0,?)',
           )
-          .run(id, 'job', 'native', payload);
+          .run(scope, 'job', 'native', payload);
         if (id === 'upgraded') {
           await bind(root, id).agent.install();
           assert.equal(
@@ -554,12 +572,125 @@ describe('agent database', () => {
       'upgraded',
     );
     await installation.install();
-    for (const id of ['older', 'upgraded'])
-      assert.deepEqual(await installation.readAutomationLedger(id), {
-        ...header(id),
-        records: [{ id: 'job', nativeId: 'native', removed: false, definition: { name: 'saved' } }],
+    for (const id of ['older', 'upgraded']) {
+      const { scope, binding, definition } = scheduleFixture(id, 'job');
+      assert.deepEqual(await bind(root, id).agent.readAutomationLedger(scope), {
+        version: 1,
+        scope,
+        binding,
+        records: [{ id: 'job', nativeId: 'native', removed: false, definition }],
       });
+    }
     assert.equal((await installation.install()).status, 'unchanged');
+  });
+
+  it('should keep authoritative schedules recoverable across an interrupted multi-agent cutover', async () => {
+    const old = join(root, 'batch-five');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(schemaRoot, chain)))
+        if (name < '20261130020651')
+          await cp(join(schemaRoot, chain, name), join(old, chain, name), { recursive: true });
+    const location = {
+      agentRoot: join(root, 'agents'),
+      installationRoot: join(root, 'instance'),
+      schemaRoot,
+      migrateCodexSchedules: true,
+    };
+    const pair = bindSqliteStorage(location, 'first');
+    await bind(root, 'first', old).installation.install();
+    const source = new DatabaseSync(join(location.installationRoot, 'agent-system.sqlite'));
+    const jobs = ['first', 'second'];
+    const openclaw = { version: 1, scope: 'openclaw-scope' };
+    try {
+      for (const id of jobs) {
+        await bind(root, id, old).agent.install();
+        const { scope, binding, definition } = scheduleFixture(id, 'job');
+        source
+          .prepare(
+            'INSERT INTO automation_state (scope,codex_home,workspace,agent_id,data) VALUES (?,?,?,?,?)',
+          )
+          .run(
+            scope,
+            binding.codexHome,
+            binding.workspace,
+            id,
+            JSON.stringify({ version: 1, scope, retired: [] }),
+          );
+        source
+          .prepare(
+            'INSERT INTO automation_registrations(scope,id,native_id,position,removed,data) VALUES (?,?,?,0,0,?)',
+          )
+          .run(scope, 'job', 'authoritative', JSON.stringify({ definition }));
+        const destination = new DatabaseSync(join(location.agentRoot, id + '.sqlite'));
+        try {
+          destination
+            .prepare('INSERT INTO automation_state(scope,data) VALUES (?,?)')
+            .run(scope, JSON.stringify({ version: 1, scope, binding }));
+          destination
+            .prepare(
+              'INSERT INTO automation_registrations(scope,id,native_id,position,removed,data) VALUES (?,?,?,0,0,?)',
+            )
+            .run(scope, 'obsolete', 'stale', JSON.stringify({ definition }));
+          destination
+            .prepare('INSERT INTO automation_state(scope,data) VALUES (?,?)')
+            .run(openclaw.scope, JSON.stringify(openclaw));
+          if (id === 'second')
+            destination.exec(
+              "CREATE TRIGGER interrupt_copy BEFORE INSERT ON automation_registrations BEGIN SELECT RAISE(ABORT,'interrupted transfer'); END",
+            );
+        } finally {
+          destination.close();
+        }
+      }
+      await assert.rejects(
+        bind(root, 'first').installation.install(),
+        /unexpected installation schedule owner/,
+      );
+      await pair.agent.install();
+      await assert.rejects(pair.installation.install(), (error: Error) =>
+        String(error.cause).includes('interrupted transfer'),
+      );
+      assert.equal(source.prepare('SELECT count(*) n FROM automation_registrations').get()?.n, 2);
+      await assert.rejects(pair.installation.checkCodexScheduleCutover(), /migration pending/);
+      const second = new DatabaseSync(join(location.agentRoot, 'second.sqlite'));
+      try {
+        assert.equal(
+          second.prepare('SELECT native_id FROM automation_registrations').get()?.native_id,
+          'stale',
+        );
+        second.exec('DROP TRIGGER interrupt_copy');
+      } finally {
+        second.close();
+      }
+      assert.equal((await pair.installation.install()).status, 'updated');
+      assert.equal(
+        source
+          .prepare(
+            "SELECT count(*) n FROM sqlite_schema WHERE name IN ('automation_state','automation_registrations')",
+          )
+          .get()?.n,
+        0,
+      );
+      for (const id of jobs) {
+        const agent = bind(root, id).agent;
+        const { scope, binding, definition } = scheduleFixture(id, 'job');
+        assert.deepEqual(await agent.readAutomationLedger(scope), {
+          version: 1,
+          scope,
+          binding,
+          retired: [],
+          records: [{ id: 'job', nativeId: 'authoritative', removed: false, definition }],
+        });
+        assert.deepEqual(await agent.readAutomationLedger(openclaw.scope), {
+          ...openclaw,
+          records: [],
+        });
+      }
+      await pair.installation.checkCodexScheduleCutover();
+      assert.equal((await pair.installation.install()).status, 'unchanged');
+    } finally {
+      source.close();
+    }
   });
 
   it('should carry attempted, observed and retired replies into the shared installation on upgrade', async () => {
@@ -750,7 +881,7 @@ describe('agent database', () => {
     await prior.installation.install();
     const scope = 'same-scope';
     const header = { version: 1, scope };
-    const binding = { agentId: 'receiver', workspace: '/workspace', codexHome: '/profile' };
+    const { binding, scope: codexScope, definition } = scheduleFixture('receiver', 'a');
     const pending = {
       id: 'z',
       removed: false,
@@ -771,7 +902,7 @@ describe('agent database', () => {
       id: 'a',
       nativeId: 'native',
       removed: true,
-      definition: { name: 'retained' },
+      definition,
       retired: { atMs: 0, reason: 'native-job-absent' },
     };
     const thread = {
@@ -788,7 +919,7 @@ describe('agent database', () => {
       db.prepare('INSERT INTO automation_state VALUES (?,?)').run(scope, JSON.stringify(header));
       shared
         .prepare('INSERT INTO automation_state VALUES (?,?)')
-        .run(scope, JSON.stringify({ ...header, binding }));
+        .run(codexScope, JSON.stringify({ version: 1, scope: codexScope, binding }));
       const insert = db.prepare(
         'INSERT INTO automation_registrations(scope,id,value) VALUES (?,?,?)',
       );
@@ -796,13 +927,21 @@ describe('agent database', () => {
       insert.run(scope, active.id, JSON.stringify(active));
       shared
         .prepare('INSERT INTO automation_registrations(scope,id,value) VALUES (?,?,?)')
-        .run(scope, retired.id, JSON.stringify(retired));
+        .run(codexScope, retired.id, JSON.stringify(retired));
       db.prepare('INSERT INTO automation_threads VALUES (?,?,?)').run(
         scope,
         thread.key,
         JSON.stringify(thread),
       );
-      const { agent, installation } = bind(root, 'receiver');
+      const { agent, installation } = bindSqliteStorage(
+        {
+          agentRoot: join(root, 'agents'),
+          installationRoot: join(root, 'instance'),
+          schemaRoot,
+          migrateCodexSchedules: true,
+        },
+        'receiver',
+      );
       insert.run(scope, 'invalid', JSON.stringify({ ...active, id: 'invalid', removed: null }));
       await assert.rejects(agent.install(), (error: Error) =>
         String(error.cause).includes('automation_registrations_payload_invalid'),
@@ -827,8 +966,9 @@ describe('agent database', () => {
         ...header,
         records: [active],
       });
-      assert.deepEqual(await installation.readAutomationLedger(scope), {
-        ...header,
+      assert.deepEqual(await agent.readAutomationLedger(codexScope), {
+        version: 1,
+        scope: codexScope,
         binding,
         records: [retired],
       });

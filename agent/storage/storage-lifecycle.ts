@@ -62,6 +62,17 @@ export interface SessionStorage {
 export type SidebarPlacementChange = (current?: SidebarState) => SidebarChange;
 
 interface ScheduleLedgerStorage {
+  listScheduleOwners(): Promise<
+    {
+      scope: string;
+      codexHome: string | null;
+      workspace: string | null;
+      agentId: string | null;
+      version: number;
+      savedScope: string;
+    }[]
+  >;
+
   readAutomationLedger(scope: string, nativeId?: string): Promise<unknown>;
   saveAutomationLedger(
     runtime: 'codex' | 'openclaw',
@@ -118,7 +129,6 @@ export interface BoundStorage {
       clearIntake(scope: string): Promise<void>;
     };
   installation: StorageDatabase &
-    ScheduleLedgerStorage &
     WorkflowRecords<InstallationRows> & {
       saveAssignmentClaims(
         state: AssignmentClaimState,
@@ -128,16 +138,7 @@ export interface BoundStorage {
         scope: string,
         change: SidebarPlacementChange,
       ): Promise<SidebarChange['result']>;
-      listScheduleOwners(): Promise<
-        {
-          scope: string;
-          codexHome: string | null;
-          workspace: string | null;
-          agentId: string | null;
-          version: number;
-          savedScope: string;
-        }[]
-      >;
+      checkCodexScheduleCutover(): Promise<void>;
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;
     };

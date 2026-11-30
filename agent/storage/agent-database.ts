@@ -45,6 +45,7 @@ import {
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
+import { isOpenClawLedger } from '../automations/automation-store.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
 import { pickupDispatchScope, type DispatchEnvelope } from './dispatch-backend.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
@@ -66,7 +67,12 @@ import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
-import { migrate } from 'drizzle-orm/node-sqlite/migrator';
+import { migrateSync } from 'drizzle-orm/sqlite-core';
+import {
+  validCodexScheduleOwner,
+  validateCodexLedger,
+  type Ledger,
+} from '../automations/codex-automation-ledger.ts';
 
 import ensurePrivateStateDirectories, {
   assertPrivateDirectory,
@@ -231,6 +237,8 @@ function checkRecoveryMigration(client: DatabaseSync, pending: readonly { name: 
     );
 }
 
+const retireSchedulesMigration = '20261130020651_retire-installation-schedules';
+
 class SqliteDatabase {
   readonly path: string;
 
@@ -240,6 +248,7 @@ class SqliteDatabase {
     private readonly component: 'agent-storage' | 'agent-system-storage',
     private readonly migrationsFolder: string,
     private readonly prepareMigration?: (pending: string[], client: DatabaseSync) => Promise<void>,
+    private readonly transferSchedules?: (client: DatabaseSync) => Promise<void>,
   ) {
     this.path = join(root, filename);
   }
@@ -295,97 +304,6 @@ class SqliteDatabase {
       db: drizzle({ client: new DatabaseSync(this.path, { readOnly, timeout: 5000 }) }),
       empty,
     }));
-  }
-
-  private readScheduleHeader(tx: Transaction, scope: string) {
-    if (this.component === 'agent-storage')
-      return tx.select().from(automationState).where(eq(automationState.scope, scope)).get()?.data;
-    const table = installationTables.automationState;
-    const row = tx.select().from(table).where(eq(table.scope, scope)).get();
-    return row && scheduleHeader(row);
-  }
-
-  readAutomationLedger(scope: string, nativeId?: string) {
-    return this.use(true, (db) =>
-      db.transaction((tx) => {
-        const header = this.readScheduleHeader(tx, scope);
-        const records = readRegistrationRows(tx, scope, nativeId).map(registrationRecord);
-        if (!header && !records.length) return undefined;
-        if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
-        return { ...header, records };
-      }),
-    );
-  }
-
-  saveAutomationLedger(
-    runtime: 'codex' | 'openclaw',
-    ledger: RegistrationLedger,
-    expected: RegistrationLedger,
-  ) {
-    const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
-    const { records: before, ...expectedHeader } = expected;
-    const { scope } = header;
-    const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
-    if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
-      throw new ErrorType('automation-ownership-invalid');
-    return this.use(false, (db) =>
-      db.transaction(
-        (tx) => {
-          assertPrivateStateLocksHeld();
-          const current = this.readScheduleHeader(tx, scope);
-          const stored = readRegistrationRows(tx, scope);
-          const saved = stored.map(registrationRecord);
-          if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
-          const conflict = () => new ErrorType('automation-journal-busy');
-          if (!isDeepStrictEqual(current ?? { version: 1, scope }, expectedHeader))
-            throw conflict();
-          let merged: RegistrationLedger['records'][number][] = records;
-          if (!isDeepStrictEqual(saved, before)) {
-            // A Codex handoff authorizes one action from a plan over the whole ledger.
-            if (runtime === 'codex') throw conflict();
-            // OpenClaw checkpoints one job at a time. Keep other reconcilers' edits,
-            // but never grant a second writer the same job reservation.
-            const latest = new Map(saved.map((r) => [r.id, r]));
-            const previous = new Map(before.map((r) => [r.id, r] as const));
-            const next = new Map(records.map((r) => [r.id, r] as const));
-            for (const id of new Set([...previous.keys(), ...next.keys()])) {
-              const old = previous.get(id);
-              const value = next.get(id);
-              if (isDeepStrictEqual(old, value)) continue;
-              if (!isDeepStrictEqual(latest.get(id), old)) throw conflict();
-              if (value) latest.set(id, value);
-              else latest.delete(id);
-            }
-            merged = [...latest.values()];
-          }
-          const contents = JSON.stringify({ ...header, records: merged });
-          if (Buffer.byteLength(contents) + (runtime === 'openclaw' ? 1 : 0) > maximumLedgerBytes)
-            throw new Error('automation ownership exceeds its size limit');
-          saveOrderedRows(
-            tx,
-            automationRegistrations,
-            scope,
-            merged.map((record, position) => registrationRow(scope, record, position)),
-            stored,
-          );
-          if (isDeepStrictEqual(current, header)) return;
-          if (this.component === 'agent-storage') {
-            tx.insert(automationState)
-              .values({ scope, data: header })
-              .onConflictDoUpdate({ target: automationState.scope, set: { data: header } })
-              .run();
-          } else {
-            const table = installationTables.automationState;
-            const row = scheduleHeaderRow(scope, header);
-            tx.insert(table)
-              .values(row)
-              .onConflictDoUpdate({ target: table.scope, set: row })
-              .run();
-          }
-        },
-        { behavior: 'immediate' },
-      ),
-    );
   }
 
   async exportSnapshot(destination: string) {
@@ -557,17 +475,22 @@ class SqliteDatabase {
     try {
       const pending = this.pendingMigrations(db.$client);
       if (pending.length) {
-        await this.prepareMigration?.(
-          pending.map((m) => m.name),
-          db.$client,
-        );
-        // Hold SQLite's writer lock across Drizzle's journal read and its own transaction.
-        // Two agents can install the same installation database at the same time.
+        // Keep legacy writers and competing installers out until the source tables are retired.
         db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
         const remaining = this.pendingMigrations(db.$client);
         this.checkWorkflowRecords(db.$client);
         checkRecoveryMigration(db.$client, remaining);
-        if (remaining.length) migrate(db, { migrationsFolder: this.migrationsFolder });
+        await this.prepareMigration?.(
+          remaining.map((m) => m.name),
+          db.$client,
+        );
+        const migrations = readMigrationFiles({ migrationsFolder: this.migrationsFolder });
+        if (this.transferSchedules && remaining.some((m) => m.name === retireSchedulesMigration)) {
+          const cut = migrations.findIndex((m) => m.name === retireSchedulesMigration);
+          migrateSync(migrations.slice(0, cut), db._.session);
+          await this.transferSchedules(db.$client);
+        }
+        if (remaining.length) migrateSync(migrations, db._.session);
       } else this.checkWorkflowRecords(db.$client);
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
@@ -613,6 +536,19 @@ function readRegistrationRows(
     )
     .orderBy(ordered ? columns.position : sql`rowid`)
     .all();
+}
+
+function readScheduleHeader(tx: Transaction, scope: string) {
+  const row = tx.select().from(automationState).where(eq(automationState.scope, scope)).get();
+  return row && scheduleHeader(row);
+}
+
+function readScheduleLedger(tx: Transaction, scope: string, nativeId?: string) {
+  const header = readScheduleHeader(tx, scope);
+  const records = readRegistrationRows(tx, scope, nativeId).map(registrationRecord);
+  if (!header && !records.length) return undefined;
+  if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
+  return { ...header, records };
 }
 
 function readIdentityPins(
@@ -732,6 +668,137 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  readAutomationLedger(scope: string, nativeId?: string) {
+    return this.use(true, (db) => db.transaction((tx) => readScheduleLedger(tx, scope, nativeId)));
+  }
+
+  saveAutomationLedger(
+    runtime: 'codex' | 'openclaw',
+    ledger: RegistrationLedger,
+    expected: RegistrationLedger,
+  ) {
+    const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
+    const { records: before, ...expectedHeader } = expected;
+    const { scope } = header;
+    const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
+    if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
+      throw new ErrorType('automation-ownership-invalid');
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const current = readScheduleHeader(tx, scope);
+          const stored = readRegistrationRows(tx, scope);
+          const saved = stored.map(registrationRecord);
+          if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
+          const conflict = () => new ErrorType('automation-journal-busy');
+          if (!isDeepStrictEqual(current ?? { version: 1, scope }, expectedHeader))
+            throw conflict();
+          let merged: RegistrationLedger['records'][number][] = records;
+          if (!isDeepStrictEqual(saved, before)) {
+            // A Codex handoff authorizes one action from a plan over the whole ledger.
+            if (runtime === 'codex') throw conflict();
+            // OpenClaw checkpoints one job at a time. Keep other reconcilers' edits,
+            // but never grant a second writer the same job reservation.
+            const latest = new Map(saved.map((r) => [r.id, r]));
+            const previous = new Map(before.map((r) => [r.id, r] as const));
+            const next = new Map(records.map((r) => [r.id, r] as const));
+            for (const id of new Set([...previous.keys(), ...next.keys()])) {
+              const old = previous.get(id);
+              const value = next.get(id);
+              if (isDeepStrictEqual(old, value)) continue;
+              if (!isDeepStrictEqual(latest.get(id), old)) throw conflict();
+              if (value) latest.set(id, value);
+              else latest.delete(id);
+            }
+            merged = [...latest.values()];
+          }
+          const contents = JSON.stringify({ ...header, records: merged });
+          if (Buffer.byteLength(contents) + (runtime === 'openclaw' ? 1 : 0) > maximumLedgerBytes)
+            throw new Error('automation ownership exceeds its size limit');
+          saveOrderedRows(
+            tx,
+            automationRegistrations,
+            scope,
+            merged.map((record, position) => registrationRow(scope, record, position)),
+            stored,
+          );
+          if (isDeepStrictEqual(current, header)) return;
+          const row = scheduleHeaderRow(scope, header);
+          tx.insert(automationState)
+            .values(row)
+            .onConflictDoUpdate({ target: automationState.scope, set: row })
+            .run();
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  listScheduleOwners() {
+    const table = automationState;
+    // A home may be a symlink. Inspect the small ownership envelope before opening a ledger.
+    return this.use(true, (db) =>
+      db
+        .select({
+          scope: table.scope,
+          codexHome: table.codexHome,
+          workspace: table.workspace,
+          agentId: table.agentId,
+          version:
+            sql<number>`CASE WHEN json_type(${table.data}, '$.version') IN ('integer','real') THEN json_extract(${table.data}, '$.version') END`.mapWith(
+              Number,
+            ),
+          savedScope: sql<string>`json_extract(${table.data}, '$.scope')`,
+        })
+        .from(table)
+        .all(),
+    );
+  }
+
+  async importSchedule(source: ReturnType<typeof drizzle>, scope: string, agentId: string) {
+    const header = source
+      .select()
+      .from(automationState)
+      .where(eq(automationState.scope, scope))
+      .get();
+    if (!header) throw new Error('missing schedule header in ' + scope);
+    const records = source.transaction((tx) => readRegistrationRows(tx, scope));
+    const expected = { ...scheduleHeader(header), records: records.map(registrationRecord) };
+    if (!expected.binding || !validCodexScheduleOwner(expected, scope, agentId))
+      throw new Error('invalid Codex schedule owner for ' + scope);
+    validateCodexLedger(expected, scope, agentId);
+    await this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          const current = readScheduleHeader(tx, scope);
+          if (current && (!current.binding || !validCodexScheduleOwner(current, scope, agentId)))
+            throw new Error('conflicting destination schedule owner for ' + scope);
+          if (
+            !current &&
+            tx
+              .select({ id: automationRegistrations.id })
+              .from(automationRegistrations)
+              .where(eq(automationRegistrations.scope, scope))
+              .limit(1)
+              .get()
+          )
+            throw new Error('destination registrations have no schedule owner for ' + scope);
+          tx.delete(automationRegistrations).where(eq(automationRegistrations.scope, scope)).run();
+          for (const row of records) tx.insert(automationRegistrations).values(row).run();
+          tx.insert(automationState)
+            .values(header)
+            .onConflictDoUpdate({ target: automationState.scope, set: header })
+            .run();
+          const actual = readScheduleLedger(tx, scope);
+          if (!isDeepStrictEqual(actual, expected))
+            throw new Error('schedule transfer verification failed for ' + scope);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   workflowLockPath(family: AgentLockFamily, scope: string) {
     return agentWorkflowLockPath(this.path, family, scope);
   }
@@ -758,37 +825,48 @@ class SqliteAgentStore extends SqliteDatabase {
           sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='native_id'`,
         );
         const payloadColumn = migrationPayloadColumn(db.$client, 'automation_registrations');
-        const headers = tx
-          .select({
-            scope: automationState.scope,
-            data: sql`${sql.identifier(migrationPayloadColumn(db.$client, 'automation_state'))}`.mapWith(
-              automationState.data,
-            ),
-          })
-          .from(automationState)
-          .all();
+        const headers = db.$client
+          .prepare("SELECT 1 FROM pragma_table_info('automation_state') WHERE name='agent_id'")
+          .get()
+          ? tx
+              .select()
+              .from(automationState)
+              .all()
+              .map((row) => ({ scope: row.scope, data: scheduleHeader(row) }))
+          : tx
+              .select({
+                scope: automationState.scope,
+                data: sql<string>`${sql.identifier(migrationPayloadColumn(db.$client, 'automation_state'))}`,
+              })
+              .from(automationState)
+              .all()
+              .map((row) => ({
+                scope: row.scope,
+                data: JSON.parse(row.data) as Omit<Ledger, 'records'>,
+              }));
+        const ordered = !!tx.get(
+          sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='position'`,
+        );
         for (const { scope, data } of headers) {
+          const rows = extracted
+            ? readRegistrationRows(tx, scope, undefined, ordered, payloadColumn).map((row) => ({
+                id: row.id,
+                record: registrationRecord(row),
+              }))
+            : tx
+                .all<{ id: string; value: string }>(
+                  sql`SELECT id,value FROM automation_registrations WHERE scope=${scope} ORDER BY rowid`,
+                )
+                .map((row) => ({ id: row.id, record: JSON.parse(row.value) }));
+          if (
+            !data.binding &&
+            isOpenClawLedger({ ...data, records: rows.map((row) => row.record) })
+          )
+            continue;
           if (data.binding?.agentId !== agentId)
             throw new CodexAutomationError('automation-ownership-invalid');
           header.run(scope, JSON.stringify(data));
-          if (!extracted) {
-            for (const row of tx.all<{ id: string; value: string }>(
-              sql`SELECT id,value FROM automation_registrations WHERE scope=${scope} ORDER BY rowid`,
-            ))
-              registration.run(scope, row.id, row.value);
-          } else {
-            const ordered = !!tx.get(
-              sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='position'`,
-            );
-            for (const record of readRegistrationRows(
-              tx,
-              scope,
-              undefined,
-              ordered,
-              payloadColumn,
-            ).map(registrationRecord))
-              registration.run(scope, record.id, JSON.stringify(record));
-          }
+          for (const { id, record } of rows) registration.run(scope, id, JSON.stringify(record));
         }
       }),
     );
@@ -1245,6 +1323,26 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
+  async checkCodexScheduleCutover() {
+    // An interrupted copy can leave a readable but stale agent ledger. A fresh profile
+    // has no source ledger; Doctor must still be able to preview its first Install.
+    try {
+      await this.use(true, (db) => {
+        if (
+          !db.$client
+            .prepare('SELECT 1 FROM __drizzle_migrations WHERE name=?')
+            .get(retireSchedulesMigration)
+        )
+          throw new CodexAutomationError(
+            'automation-storage-migration-pending',
+            'Codex schedule ownership migration pending; run Agent System install',
+          );
+      });
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+    }
+  }
+
   async attachForReply(client: DatabaseSync) {
     await this.checkDirectory();
     const url = pathToFileURL(this.path);
@@ -1343,27 +1441,6 @@ class SqliteInstallationStore extends SqliteDatabase {
     );
   }
 
-  listScheduleOwners() {
-    const table = installationTables.automationState;
-    // A home may be a symlink. Inspect the small ownership envelope before opening a ledger.
-    return this.use(true, (db) =>
-      db
-        .select({
-          scope: table.scope,
-          codexHome: table.codexHome,
-          workspace: table.workspace,
-          agentId: table.agentId,
-          version:
-            sql<number>`CASE WHEN json_type(${table.data}, '$.version') IN ('integer','real') THEN json_extract(${table.data}, '$.version') END`.mapWith(
-              Number,
-            ),
-          savedScope: sql<string>`json_extract(${table.data}, '$.scope')`,
-        })
-        .from(table)
-        .all(),
-    );
-  }
-
   readRepository(root: string, id: string) {
     return this.use(true, (db): RepositoryRecord | undefined => {
       const row = db
@@ -1422,6 +1499,55 @@ export function bindSqliteInstallation(installation: SqliteInstallation) {
         if (installation.migrateCodexSchedules)
           for await (const { agent, agentId } of sqliteAgentDatabases(installation))
             await agent.stageCodexSchedules(client, agentId);
+      }
+    },
+    async (client) => {
+      // The installation connection holds its exclusive lock through the final Drizzle commit.
+      // Checkpoint copies can be repeated: the source stays intact if any owner fails.
+      client.exec('CREATE TEMP TABLE verified_schedule_scopes (scope TEXT PRIMARY KEY)');
+      const verified = client.prepare('INSERT INTO verified_schedule_scopes VALUES (?)');
+      const source = drizzle({ client });
+      const orphan = client
+        .prepare(
+          'SELECT scope FROM automation_registrations WHERE scope NOT IN (SELECT scope FROM automation_state) LIMIT 1',
+        )
+        .get();
+      if (orphan) throw new Error('missing installation schedule owner for ' + orphan.scope);
+      const owners = source.select().from(automationState).all();
+      const scopes = new Map<string, string>();
+      for (const row of owners) {
+        const { scope, agentId } = row;
+        if (
+          !installation.migrateCodexSchedules ||
+          !agentId ||
+          !/^[a-z0-9][a-z0-9-]*$/.test(agentId) ||
+          !validCodexScheduleOwner(scheduleHeader(row), scope, agentId)
+        )
+          throw new Error('unexpected installation schedule owner for ' + scope);
+        scopes.set(scope, agentId);
+      }
+      const shared = bindSqliteInstallation(installation);
+      const agents = new Map<string, SqliteAgentStore>();
+      for await (const { agentId, agent } of sqliteAgentDatabases(installation, shared))
+        agents.set(agentId, agent);
+      for (const agentId of scopes.values())
+        if (!agents.has(agentId))
+          agents.set(agentId, new SqliteAgentStore(installation, agentId, shared));
+      for (const [agentId, agent] of agents) {
+        await agent.install();
+        if (installation.migrateCodexSchedules) {
+          for (const owner of await agent.listScheduleOwners()) {
+            if (owner.agentId !== null && scopes.get(owner.scope) !== agentId)
+              throw new Error(
+                'agent schedule has no matching installation owner for ' + owner.scope,
+              );
+          }
+          for (const [scope, id] of scopes)
+            if (id === agentId) {
+              await agent.importSchedule(source, scope, id);
+              verified.run(scope);
+            }
+        }
       }
     },
   );

@@ -1,7 +1,7 @@
 import type { AutomationRecord } from '../automations/automation-store.ts';
 import type { CodexAutomationRecord } from '../automations/codex-automation-plan.ts';
 import type { Ledger } from '../automations/codex-automation-snapshot.ts';
-import type { AgentRows, InstallationRows } from './workflow-records.ts';
+import type { AgentRows } from './workflow-records.ts';
 
 type Registration = AutomationRecord | CodexAutomationRecord;
 type CommonFields = 'id' | 'nativeId' | 'removed' | 'retired';
@@ -90,7 +90,7 @@ export function registrationRecord(row: AgentRows['automationRegistrations']): R
 export function scheduleHeaderRow(
   scope: string,
   header: Omit<Ledger, 'records'>,
-): InstallationRows['automationState'] {
+): AgentRows['automationState'] {
   const { binding, ...data } = header;
   return {
     scope,
@@ -101,7 +101,7 @@ export function scheduleHeaderRow(
   };
 }
 
-export function scheduleHeader(row: InstallationRows['automationState']): Omit<Ledger, 'records'> {
+export function scheduleHeader(row: AgentRows['automationState']): Omit<Ledger, 'records'> {
   const { codexHome, workspace, agentId } = row;
   if (codexHome === null && workspace === null && agentId === null) return row.data;
   if (codexHome === null || workspace === null || agentId === null)

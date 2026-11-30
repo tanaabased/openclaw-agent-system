@@ -161,7 +161,7 @@ describe('agent/codex-intake', () => {
     assert.deepEqual(current.ledger.records, []);
     assert.equal(
       (await agent.read({ automationRegistrations: { scope } })).automationRegistrations.length,
-      1,
+      0,
     );
   });
   it('should retain the sqlite checkpoint across repeated scans and a damaged manifest', async () => {

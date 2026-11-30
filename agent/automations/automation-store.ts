@@ -71,6 +71,10 @@ const ledgerSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export function isOpenClawLedger(value: unknown): value is AutomationLedger {
+  return Value.Check(ledgerSchema, value);
+}
+
 export type AutomationRecord = Static<typeof recordSchema>;
 export type AutomationLedger = Static<typeof ledgerSchema>;
 

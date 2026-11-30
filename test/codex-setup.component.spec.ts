@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  cp,
+  readdir,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { join } from 'node:path';
 
@@ -84,6 +95,34 @@ describe('agent/codex-setup', () => {
       status: 'blocked',
       code: 'retirement-configuration-unavailable',
     });
+  });
+
+  it('should preview a pending schedule transfer and finish it in one install', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    const location = codexStoragePaths(pluginData),
+      previous = join(root, 'prior');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(location.schemaRoot, chain)))
+        if (name < '20261130020651')
+          await cp(join(location.schemaRoot, chain, name), join(previous, chain, name), {
+            recursive: true,
+          });
+    const prior = bindSqliteStorage({ ...location, schemaRoot: previous }, 'emori');
+    await prior.agent.install();
+    await prior.installation.install();
+    const preview = await inspectCodexSetup(pluginData, undefined, deps);
+    assert.equal(preview.automations.status, 'blocked');
+    assert(
+      preview.automations.findings.some(
+        (row) => row.code === 'automation-storage-migration-pending',
+      ),
+    );
+    assert(preview.findings.some((row) => row.code === 'agent-system-storage-migrations-pending'));
+    await installCodexSetup(pluginData, undefined, deps);
+    const ready = await inspectCodexSetup(pluginData, undefined, deps);
+    assert(ready.findings.some((row) => row.code === 'agent-system-storage-ready'));
+    assert.equal(ready.automations.status, 'aligned');
   });
 
   it('should report a damaged active dispatch journal alongside the installation findings', async () => {

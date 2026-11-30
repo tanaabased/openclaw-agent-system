@@ -1,4 +1,3 @@
-import type { Ledger } from '../automations/codex-automation-snapshot.ts';
 import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import type {
@@ -66,14 +65,3 @@ export const replyPublications = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.publisher, table.target] })],
 );
-
-// Codex schedules belong to the installation that manages their native definitions.
-export { automationRegistrations } from './schema.ts';
-
-export const automationState = sqliteTable('automation_state', {
-  scope: text().primaryKey().notNull(),
-  codexHome: text('codex_home'),
-  workspace: text(),
-  agentId: text('agent_id'),
-  data: text({ mode: 'json' }).$type<Omit<Ledger, 'records' | 'binding'>>().notNull(),
-});

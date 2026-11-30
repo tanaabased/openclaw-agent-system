@@ -262,8 +262,16 @@ export const automationRegistrations = sqliteTable(
     index('automation_registrations_native').on(t.scope, t.nativeId),
   ],
 );
-export const automationState =
-  scopedState<Omit<CodexAutomationLedger, 'records'>>('automation_state');
+export const automationState = sqliteTable('automation_state', {
+  scope: text().primaryKey().notNull(),
+  codexHome: text('codex_home'),
+  workspace: text(),
+  agentId: text('agent_id'),
+  data: text({ mode: 'json' })
+    .$type<Omit<CodexAutomationLedger, 'records' | 'binding'>>()
+    .notNull(),
+});
+
 export const automationThreads = sqliteTable(
   'automation_threads',
   {

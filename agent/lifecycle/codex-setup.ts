@@ -11,7 +11,10 @@ import instanceIdentity from '../identity/instance-identity.ts';
 import { inspectCodexIntake } from '../codex-intake.ts';
 import { inspectCodexPickup } from '../automations/codex-pickup-readiness.ts';
 import { inspectCodexAutomations } from '../automations/codex-automations.ts';
-import type { CodexAutomationInputs } from '../automations/codex-automation-plan.ts';
+import type {
+  CodexAutomationInputs,
+  CodexAutomationPlan,
+} from '../automations/codex-automation-plan.ts';
 import runCodexSetupProcess from '../codex-process-runner.ts';
 import {
   inspectCodexWorkspaceBinding,
@@ -311,6 +314,25 @@ export async function inspectCodexSetup(
       dependencies.automationInputs,
       dependencies,
       { doctor: true },
+    ).catch(
+      (
+        error: unknown,
+      ): Pick<
+        CodexAutomationPlan,
+        'status' | 'actions' | 'findings' | 'sidebarPlacement' | 'conversations'
+      > => {
+        if (
+          !(error instanceof Error) ||
+          !('code' in error) ||
+          error.code !== 'automation-storage-migration-pending'
+        )
+          throw error;
+        return {
+          status: 'blocked' as const,
+          actions: [],
+          findings: [{ id: 'schedules', code: error.code }],
+        };
+      },
     ),
   };
 }

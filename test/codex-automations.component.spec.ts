@@ -285,7 +285,7 @@ describe('agent/codex-automations', () => {
     const { ledger, writeLedger } = await readCodexAutomationSnapshot(pluginData, deps());
     return { ledger, bytes: JSON.stringify(ledger), writeLedger };
   }
-  async function seedHeader(scope: string, value: unknown, agent = storage.installation) {
+  async function seedHeader(scope: string, value: unknown, agent = storage.agent) {
     await agent.write([
       {
         table: 'automationState',
@@ -545,7 +545,7 @@ describe('agent/codex-automations', () => {
     assert.deepEqual(await inspect(), expected);
     assert.deepEqual(
       scheduleHeader(
-        (await storage.installation.read({ automationState: { scope } })).automationState[0]!,
+        (await storage.agent.read({ automationState: { scope } })).automationState[0]!,
       ),
       header,
     );
@@ -565,10 +565,7 @@ describe('agent/codex-automations', () => {
             agentId: binding.agentId,
           })
         : 'a'.repeat(64);
-      const { installation: agent } = await sqliteAgentFixture(
-        pluginData,
-        binding?.agentId ?? 'fixture',
-      );
+      const { agent } = await sqliteAgentFixture(pluginData, binding?.agentId ?? 'fixture');
       await seedHeader(scope, { version: 1, scope, binding, pending: { broken: true } }, agent);
       await assert.rejects(inspect(), rejectsCode('automation-ownership-invalid'));
       await agent.write([{ table: 'automationState', action: 'clearScope', scope }]);
@@ -2279,7 +2276,7 @@ describe('agent/codex-automations', () => {
   });
 
   it('should reject a stale plan and serialize pending writes until exact recovery', async () => {
-    const { installation: agent } = await sqliteAgentFixture(pluginData, 'fixture');
+    const { agent } = await sqliteAgentFixture(pluginData, 'fixture');
     const dependencies = { ...deps() };
     const inspectSelected = () => inspectCodexAutomations(pluginData, inputs(), dependencies);
     const plan = await inspectSelected();
