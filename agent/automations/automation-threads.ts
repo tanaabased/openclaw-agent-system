@@ -1,3 +1,4 @@
+import type { AgentRows } from '../storage/workflow-records.ts';
 import { withAutomationThreadLock } from '../storage/automation-backend.ts';
 import {
   automationThreadNames,
@@ -55,6 +56,34 @@ const recordSchema = Type.Object(
   { additionalProperties: false },
 );
 export type ThreadRecord = Static<typeof recordSchema>;
+function hasThreadIdentity(value: ThreadRecord) {
+  return value.phase === 'creating' || !!value.nativeId;
+}
+
+export function validThreadRecord(value: unknown): value is ThreadRecord {
+  return Value.Check(recordSchema, value) && hasThreadIdentity(value);
+}
+
+export function threadRecordFromRow({
+  id,
+  data,
+  nativeId,
+  generation,
+  retiredId,
+  phase,
+}: AgentRows['automationThreads']): ThreadRecord {
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw new AutomationError('automation-thread-ownership-invalid');
+  return {
+    ...data,
+    key: id,
+    phase,
+    ...(nativeId === null ? {} : { nativeId }),
+    ...(generation === null ? {} : { generation }),
+    ...(retiredId === null ? {} : { retiredId }),
+  };
+}
+
 export const ledgerSchema = Type.Object(
   {
     version: Type.Literal(1),
@@ -124,7 +153,7 @@ export default class AutomationThreads {
     readonly adapter: AutomationThreadAdapter,
     private readonly agentStorage: BoundStorage['agent'],
   ) {}
-  private async readLedger(): Promise<unknown> {
+  private async readLedger() {
     const { scope } = this.options;
     const rows = await this.agentStorage
       .read({ automationThreads: { scope } })
@@ -133,26 +162,16 @@ export default class AutomationThreads {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
         return { automationThreads: [] };
       });
-    const records = rows.automationThreads.map(
-      ({ id, data, nativeId, generation, retiredId, phase }) => ({
-        ...data,
-        key: id,
-        phase,
-        ...(nativeId === null ? {} : { nativeId }),
-        ...(generation === null ? {} : { generation }),
-        ...(retiredId === null ? {} : { retiredId }),
-      }),
-    );
-    return { version: 1, scope, records };
+    const records = rows.automationThreads.map(threadRecordFromRow);
+    return { version: 1 as const, scope, records };
   }
   async read() {
     try {
       const ledger = await this.readLedger();
       if (
         !Value.Check(ledgerSchema, ledger) ||
-        ledger.scope !== this.options.scope ||
-        new Set(ledger.records.map((r) => r.key)).size !== ledger.records.length ||
-        ledger.records.some((r) => r.phase !== 'creating' && !r.nativeId)
+        !ledger.records.every(hasThreadIdentity) ||
+        new Set(ledger.records.map((r) => r.key)).size !== ledger.records.length
       )
         throw new Error('invalid ledger');
       return ledger;

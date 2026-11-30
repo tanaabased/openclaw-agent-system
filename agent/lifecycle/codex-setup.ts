@@ -288,7 +288,9 @@ export async function inspectCodexSetup(
   ).flat();
   const blockedSchedule = databaseFindings.find(
     (f) =>
-      f.code === 'automation-ownership-invalid' || f.code === 'automation-storage-source-missing',
+      f.code === 'automation-ownership-invalid' ||
+      f.code === 'automation-thread-ownership-invalid' ||
+      f.code === 'automation-storage-source-missing',
   );
   return {
     status: 'inspected' as const,

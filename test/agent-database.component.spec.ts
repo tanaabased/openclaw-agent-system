@@ -6,9 +6,13 @@ import { codexAutomationMarker } from '../agent/automations/codex-automation-pla
 import { automationHash } from '../agent/automation-hash.ts';
 import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { captureStorageBackup } from '../agent/storage/backup.ts';
+import { storageArchivePaths } from '../agent/backup/backup-types.ts';
+import AutomationThreads from '../agent/automations/automation-threads.ts';
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { once } from 'node:events';
@@ -53,7 +57,7 @@ function scheduleFixture(agentId: string, id: string) {
     rrule: 'FREQ=DAILY',
     notificationPolicy: null,
     prompt: codexAutomationMarker(scope, id),
-  };
+  } as const;
   return { binding, scope, definition };
 }
 
@@ -624,6 +628,154 @@ describe('agent database', () => {
     }
   });
 
+  it('should back up authoritative codex schedules on either side of a concurrent handoff', async () => {
+    const old = join(root, 'prior');
+    for (const chain of ['migrations', 'installation-migrations'])
+      for (const name of await readdir(join(schemaRoot, chain)))
+        if (name < '20261130020651')
+          await cp(join(schemaRoot, chain, name), join(old, chain, name), { recursive: true });
+    const location = {
+      schemaRoot,
+      agentRoot: join(root, 'agents'),
+      installationRoot: join(root, 'shared'),
+      migrateCodexSchedules: true,
+    };
+    const id = 'receiver',
+      previous = bindSqliteStorage({ ...location, schemaRoot: old }, id),
+      current = bindSqliteStorage(location, id);
+    await previous.agent.install();
+    await previous.installation.install();
+    const { scope, binding, definition } = scheduleFixture(id, 'job');
+    const header = { scope, version: 1 },
+      db = new DatabaseSync(join(location.installationRoot, 'agent-system.sqlite'));
+    try {
+      db.prepare(
+        'INSERT INTO automation_state(scope,agent_id,codex_home,workspace,data) VALUES(?,?,?,?,?)',
+      ).run(scope, id, binding.codexHome, binding.workspace, JSON.stringify(header));
+      db.prepare(
+        'INSERT INTO automation_registrations(scope,id,native_id,removed,position,data) VALUES(?,?,?,0,0,?)',
+      ).run(scope, 'job', 'authoritative', JSON.stringify({ definition }));
+    } finally {
+      db.close();
+    }
+    await current.agent.install();
+    await current.agent.saveAutomationLedger(
+      'codex',
+      {
+        ...header,
+        version: 1,
+        binding,
+        records: [{ id: 'job', nativeId: 'stale', definition, removed: false }],
+      },
+      { version: 1, scope, records: [] },
+    );
+    for (const mode of ['before', 'during', 'after']) {
+      const stage = join(root, mode);
+      await mkdir(stage);
+      let transferred = false;
+      const paths = storageArchivePaths(id),
+        artifacts = new Set<string>();
+      const capture = await captureStorageBackup(
+        { sqliteInstallation: location },
+        id,
+        stage,
+        async (path) => {
+          assert(!artifacts.has(path));
+          artifacts.add(path);
+          if (
+            mode === 'during' &&
+            !transferred &&
+            basename(dirname(path)) === dirname(paths.agent)
+          ) {
+            transferred = true;
+            await current.installation.install();
+          }
+        },
+      );
+      assert.equal(transferred, mode === 'during');
+      for (const role of ['agent', 'installation'] as const) {
+        const bytes = await readFile(join(stage, paths[role]));
+        assert.deepEqual(capture[role], {
+          size: bytes.length,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        });
+      }
+      const restored = bindSqliteStorage(
+        {
+          ...location,
+          agentRoot: join(stage, dirname(paths.agent)),
+          installationRoot: join(stage, dirname(paths.installation)),
+        },
+        id,
+      );
+      const priorFinding = await restored.installation.inspect();
+      assert.equal(priorFinding.status, mode === 'before' ? 'drift' : 'healthy');
+      await restored.agent.install();
+      await restored.installation.install();
+      assert.deepEqual(await restored.agent.readAutomationLedger(scope), {
+        ...header,
+        binding,
+        records: [{ id: 'job', nativeId: 'authoritative', definition, removed: false }],
+      });
+    }
+  });
+
+  it('should diagnose unreadable thread records without losing their scope or key across schema versions', async () => {
+    const old = join(root, 'prior'),
+      chain = 'migrations';
+    for (const name of await readdir(join(schemaRoot, chain)))
+      if (name < '20261129172354')
+        await cp(join(schemaRoot, chain, name), join(old, chain, name), { recursive: true });
+    const id = 'reader',
+      { agent } = bind(root, id);
+    await bind(root, id, old).agent.install();
+    const db = new DatabaseSync(join(root, 'agents', id + '.sqlite'));
+    const scope = 'project';
+    try {
+      const insert = db.prepare('INSERT INTO automation_threads(scope,id,value) VALUES(?,?,?)');
+      insert.run(scope, 'new', JSON.stringify({ key: 'new', phase: 'creating' }));
+      insert.run(scope, 'saved', JSON.stringify({ key: 'saved', phase: 'ready' }));
+      async function checkBlocked() {
+        const before = db.prepare('SELECT * FROM automation_threads ORDER BY id').all();
+        const finding = await agent.inspect();
+        assert.equal(finding.code, 'automation-thread-ownership-invalid');
+        assert.match(finding.message, /scope=project, key=saved/);
+        await assert.rejects(agent.install(), { code: 'automation-thread-ownership-invalid' });
+        assert.deepEqual(db.prepare('SELECT * FROM automation_threads ORDER BY id').all(), before);
+      }
+      await checkBlocked();
+      db.exec(
+        `UPDATE automation_threads SET value=json_set(value,'$.nativeId','thread') WHERE id='saved'`,
+      );
+      await agent.install();
+      for (const runtime of ['codex', 'openclaw'] as const) {
+        const store = new AutomationThreads(
+          { scope, runtime },
+          {
+            lookup: async () => null,
+            create: async () => '',
+            rename: async () => {},
+            setGroup: async () => {},
+          },
+          agent,
+        );
+        assert.deepEqual(
+          (await store.read()).records.sort((a, b) => a.key.localeCompare(b.key)),
+          [
+            { key: 'new', phase: 'creating' },
+            { key: 'saved', phase: 'ready', nativeId: 'thread' },
+          ],
+        );
+      }
+      db.exec(
+        "UPDATE automation_threads SET phase='materializing',native_id=NULL WHERE id='saved'",
+      );
+      await checkBlocked();
+    } finally {
+      db.close();
+    }
+  });
+
   it('should keep authoritative schedules recoverable across an interrupted multi-agent cutover', async () => {
     const old = join(root, 'batch-five');
     for (const chain of ['migrations', 'installation-migrations'])
@@ -967,7 +1119,12 @@ describe('agent database', () => {
       phase: 'ready',
       retiredId: 'old',
       generation: 'generation',
-      settingsUpdate: { phase: 'uncertain' },
+      settingsUpdate: {
+        phase: 'uncertain',
+        nativeId: 'thread',
+        desired: { model: 'wanted' },
+        baseline: { model: 'original' },
+      },
     };
     const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
     const shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));

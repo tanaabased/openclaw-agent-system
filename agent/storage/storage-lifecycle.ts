@@ -138,6 +138,7 @@ export interface BoundStorage {
         scope: string,
         change: SidebarPlacementChange,
       ): Promise<SidebarChange['result']>;
+      scheduleCutoverPending(): Promise<boolean>;
       checkCodexScheduleCutover(): Promise<void>;
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;

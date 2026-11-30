@@ -188,6 +188,27 @@ describe('agent/codex-setup', () => {
     }
   });
 
+  it('should identify the unreadable automation thread through doctor', async () => {
+    await manifest('');
+    const deps = { ...dependencies, codexHome: join(root, 'codex') };
+    await installCodexSetup(pluginData, undefined, deps);
+    const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
+    try {
+      db.prepare('INSERT INTO automation_threads(scope,id,phase,data) VALUES(?,?,?,?)').run(
+        'saved-scope',
+        'saved-thread',
+        'ready',
+        '{}',
+      );
+      const result = await inspectCodexSetup(pluginData, undefined, deps);
+      assert.equal(result.automations.status, 'blocked');
+      const finding = result.findings.find((f) => f.code === 'automation-thread-ownership-invalid');
+      assert.match(finding?.message ?? '', /scope=saved-scope, key=saved-thread/);
+    } finally {
+      db.close();
+    }
+  });
+
   it('should report a damaged active dispatch journal alongside the installation findings', async () => {
     await manifest('');
     const deps = { ...dependencies, codexHome: join(root, 'codex') };

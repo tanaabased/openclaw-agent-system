@@ -44,6 +44,7 @@ import {
 } from './automation-rows.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
+import { threadRecordFromRow, validThreadRecord } from '../automations/automation-threads.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
 import { isOpenClawLedger } from '../automations/automation-store.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
@@ -83,6 +84,7 @@ import * as installationTables from './installation-schema.ts';
 import sqliteRecords, { migrationPayloadColumn } from './sqlite-records.ts';
 import type { AgentRows, InstallationRows } from './workflow-records.ts';
 import {
+  automationThreads,
   automationReports,
   automationRegistrations,
   automationState,
@@ -122,6 +124,39 @@ import {
   type AgentSystemLifecycleFinding,
   type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
+
+function checkAutomationThreads(client: DatabaseSync) {
+  const db = drizzle({ client });
+  const table = automationThreads;
+  // Decode JSON after reading scope and key so a malformed row remains identifiable.
+  const data = sql<string>`${sql.identifier(migrationPayloadColumn(client, 'automation_threads'))}`;
+  const extracted = client
+    .prepare("SELECT 1 FROM pragma_table_info('automation_threads') WHERE name='phase'")
+    .get();
+  const rows: (
+    | { scope: string; id: string; data: string }
+    | (Omit<AgentRows['automationThreads'], 'data'> & { data: string })
+  )[] = extracted
+    ? db
+        .select({ ...getTableColumns(table), data })
+        .from(table)
+        .all()
+    : db.select({ scope: table.scope, id: table.id, data }).from(table).all();
+  for (const row of rows) {
+    try {
+      const payload = JSON.parse(row.data);
+      const record = 'phase' in row ? threadRecordFromRow({ ...row, data: payload }) : payload;
+      if (validThreadRecord(record) && record.key === row.id) continue;
+    } catch {
+      // Preserve the failing key when decoding fails.
+    }
+    throw new AgentSystemLifecycleError(
+      'agent-storage',
+      'automation-thread-ownership-invalid',
+      `invalid automation_threads record (scope=${row.scope}, key=${row.id})`,
+    );
+  }
+}
 
 /** Inspect the same per-conversation collection as DirectEntryStore, on either side of batch 3. */
 function checkDirectEntries(client: DatabaseSync) {
@@ -387,6 +422,7 @@ class SqliteDatabase {
             orphan.scope,
         );
     }
+    if (tables.has('automation_threads')) checkAutomationThreads(client);
     if (tables.has('direct_entries')) checkDirectEntries(client);
     for (const family of ['intake', 'dispatch'] as const) {
       const records = family + '_records';
@@ -1391,7 +1427,7 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  private async scheduleCutoverPending() {
+  async scheduleCutoverPending() {
     const state = await this.use(true, (db) => {
       if (!hasMigrationHistory(db.$client)) return 'missing';
       return db.$client
