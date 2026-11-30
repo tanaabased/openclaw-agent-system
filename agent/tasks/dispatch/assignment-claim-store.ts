@@ -84,7 +84,7 @@ const words = [
 const id = Type.String({ pattern: instanceIdPattern.source });
 const text = Type.String({ minLength: 1, maxLength: 4096 });
 const commentId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
-const recordSchema = Type.Object(
+export const assignmentClaimSchema = Type.Object(
   {
     instanceId: id,
     firstPass: text,
@@ -109,13 +109,13 @@ const schema = Type.Object(
     instanceId: id,
     displayName: Type.String({ pattern: instanceNamePattern.source, maxLength: 48 }),
     retiredInstanceIds: Type.Array(id, { uniqueItems: true }),
-    claims: Type.Record(Type.String({ pattern: '^[a-f0-9]{64}$' }), recordSchema),
+    claims: Type.Record(Type.String({ pattern: '^[a-f0-9]{64}$' }), assignmentClaimSchema),
   },
   { additionalProperties: false },
 );
 
 export type AssignmentClaimState = Static<typeof schema>;
-export type AssignmentClaimRecord = Static<typeof recordSchema>;
+export type AssignmentClaimRecord = Static<typeof assignmentClaimSchema>;
 
 /** callers supply the runtime-owned private installation directory, never a manifest path. */
 export default class AssignmentClaimStore {

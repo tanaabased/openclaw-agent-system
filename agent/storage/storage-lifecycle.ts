@@ -1,3 +1,8 @@
+import type { ReplyDraft as Draft } from '../tasks/feedback/reply-store.ts';
+import type { NotificationResetRecord } from '../notification-reset-state.ts';
+import type { DirectEntry } from './local-operation-rows.ts';
+import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
+import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { AgentLockFamily } from './workflow-lock.ts';
 import type { RegistrationLedger } from './automation-backend.ts';
 import type { DispatchEnvelope } from './dispatch-backend.ts';
@@ -33,7 +38,7 @@ export interface StorageDatabase extends StorageSchema {
 }
 
 type DirectRow = AgentRows['directEntries'];
-type Draft = AgentRows['replyDrafts']['value'];
+
 export interface SessionStorage {
   workflowLockPath(family: AgentLockFamily, scope: string): string;
   hasReplyPublication(draft: Pick<Draft, 'authorNodeId' | 'publication'>): Promise<boolean>;
@@ -45,18 +50,30 @@ export interface SessionStorage {
     removed: string[],
     checkSelection: boolean,
   ): Promise<void>;
-  readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectRow['value'][]>;
+  readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectEntry[]>;
   saveDirectEntries(
     scope: string,
     kind: DirectRow['kind'],
-    entries: DirectRow['value'][],
-    expected: DirectRow['value'][],
+    entries: DirectEntry[],
+    expected: DirectEntry[],
   ): Promise<void>;
 }
 
 export type SidebarPlacementChange = (current?: SidebarState) => SidebarChange;
 
 interface ScheduleLedgerStorage {
+  listScheduleOwners(): Promise<
+    {
+      scope: string;
+      codexHome: string | null;
+      workspace: string | null;
+      agentId: string | null;
+      version: number;
+      savedScope: string;
+    }[]
+  >;
+
+  readAutomationLedger(scope: string, nativeId?: string): Promise<unknown>;
   saveAutomationLedger(
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
@@ -72,27 +89,27 @@ export interface BoundStorage {
     SessionStorage & {
       changePickupEnrollment(
         key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
-        change: (
-          current?: AgentRows['pickupEnrollments']['value'],
-        ) => AgentRows['pickupEnrollments']['value'],
-        validateCapacity?: (records: AgentRows['pickupEnrollments']['value'][]) => void,
-      ): Promise<AgentRows['pickupEnrollments']['value']>;
+        change: (current?: PickupEnrollment) => PickupEnrollment,
+        validateCapacity?: (records: PickupEnrollment[]) => void,
+      ): Promise<PickupEnrollment>;
       changeReport(
         id: string,
         change: (
           row?: AgentRows['automationReports'],
         ) => AgentRows['automationReports'] | undefined,
       ): Promise<void>;
+      readIdentityPins(scope: string): Promise<Record<string, GitHubIdentity>>;
       retainIdentityPin(
-        row: AgentRows['githubIdentityPins'],
-        validate: (entries: Record<string, AgentRows['githubIdentityPins']['value']>) => void,
+        row: { scope: string; id: string; value: GitHubIdentity },
+        validate: (entries: Record<string, GitHubIdentity>) => void,
       ): Promise<void>;
-      replacePathProjection(value: AgentRows['pathProjections']['value']): Promise<void>;
+      replacePathProjection(value: AgentRows['pathProjections']['data']): Promise<void>;
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },
       ): Promise<string[]>;
       listIntakeScopes(): Promise<string[]>;
       readIntake(scope: string): Promise<IntakeState | undefined>;
+      readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
       readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
       saveDispatch(
         scope: string,
@@ -104,14 +121,14 @@ export interface BoundStorage {
         resetOwner: boolean,
         change: (current?: IntakeState) => { state?: IntakeState; result: T },
       ): Promise<T>;
+      saveNotificationReset(record: NotificationResetRecord): Promise<void>;
       beginNotificationReset(
-        record: AgentRows['notificationResets']['value'],
+        record: NotificationResetRecord,
         expected: IntakeState | undefined,
       ): Promise<void>;
       clearIntake(scope: string): Promise<void>;
     };
   installation: StorageDatabase &
-    ScheduleLedgerStorage &
     WorkflowRecords<InstallationRows> & {
       saveAssignmentClaims(
         state: AssignmentClaimState,
@@ -121,6 +138,8 @@ export interface BoundStorage {
         scope: string,
         change: SidebarPlacementChange,
       ): Promise<SidebarChange['result']>;
+      scheduleCutoverPending(): Promise<boolean>;
+      checkCodexScheduleCutover(): Promise<void>;
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;
     };

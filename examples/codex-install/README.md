@@ -180,8 +180,8 @@ node --input-type=module - "$plugin_data/instance/agent-system.sqlite" "$origina
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 const db = new DatabaseSync(process.argv[2], { readOnly: true });
-const row = db.prepare('SELECT value FROM instances WHERE id = ?').get(process.argv[3]);
-assert.equal(JSON.parse(row.value).displayName, 'ci-laptop');
+const row = db.prepare('SELECT display_name FROM instances WHERE id = ?').get(process.argv[3]);
+assert.equal(row.display_name, 'ci-laptop');
 db.close();
 NODE
 jq -nc --arg id "$original" '{expectedInstanceId:$id}' | node "$runtime" instance rotate --plugin-data "$plugin_data" | jq -e --arg id "$original" '.status == "rotated" and .instanceId != $id and .displayName == "ci-laptop"'

@@ -1,6 +1,22 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { draftValue } from '../agent/storage/recovery-rows.ts';
 import { DatabaseSync } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/node-sqlite';
+import { eq } from 'drizzle-orm';
+import {
+  replyDrafts,
+  intakeRecords,
+  intakeState,
+  dispatchRecords,
+  dispatchState,
+} from '../agent/storage/schema.ts';
+import {
+  intakeStateValue,
+  intakeRecordValue,
+  dispatchStateValue,
+  dispatchRecordValue,
+} from '../agent/storage/journal-rows.ts';
 
 // Each hosted example owns the entire disposable OpenClaw state directory.
 export function agentDatabases(stateRoot = process.env.OPENCLAW_STATE_DIR) {
@@ -15,35 +31,32 @@ export function readExampleState(kind, stateRoot) {
   for (const path of agentDatabases(stateRoot)) {
     const db = new DatabaseSync(path, { readOnly: true, timeout: 5000 });
     try {
-      if (kind === 'provider') {
-        // Provider failures can be retained by intake, ordinary dispatch, or pickup.
-        for (const row of db
-          .prepare(
-            'SELECT value FROM intake_state UNION ALL SELECT value FROM intake_records ' +
-              'UNION ALL SELECT value FROM dispatch_state UNION ALL SELECT value FROM dispatch_records',
-          )
-          .iterate())
-          result.push(JSON.parse(row.value));
-        continue;
-      }
       if (kind === 'replies') {
-        for (const row of db.prepare('SELECT value FROM reply_drafts ORDER BY rowid').all())
-          result.push(JSON.parse(row.value));
+        for (const row of drizzle({ client: db }).select().from(replyDrafts).all())
+          result.push(draftValue(row));
         continue;
       }
-      if (kind !== 'dispatch' && kind !== 'intake') throw new Error('unknown journal: ' + kind);
+      if (!['intake', 'dispatch', 'provider'].includes(kind))
+        throw new Error('unknown journal: ' + kind);
       db.exec('BEGIN');
-      const records = db.prepare(
-        'SELECT value FROM ' + kind + '_records WHERE scope = ? ORDER BY rowid',
-      );
-      for (const row of db
-        .prepare('SELECT scope, value FROM ' + kind + '_state ORDER BY rowid')
-        .all()) {
-        if (kind === 'dispatch' && row.scope.startsWith('pickup:')) continue;
-        result.push({
-          ...JSON.parse(row.value),
-          records: records.all(row.scope).map((record) => JSON.parse(record.value)),
-        });
+      const store = drizzle({ client: db });
+      for (const [family, headers, records, headerValue, recordValue] of [
+        ['intake', intakeState, intakeRecords, intakeStateValue, intakeRecordValue],
+        ['dispatch', dispatchState, dispatchRecords, dispatchStateValue, dispatchRecordValue],
+      ]) {
+        if (family !== kind && kind !== 'provider') continue;
+        for (const row of store.select().from(headers).all()) {
+          if (kind === 'dispatch' && row.scope.startsWith('pickup:')) continue;
+          const entries = store
+            .select()
+            .from(records)
+            .where(eq(records.scope, row.scope))
+            .orderBy(records.position)
+            .all()
+            .map(recordValue);
+          if (kind === 'provider') result.push(headerValue(row), ...entries);
+          else result.push({ ...headerValue(row), records: entries });
+        }
       }
     } finally {
       db.close();

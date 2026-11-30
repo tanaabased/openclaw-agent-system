@@ -152,7 +152,20 @@ node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs";
 openclaw agent-system automations sync --json | jq -e '.status == "synchronized"'
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" intake | jq -s --slurpfile fixtures "$TMPDIR/notification-fixture-issues.json" '[.[].records[] | select(.issue.nodeId as $id | any($fixtures[0][]; .node_id == $id))]' > "$TMPDIR/notification-fixture-intake.json"
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --slurpfile fixtures "$TMPDIR/notification-fixture-intake.json" '[.[].records[] | select(.intakeId as $id | any($fixtures[0][]; .id == $id))] | length == 3 and ([.[].intakeId] | unique | length) == 3 and all(.[]; .threadId == null and .sessionCreation == null)'
-node --import tsx --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; const {assignmentClaimKey}=await import(process.env.GITHUB_WORKSPACE+"/agent/tasks/dispatch/assignment-claim.ts"); const {default:source}=await import(process.env.GITHUB_WORKSPACE+"/agent/tasks/dispatch/assignment-claim-source.ts"); const intake=JSON.parse(readFileSync(process.env.TMPDIR+"/notification-fixture-intake.json","utf8")); const {DatabaseSync}=await import("node:sqlite"); const db=new DatabaseSync(process.argv[1],{readOnly:true}); const claimRow=db.prepare("SELECT value FROM assignment_claims WHERE id = ?"); assert.equal(intake.length,3); assert.equal(new Set(intake.map(r=>r.issue.nodeId)).size,3); for (const record of intake) {const claim=JSON.parse(claimRow.get(assignmentClaimKey(source(record))).value); assert.ok(claim); assert.equal(claim.attempted,true); assert.ok(claim.commentId); assert.equal(claim.nativeReceipt,undefined);}' "$XDG_CONFIG_HOME/tanaab/agent-system/agent-system-instance/agent-system.sqlite"
+node --import tsx --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; const {assignmentClaimKey}=await import(process.env.GITHUB_WORKSPACE+"/agent/tasks/dispatch/assignment-claim.ts"); const {default:source}=await import(process.env.GITHUB_WORKSPACE+"/agent/tasks/dispatch/assignment-claim-source.ts"); const intake=JSON.parse(readFileSync(process.env.TMPDIR+"/notification-fixture-intake.json","utf8")); const {DatabaseSync}=await import("node:sqlite"); const db=new DatabaseSync(process.argv[1],{readOnly:true}); const claimRow=db.prepare("SELECT attempted, comment_id, data FROM assignment_claims WHERE id = ?"); assert.equal(intake.length,3); assert.equal(new Set(intake.map(r=>r.issue.nodeId)).size,3); for (const record of intake) {const claim=claimRow.get(assignmentClaimKey(source(record))); assert.ok(claim); assert.equal(claim.attempted,1); assert.ok(claim.comment_id); assert.equal(JSON.parse(claim.data).nativeReceipt,undefined);}' "$XDG_CONFIG_HOME/tanaab/agent-system/agent-system-instance/agent-system.sqlite"
+
+# should retain the admitted assignment actor under the same scoped identity pin
+node --input-type=module - "$TMPDIR/notification-fixture-intake.json" "$OPENCLAW_STATE_DIR/agent-system-storage/intake-tanaabot.sqlite" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const [record] = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const actor = record.assignment.actor;
+const db = new DatabaseSync(process.argv[3], { readOnly: true });
+const pin = db.prepare('SELECT node_id, login, type FROM github_identity_pins WHERE scope = ? AND id = ?').get(record.scope, actor.nodeId);
+assert.deepEqual({ ...pin }, { node_id: actor.nodeId, login: actor.login, type: 'User' });
+db.close();
+NODE
 
 # should start three native assessments with unused stored fields after expanding the target pool
 cd "$GITHUB_WORKSPACE/examples/openclaw-issue-intake/tanaabot"
@@ -161,7 +174,7 @@ import { DatabaseSync } from 'node:sqlite';
 const { agentDatabases } = await import(process.env.GITHUB_WORKSPACE + '/scripts/sqlite-example-state.mjs');
 for (const path of agentDatabases()) {
   const db = new DatabaseSync(path, { timeout: 5000 });
-  db.exec("UPDATE dispatch_records SET value = json_set(value, '$.routingNote', 'unused', '$.reservationVersion', 1) WHERE scope NOT LIKE 'pickup:%'");
+  db.exec("UPDATE dispatch_records SET data = json_set(data, '$.routingNote', 'unused', '$.reservationVersion', 1) WHERE scope NOT LIKE 'pickup:%'");
   db.close();
 }
 NODE

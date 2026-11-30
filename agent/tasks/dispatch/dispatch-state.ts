@@ -248,6 +248,7 @@ export interface DispatchPersistence<R extends SharedDispatchRecord> {
   lockPath: string;
   agentStorage: BoundStorage['agent'];
   read(): Promise<unknown>;
+  readThread(threadId: string): Promise<unknown[]>;
   save(state: DispatchState<R>, expected: DispatchState<R>): Promise<void>;
 }
 
@@ -613,6 +614,15 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       true,
       'intake-observation',
     );
+  }
+  /** A hint for native context discovery. The caller must verify the owner against the full journal. */
+  async threadContextCandidates(threadId: string): Promise<R[]> {
+    const candidates = await this.contract.persistence.readThread(threadId);
+    if (candidates.length === 1) {
+      const record = candidates[0] as R;
+      if (record?.threadId === threadId && this.validRecord(record)) return [record];
+    }
+    return (await this.read()).records.filter((record) => record.threadId === threadId);
   }
   async read(): Promise<DispatchState<R>> {
     return (await this.snapshot()).state;

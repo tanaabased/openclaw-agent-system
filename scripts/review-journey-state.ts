@@ -1,3 +1,4 @@
+import { draftValue } from '../agent/storage/recovery-rows.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -33,13 +34,13 @@ const installation = {
 for await (const { agent } of listAgentStores(installation)) {
   if (kind === 'replies') {
     const { replyDrafts } = await agent.read({ replyDrafts: {} });
-    for (const { value } of replyDrafts) console.log(JSON.stringify(value));
+    for (const row of replyDrafts) process.stdout.write(JSON.stringify(draftValue(row)) + '\n');
   } else {
     const { dispatchState } = await agent.read({ dispatchState: {} });
     for (const { scope } of dispatchState) {
       if (scope.startsWith('pickup:')) continue;
       const journal = await agent.readDispatch(scope);
-      if (journal) console.log(JSON.stringify(journal));
+      if (journal) process.stdout.write(JSON.stringify(journal) + '\n');
     }
   }
 }

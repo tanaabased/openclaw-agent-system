@@ -47,12 +47,12 @@ export default class PathProjectionStore {
     const row = rows.pathProjections[0];
     if (!row) return;
     if (
-      !isStoredPathProjection(row.value) ||
-      row.scope !== row.value.workspaceDir ||
-      row.value.agentId !== agentId
+      !isStoredPathProjection(row.data) ||
+      row.scope !== row.data.workspaceDir ||
+      row.data.agentId !== agentId
     )
       throw new Error('The path projection receipt is invalid.');
-    return row.value;
+    return row.data;
   }
 
   async write(state: StoredPathProjection, backend?: StorageBackend): Promise<void> {

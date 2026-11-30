@@ -1,7 +1,54 @@
+import { Value } from 'typebox/value';
+import {
+  directRow,
+  directValue,
+  instanceRow,
+  instanceValue,
+  pickupRow,
+  pickupValue,
+  sidebarRow,
+  sidebarValue,
+  type DirectEntry,
+} from './local-operation-rows.ts';
+import {
+  draftRow,
+  draftValue,
+  claimRow,
+  claimValue,
+  resetRow,
+  resourceRow,
+} from './recovery-rows.ts';
+import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
+import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
+import { draftSchema, type ReplyDraft } from '../tasks/feedback/reply-store.ts';
+import {
+  notificationResetSchema,
+  type NotificationResetRecord,
+} from '../notification-reset-state.ts';
+import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
+import {
+  intakeRecordRow,
+  intakeStateRow,
+  dispatchRecordRow,
+  dispatchStateRow,
+  intakeRecordValue,
+  intakeStateValue,
+  dispatchRecordValue,
+  dispatchStateValue,
+} from './journal-rows.ts';
+import {
+  registrationRecord,
+  registrationRow,
+  scheduleHeader,
+  scheduleHeaderRow,
+} from './automation-rows.ts';
+import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
+import { threadRecordFromRow, validThreadRecord } from '../automations/automation-threads.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
+import { isOpenClawLedger } from '../automations/automation-store.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
-import type { DispatchEnvelope } from './dispatch-backend.ts';
+import { pickupDispatchScope, type DispatchEnvelope } from './dispatch-backend.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
@@ -17,11 +64,16 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
-import { migrate } from 'drizzle-orm/node-sqlite/migrator';
+import { migrateSync } from 'drizzle-orm/sqlite-core';
+import {
+  validCodexScheduleOwner,
+  validateCodexLedger,
+  type Ledger,
+} from '../automations/codex-automation-ledger.ts';
 
 import ensurePrivateStateDirectories, {
   assertPrivateDirectory,
@@ -29,9 +81,10 @@ import ensurePrivateStateDirectories, {
 import packageMetadata from '../../package.json' with { type: 'json' };
 import * as agentTables from './schema.ts';
 import * as installationTables from './installation-schema.ts';
-import sqliteRecords from './sqlite-records.ts';
+import sqliteRecords, { migrationPayloadColumn } from './sqlite-records.ts';
 import type { AgentRows, InstallationRows } from './workflow-records.ts';
 import {
+  automationThreads,
   automationReports,
   automationRegistrations,
   automationState,
@@ -45,6 +98,7 @@ import {
   intakeRecords,
   intakeState,
   notificationResets,
+  notificationResetResources,
 } from './schema.ts';
 import {
   assignmentClaims,
@@ -52,37 +106,183 @@ import {
   managedRepositories,
   sidebarPlacements,
 } from './installation-schema.ts';
-import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
+import {
+  assignmentClaimSchema,
+  type AssignmentClaimState,
+} from '../tasks/dispatch/assignment-claim-store.ts';
 import type {
   BoundStorage,
   SidebarPlacementChange,
   SqliteInstallation,
   StorageSchema,
 } from './storage-lifecycle.ts';
-import type { IntakeState } from '../../channels/github/intake/record-store.ts';
+import { IntakeError, type IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
-import type {
-  AgentSystemLifecycleFinding,
-  AgentSystemLifecycleOutcome,
+import {
+  AgentSystemLifecycleError,
+  type AgentSystemLifecycleFinding,
+  type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
 
-function pendingMigrations(client: DatabaseSync, migrationsFolder: string) {
-  const migrations = readMigrationFiles({ migrationsFolder });
-  if (!migrations.length) throw new Error('no packaged migrations in ' + migrationsFolder);
-  const journal = client
-    .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
+function checkAutomationThreads(client: DatabaseSync) {
+  const db = drizzle({ client });
+  const table = automationThreads;
+  // Decode JSON after reading scope and key so a malformed row remains identifiable.
+  const data = sql<string>`${sql.identifier(migrationPayloadColumn(client, 'automation_threads'))}`;
+  const extracted = client
+    .prepare("SELECT 1 FROM pragma_table_info('automation_threads') WHERE name='phase'")
     .get();
-  const applied = new Set(
-    journal
-      ? client
-          .prepare('SELECT name FROM __drizzle_migrations')
-          .all()
-          .map((row) => row.name)
-      : [],
-  );
-  return migrations.filter((migration) => !applied.has(migration.name));
+  const rows: (
+    | { scope: string; id: string; data: string }
+    | (Omit<AgentRows['automationThreads'], 'data'> & { data: string })
+  )[] = extracted
+    ? db
+        .select({ ...getTableColumns(table), data })
+        .from(table)
+        .all()
+    : db.select({ scope: table.scope, id: table.id, data }).from(table).all();
+  for (const row of rows) {
+    try {
+      const payload = JSON.parse(row.data);
+      const record = 'phase' in row ? threadRecordFromRow({ ...row, data: payload }) : payload;
+      if (validThreadRecord(record) && record.key === row.id) continue;
+    } catch {
+      // Preserve the failing key when decoding fails.
+    }
+    throw new AgentSystemLifecycleError(
+      'agent-storage',
+      'automation-thread-ownership-invalid',
+      `invalid automation_threads record (scope=${row.scope}, key=${row.id})`,
+    );
+  }
 }
+
+/** Inspect the same per-conversation collection as DirectEntryStore, on either side of batch 3. */
+function checkDirectEntries(client: DatabaseSync) {
+  const { scope, kind, id } = directEntries;
+  drizzle({ client }).transaction((tx) => {
+    const rawData = sql<string>`${sql.identifier(migrationPayloadColumn(client, 'direct_entries'))}`;
+    const extracted = client
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('direct_entries') WHERE name='implementation_target'",
+      )
+      .get();
+    for (const group of tx.selectDistinct({ scope, kind }).from(directEntries).all()) {
+      const key = and(eq(scope, group.scope), eq(kind, group.kind));
+      // Decode JSON after reading the key so malformed payloads retain an actionable diagnostic.
+      const rows: (
+        { id: string; data: string } | (Omit<AgentRows['directEntries'], 'data'> & { data: string })
+      )[] = extracted
+        ? tx
+            .select({ ...getTableColumns(directEntries), data: rawData })
+            .from(directEntries)
+            .where(key)
+            .orderBy(id)
+            .all()
+        : tx.select({ id, data: rawData }).from(directEntries).where(key).orderBy(id).all();
+      function invalid(rowId: string, field: string): never {
+        throw new AgentSystemLifecycleError(
+          'agent-storage',
+          group.kind + '-state-invalid',
+          `direct_entries (scope=${group.scope}, kind=${group.kind}, id=${rowId}) has invalid ${field}`,
+        );
+      }
+      const schema =
+        group.kind === 'implementation' ? implementationEntriesSchema : retirementEntriesSchema;
+      const entries = rows.map((row) => {
+        if (group.kind !== 'implementation' && group.kind !== 'native-retirement')
+          invalid(row.id, 'kind');
+        let payload;
+        try {
+          payload = JSON.parse(row.data);
+        } catch {
+          return invalid(row.id, 'JSON');
+        }
+        const identity = group.kind === 'implementation' ? 'id' : 'digest';
+        if (!('implementationTarget' in row)) {
+          if (payload?.[identity] !== row.id) invalid(row.id, identity);
+          return payload;
+        }
+        try {
+          return directValue({ ...row, data: payload });
+        } catch {
+          const retained = group.kind === 'implementation' ? 'checkout' : 'source';
+          return invalid(row.id, payload?.[retained] === undefined ? retained : 'stored columns');
+        }
+      });
+      if (!Value.Check(schema, entries)) {
+        const error = Value.Errors(schema, entries)[0]!;
+        const [, index, ...path] = error.instancePath.split('/');
+        if (error.keyword === 'required') path.push(...error.params.requiredProperties);
+        if (error.keyword === 'maxItems')
+          invalid(
+            rows[error.params.limit]!.id,
+            `entry count (maximum ${error.params.limit} per scope and kind)`,
+          );
+        invalid(rows[Number(index) || 0]!.id, path.join('.') || error.keyword);
+      }
+    }
+  });
+}
+
+// Check the complete legacy records before splitting them. The runtime validators also cover
+// retained receipts and recovery payloads that SQLite would otherwise copy without inspecting.
+function checkRecoveryMigration(client: DatabaseSync, pending: readonly { name: string }[]) {
+  function check(
+    table: 'reply_drafts' | 'notification_resets' | 'assignment_claims',
+    code: string,
+    valid: (row: Record<string, unknown>, value: unknown) => boolean,
+  ) {
+    if (!client.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))
+      return;
+    for (const row of client.prepare(`SELECT * FROM ${table}`).iterate()) {
+      let value: unknown;
+      try {
+        value = JSON.parse(String(row.value));
+      } catch {
+        value = undefined;
+      }
+      if (!valid(row, value))
+        throw new AgentSystemLifecycleError(
+          table === 'assignment_claims' ? 'agent-system-storage' : 'agent-storage',
+          code,
+          `invalid legacy ${table} record (${[row.scope && 'scope=' + row.scope, row.id && 'id=' + row.id].filter(Boolean).join(', ')})`,
+        );
+    }
+  }
+  if (pending.some((m) => m.name.endsWith('_extract-replies-and-notification-resets'))) {
+    check(
+      'reply_drafts',
+      'reply-state-invalid',
+      (row, value) => Value.Check(draftSchema, value) && value.id === row.id,
+    );
+    check(
+      'notification_resets',
+      'notification-reset-state-invalid',
+      (row, value) => Value.Check(notificationResetSchema, value) && value.scope === row.scope,
+    );
+  }
+  if (pending.some((m) => m.name.endsWith('_extract-assignment-claims')))
+    check(
+      'assignment_claims',
+      'assignment-claim-state-invalid',
+      (row, value) =>
+        Value.Check(assignmentClaimSchema, value) && /^[a-f0-9]{64}$/.test(String(row.id)),
+    );
+}
+
+function hasMigrationHistory(client: DatabaseSync) {
+  return !!(
+    client
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__drizzle_migrations'")
+      .get() && client.prepare('SELECT 1 FROM __drizzle_migrations LIMIT 1').get()
+  );
+}
+
+const restoreScheduleSource =
+  'Restore the matching agent-system.sqlite from backup before running Install.';
+const retireSchedulesMigration = '20261130020651_retire-installation-schedules';
 
 class SqliteDatabase {
   readonly path: string;
@@ -93,6 +293,7 @@ class SqliteDatabase {
     private readonly component: 'agent-storage' | 'agent-system-storage',
     private readonly migrationsFolder: string,
     private readonly prepareMigration?: (pending: string[], client: DatabaseSync) => Promise<void>,
+    private readonly transferSchedules?: (client: DatabaseSync) => Promise<void>,
   ) {
     this.path = join(root, filename);
   }
@@ -150,72 +351,6 @@ class SqliteDatabase {
     }));
   }
 
-  saveAutomationLedger(
-    runtime: 'codex' | 'openclaw',
-    ledger: RegistrationLedger,
-    expected: RegistrationLedger,
-  ) {
-    const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
-    const { records: before, ...expectedHeader } = expected;
-    const { scope } = header;
-    const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
-    if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
-      throw new ErrorType('automation-ownership-invalid');
-    return this.use(false, (db) =>
-      db.transaction(
-        (tx) => {
-          assertPrivateStateLocksHeld();
-          const current = tx
-            .select()
-            .from(automationState)
-            .where(eq(automationState.scope, scope))
-            .get();
-          const rows = tx
-            .select()
-            .from(automationRegistrations)
-            .where(eq(automationRegistrations.scope, scope))
-            .orderBy(sql`rowid`)
-            .all();
-          if ((!current && rows.length) || rows.some((r) => r.id !== r.value?.id))
-            throw new ErrorType('automation-ownership-invalid');
-          const conflict = () => new ErrorType('automation-journal-busy');
-          if (!isDeepStrictEqual(current?.value ?? { version: 1, scope }, expectedHeader))
-            throw conflict();
-          let merged: AgentRows['automationRegistrations']['value'][] = records;
-          const saved = rows.map((row) => row.value);
-          if (!isDeepStrictEqual(saved, before)) {
-            // A Codex handoff authorizes one action from a plan over the whole ledger.
-            if (runtime === 'codex') throw conflict();
-            // OpenClaw checkpoints one job at a time. Keep other reconcilers' edits,
-            // but never grant a second writer the same job reservation.
-            const latest = new Map(saved.map((r) => [r.id, r]));
-            const previous = new Map(before.map((r) => [r.id, r] as const));
-            const next = new Map(records.map((r) => [r.id, r] as const));
-            for (const id of new Set([...previous.keys(), ...next.keys()])) {
-              const old = previous.get(id);
-              const value = next.get(id);
-              if (isDeepStrictEqual(old, value)) continue;
-              if (!isDeepStrictEqual(latest.get(id), old)) throw conflict();
-              if (value) latest.set(id, value);
-              else latest.delete(id);
-            }
-            merged = [...latest.values()];
-          }
-          const contents = JSON.stringify({ ...header, records: merged });
-          if (Buffer.byteLength(contents) + (runtime === 'openclaw' ? 1 : 0) > maximumLedgerBytes)
-            throw new Error('automation ownership exceeds its size limit');
-          saveJournalRows(tx, automationRegistrations, scope, merged);
-          if (!current || !isDeepStrictEqual(current.value, header))
-            tx.insert(automationState)
-              .values({ scope, value: header })
-              .onConflictDoUpdate({ target: automationState.scope, set: { value: header } })
-              .run();
-        },
-        { behavior: 'immediate' },
-      ),
-    );
-  }
-
   async exportSnapshot(destination: string) {
     await this.checkDirectory();
     const { db } = await this.connect(false, true);
@@ -224,6 +359,111 @@ class SqliteDatabase {
       await backup(db.$client, destination);
     } finally {
       db.$client.close();
+    }
+  }
+
+  private pendingMigrations(client: DatabaseSync) {
+    const migrations = readMigrationFiles({ migrationsFolder: this.migrationsFolder });
+    if (!migrations.length) throw new Error('no packaged migrations in ' + this.migrationsFolder);
+    const journal = client
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
+      .get();
+    const packaged = new Map(migrations.map(({ name, hash }) => [name, hash]));
+    const applied = new Set<string>();
+    if (journal) {
+      for (const { name, hash } of client
+        .prepare('SELECT name, hash FROM __drizzle_migrations')
+        .all()) {
+        if (typeof name !== 'string' || !packaged.has(name))
+          throw new AgentSystemLifecycleError(
+            this.component,
+            this.component + '-unknown-migration',
+            'unknown applied migration ' +
+              String(name) +
+              '; use an Agent System version that includes it',
+          );
+        if (hash !== packaged.get(name))
+          throw new AgentSystemLifecycleError(
+            this.component,
+            this.component + '-checksum-mismatch',
+            'migration checksum mismatch for ' + name,
+          );
+        applied.add(name);
+      }
+    }
+    return migrations.filter((migration) => !applied.has(migration.name));
+  }
+
+  private checkWorkflowRecords(client: DatabaseSync) {
+    if (this.component !== 'agent-storage') return;
+    const tables = new Set(
+      client
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        .all()
+        .map(({ name }) => name),
+    );
+    if (tables.has('automation_registrations')) {
+      const orphan = client
+        .prepare(
+          'SELECT scope, id FROM automation_registrations r ' +
+            (tables.has('automation_state')
+              ? 'WHERE NOT EXISTS (SELECT 1 FROM automation_state h WHERE h.scope = r.scope) '
+              : '') +
+            'LIMIT 1',
+        )
+        .get();
+      if (orphan)
+        throw new AgentSystemLifecycleError(
+          this.component,
+          'automation-ownership-invalid',
+          'automation registration ' +
+            orphan.id +
+            ' has no schedule owner in scope ' +
+            orphan.scope,
+        );
+    }
+    if (tables.has('automation_threads')) checkAutomationThreads(client);
+    if (tables.has('direct_entries')) checkDirectEntries(client);
+    for (const family of ['intake', 'dispatch'] as const) {
+      const records = family + '_records';
+      const headers = family + '_state';
+      // The first migration created record tables only. They can catch up while empty.
+      if (!tables.has(records) && !tables.has(headers)) continue;
+      // OpenClaw pickup prefixes the SQL key while the header retains the original scope.
+      const prefix = family === 'dispatch' ? pickupDispatchScope('') : '';
+      const headerData = migrationPayloadColumn(client, headers);
+      const recordData = migrationPayloadColumn(client, records);
+      const invalid = tables.has(headers)
+        ? client
+            .prepare(
+              `
+            SELECT scope FROM ${headers}
+            WHERE CASE WHEN json_valid(${headerData}) THEN
+              json_type(${headerData}, '$.scope') IS NOT 'text'
+              OR json_extract(${headerData}, '$.scope') IS NOT CASE
+                WHEN instr(scope, :prefix) = 1 THEN substr(scope, length(:prefix) + 1)
+                ELSE scope END
+            ELSE 1 END
+            UNION ALL
+            SELECT scope FROM ${records} AS r
+            WHERE NOT EXISTS (SELECT 1 FROM ${headers} AS h WHERE h.scope = r.scope)
+               OR CASE WHEN json_valid(r.${recordData}) THEN
+                 json_type(r.${recordData}, '$.id') IS NOT 'text' OR json_extract(r.${recordData}, '$.id') IS NOT id
+                 OR (:intake AND (json_type(r.${recordData}, '$.scope') IS NOT 'text'
+                                  OR json_extract(r.${recordData}, '$.scope') IS NOT scope))
+               ELSE 1 END
+            LIMIT 1`,
+            )
+            .get({ prefix, intake: Number(family === 'intake') })
+        : client.prepare(`SELECT scope FROM ${records} LIMIT 1`).get();
+      if (invalid) {
+        const code = family + '-state-invalid';
+        throw new AgentSystemLifecycleError(
+          this.component,
+          code,
+          code + ' in scope ' + invalid.scope,
+        );
+      }
     }
   }
 
@@ -247,7 +487,9 @@ class SqliteDatabase {
       }
       const client = connection.db.$client;
       try {
-        const pending = pendingMigrations(client, this.migrationsFolder);
+        const pending = this.pendingMigrations(client);
+        this.checkWorkflowRecords(client);
+        checkRecoveryMigration(client, pending);
         if (pending.length)
           return {
             component,
@@ -274,7 +516,10 @@ class SqliteDatabase {
     } catch (error) {
       return {
         component,
-        code: component + '-inspection-failed',
+        code:
+          error instanceof AgentSystemLifecycleError
+            ? error.code
+            : component + '-inspection-failed',
         status: 'blocked',
         message:
           'cannot inspect `' +
@@ -294,17 +539,25 @@ class SqliteDatabase {
     });
     const { db, empty } = await this.connect(true);
     try {
-      const pending = pendingMigrations(db.$client, this.migrationsFolder);
+      const pending = this.pendingMigrations(db.$client);
       if (pending.length) {
+        // Keep legacy writers and competing installers out until the source tables are retired.
+        db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
+        const remaining = this.pendingMigrations(db.$client);
+        this.checkWorkflowRecords(db.$client);
+        checkRecoveryMigration(db.$client, remaining);
         await this.prepareMigration?.(
-          pending.map((m) => m.name),
+          remaining.map((m) => m.name),
           db.$client,
         );
-        // Hold SQLite's writer lock across Drizzle's journal read and its own transaction.
-        // Two agents can install the same installation database at the same time.
-        db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
-        migrate(db, { migrationsFolder: this.migrationsFolder });
-      }
+        const migrations = readMigrationFiles({ migrationsFolder: this.migrationsFolder });
+        if (this.transferSchedules && remaining.some((m) => m.name === retireSchedulesMigration)) {
+          const cut = migrations.findIndex((m) => m.name === retireSchedulesMigration);
+          migrateSync(migrations.slice(0, cut), db._.session);
+          await this.transferSchedules(db.$client);
+        }
+        if (remaining.length) migrateSync(migrations, db._.session);
+      } else this.checkWorkflowRecords(db.$client);
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,
@@ -319,11 +572,64 @@ class SqliteDatabase {
 }
 
 type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof automationRegistrations;
-type JournalRecord =
-  | IntakeState['records'][number]
-  | AgentRows['dispatchRecords']['value']
-  | AgentRows['automationRegistrations']['value'];
+type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
+
+function readRegistrationRows(
+  tx: Transaction,
+  scope: string,
+  nativeId?: string,
+  ordered = true,
+  payloadColumn: 'value' | 'data' = 'data',
+) {
+  // A shared-installation catch-up can encounter an agent at the batch 1 schema.
+  const columns = getTableColumns(automationRegistrations);
+  return tx
+    .select({
+      ...columns,
+      data:
+        payloadColumn === 'data'
+          ? columns.data
+          : sql`${sql.identifier(payloadColumn)}`.mapWith(columns.data),
+      position: ordered ? columns.position : sql<number>`rowid`,
+    })
+    .from(automationRegistrations)
+    .where(
+      and(
+        eq(automationRegistrations.scope, scope),
+        nativeId === undefined ? undefined : eq(automationRegistrations.nativeId, nativeId),
+      ),
+    )
+    .orderBy(ordered ? columns.position : sql`rowid`)
+    .all();
+}
+
+function readScheduleHeader(tx: Transaction, scope: string) {
+  const row = tx.select().from(automationState).where(eq(automationState.scope, scope)).get();
+  return row && scheduleHeader(row);
+}
+
+function readScheduleLedger(tx: Transaction, scope: string, nativeId?: string) {
+  const header = readScheduleHeader(tx, scope);
+  const records = readRegistrationRows(tx, scope, nativeId).map(registrationRecord);
+  if (!header && !records.length) return undefined;
+  if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
+  return { ...header, records };
+}
+
+function readIdentityPins(
+  db: Pick<Transaction, 'select'>,
+  scope: string,
+): Record<string, GitHubIdentity> {
+  const rows = db
+    .select()
+    .from(githubIdentityPins)
+    .where(eq(githubIdentityPins.scope, scope))
+    .all();
+  return Object.fromEntries(
+    rows.map(({ id, nodeId, login, type }) => [id, { nodeId, login, type }]),
+  );
+}
 
 function readDispatch(tx: Transaction, scope: string) {
   const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
@@ -331,60 +637,87 @@ function readDispatch(tx: Transaction, scope: string) {
     .select()
     .from(dispatchRecords)
     .where(eq(dispatchRecords.scope, scope))
-    .orderBy(sql`rowid`)
+    .orderBy(dispatchRecords.position)
     .all();
-  if ((!header && rows.length) || rows.some(({ id, value }) => value?.id !== id))
+  if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
     throw new Error('dispatch-state-invalid');
-  return header && { ...header.value, records: rows.map(({ value }) => value) };
+  return header && { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) };
 }
 
 function readIntake(tx: Transaction, scope: string) {
   const state = tx.select().from(intakeState).where(eq(intakeState.scope, scope)).get();
-  if (!state) return undefined;
   const records = tx
-    .select({ value: intakeRecords.value })
+    .select()
     .from(intakeRecords)
     .where(eq(intakeRecords.scope, scope))
-    .orderBy(sql`rowid`)
+    .orderBy(intakeRecords.position)
     .all();
-  return { ...state.value, records: records.map((row) => row.value) };
+  if (
+    (state ? state.data?.scope !== scope : records.length > 0) ||
+    records.some(({ id, data }) => data?.id !== id || data.scope !== scope)
+  )
+    throw new IntakeError('intake-state-invalid');
+  return state && { ...intakeStateValue(state), records: records.map(intakeRecordValue) };
 }
 
-// Readers return rowid order. Keep the longest surviving prefix in place, then append
-// the rest in requested order (including a deliberate reorder or insertion in the middle).
-function saveJournalRows(
+// Keep surviving positions as long as they increase. A reorder or an insertion in
+// the middle replaces only the suffix; deleting an early record leaves a harmless gap.
+function saveOrderedRows(
   tx: Transaction,
   table: JournalTable,
   scope: string,
-  records: JournalRecord[],
+  rows: JournalRow[],
+  stored: JournalRow[] = tx.select().from(table).where(eq(table.scope, scope)).all(),
 ) {
-  const previous = tx
-    .select({ id: table.id, value: sql<string>`${table.value}` })
-    .from(table)
-    .where(eq(table.scope, scope))
-    .orderBy(sql`rowid`)
-    .all();
-  const positions = new Map(previous.map((row, index) => [row.id, index]));
+  const previous = new Map(stored.map((row) => [row.id, row]));
   const retained = new Set<string>();
-  let last = -1;
-  for (const record of records) {
-    const position = positions.get(record.id);
-    if (position === undefined || position <= last) break;
-    last = position;
-    retained.add(record.id);
-    if (previous[position]!.value !== JSON.stringify(record))
+  let position = -1;
+  for (const row of rows) {
+    const old = previous.get(row.id);
+    if (!old || old.position <= position) break;
+    position = old.position;
+    retained.add(row.id);
+    const next = { ...row, position };
+    if (!isDeepStrictEqual(old, next))
       tx.update(table)
-        .set({ value: record })
-        .where(and(eq(table.scope, scope), eq(table.id, record.id)))
+        .set(next)
+        .where(and(eq(table.scope, scope), eq(table.id, row.id)))
         .run();
   }
-  for (const { id } of previous)
-    if (!retained.has(id))
+  for (const old of stored) {
+    if (!retained.has(old.id))
       tx.delete(table)
-        .where(and(eq(table.scope, scope), eq(table.id, id)))
+        .where(and(eq(table.scope, scope), eq(table.id, old.id)))
         .run();
-  for (const record of records.slice(retained.size))
-    tx.insert(table).values({ scope, id: record.id, value: record }).run();
+  }
+  for (const row of rows.slice(retained.size))
+    tx.insert(table)
+      .values({ ...row, position: ++position })
+      .run();
+}
+
+function saveResetResources(tx: Transaction, record: NotificationResetRecord) {
+  const table = notificationResetResources;
+  const scopeKey = eq(table.scope, record.scope);
+  const stored = new Map(
+    tx
+      .select()
+      .from(table)
+      .where(scopeKey)
+      .all()
+      .map((row) => [row.position, row]),
+  );
+  for (const [position, resource] of record.resources.entries()) {
+    const row = resourceRow(record.scope, position, resource);
+    if (!isDeepStrictEqual(row, stored.get(position)))
+      tx.insert(table)
+        .values(row)
+        .onConflictDoUpdate({ target: [table.scope, table.position], set: row })
+        .run();
+  }
+  tx.delete(table)
+    .where(and(scopeKey, gte(table.position, record.resources.length)))
+    .run();
 }
 
 class SqliteAgentStore extends SqliteDatabase {
@@ -401,12 +734,166 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  readAutomationLedger(scope: string, nativeId?: string) {
+    return this.use(true, (db) => db.transaction((tx) => readScheduleLedger(tx, scope, nativeId)));
+  }
+
+  saveAutomationLedger(
+    runtime: 'codex' | 'openclaw',
+    ledger: RegistrationLedger,
+    expected: RegistrationLedger,
+  ) {
+    const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
+    const { records: before, ...expectedHeader } = expected;
+    const { scope } = header;
+    const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
+    if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
+      throw new ErrorType('automation-ownership-invalid');
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const current = readScheduleHeader(tx, scope);
+          const stored = readRegistrationRows(tx, scope);
+          const saved = stored.map(registrationRecord);
+          if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
+          const conflict = () => new ErrorType('automation-journal-busy');
+          if (!isDeepStrictEqual(current ?? { version: 1, scope }, expectedHeader))
+            throw conflict();
+          let merged: RegistrationLedger['records'][number][] = records;
+          if (!isDeepStrictEqual(saved, before)) {
+            // A Codex handoff authorizes one action from a plan over the whole ledger.
+            if (runtime === 'codex') throw conflict();
+            // OpenClaw checkpoints one job at a time. Keep other reconcilers' edits,
+            // but never grant a second writer the same job reservation.
+            const latest = new Map(saved.map((r) => [r.id, r]));
+            const previous = new Map(before.map((r) => [r.id, r] as const));
+            const next = new Map(records.map((r) => [r.id, r] as const));
+            for (const id of new Set([...previous.keys(), ...next.keys()])) {
+              const old = previous.get(id);
+              const value = next.get(id);
+              if (isDeepStrictEqual(old, value)) continue;
+              if (!isDeepStrictEqual(latest.get(id), old)) throw conflict();
+              if (value) latest.set(id, value);
+              else latest.delete(id);
+            }
+            merged = [...latest.values()];
+          }
+          const contents = JSON.stringify({ ...header, records: merged });
+          if (Buffer.byteLength(contents) + (runtime === 'openclaw' ? 1 : 0) > maximumLedgerBytes)
+            throw new Error('automation ownership exceeds its size limit');
+          saveOrderedRows(
+            tx,
+            automationRegistrations,
+            scope,
+            merged.map((record, position) => registrationRow(scope, record, position)),
+            stored,
+          );
+          if (isDeepStrictEqual(current, header)) return;
+          const row = scheduleHeaderRow(scope, header);
+          tx.insert(automationState)
+            .values(row)
+            .onConflictDoUpdate({ target: automationState.scope, set: row })
+            .run();
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  listScheduleOwners() {
+    const table = automationState;
+    // A home may be a symlink. Inspect the small ownership envelope before opening a ledger.
+    return this.use(true, (db) =>
+      db
+        .select({
+          scope: table.scope,
+          codexHome: table.codexHome,
+          workspace: table.workspace,
+          agentId: table.agentId,
+          version:
+            sql<number>`CASE WHEN json_type(${table.data}, '$.version') IN ('integer','real') THEN json_extract(${table.data}, '$.version') END`.mapWith(
+              Number,
+            ),
+          savedScope: sql<string>`json_extract(${table.data}, '$.scope')`,
+        })
+        .from(table)
+        .all(),
+    );
+  }
+
+  async importSchedule(source: ReturnType<typeof drizzle>, scope: string, agentId: string) {
+    const header = source
+      .select()
+      .from(automationState)
+      .where(eq(automationState.scope, scope))
+      .get();
+    if (!header) throw new Error('missing schedule header in ' + scope);
+    const records = source.transaction((tx) => readRegistrationRows(tx, scope));
+    const expected = { ...scheduleHeader(header), records: records.map(registrationRecord) };
+    if (!expected.binding || !validCodexScheduleOwner(expected, scope, agentId))
+      throw new Error('invalid Codex schedule owner for ' + scope);
+    validateCodexLedger(expected, scope, agentId);
+    await this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          const current = readScheduleHeader(tx, scope);
+          if (current && (!current.binding || !validCodexScheduleOwner(current, scope, agentId)))
+            throw new Error('conflicting destination schedule owner for ' + scope);
+          if (
+            !current &&
+            tx
+              .select({ id: automationRegistrations.id })
+              .from(automationRegistrations)
+              .where(eq(automationRegistrations.scope, scope))
+              .limit(1)
+              .get()
+          )
+            throw new Error('destination registrations have no schedule owner for ' + scope);
+          tx.delete(automationRegistrations).where(eq(automationRegistrations.scope, scope)).run();
+          for (const row of records) tx.insert(automationRegistrations).values(row).run();
+          tx.insert(automationState)
+            .values(header)
+            .onConflictDoUpdate({ target: automationState.scope, set: header })
+            .run();
+          const actual = readScheduleLedger(tx, scope);
+          if (!isDeepStrictEqual(actual, expected))
+            throw new Error('schedule transfer verification failed for ' + scope);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   workflowLockPath(family: AgentLockFamily, scope: string) {
     return agentWorkflowLockPath(this.path, family, scope);
   }
 
   async stageReplyMigration(shared: DatabaseSync) {
     return this.use(true, (db) => stageReplyPublications(shared, db.$client));
+  }
+
+  async requireNoCodexScheduleOwner() {
+    await this.use(true, (db) => {
+      const client = db.$client;
+      const columns = client
+        .prepare("SELECT name FROM pragma_table_info('automation_state')")
+        .all();
+      if (!columns.length) return;
+      const binding = columns.some((c) => c.name === 'agent_id')
+        ? 'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL'
+        : 'json_type(' +
+          migrationPayloadColumn(client, 'automation_state') +
+          ", '$.binding') IS NOT NULL";
+      const owner = client
+        .prepare('SELECT scope FROM automation_state WHERE ' + binding + ' LIMIT 1')
+        .get();
+      if (owner)
+        throw new CodexAutomationError(
+          'automation-storage-source-missing',
+          `Cannot verify schedule ownership for ${owner.scope} in ${this.path}. ${restoreScheduleSource}`,
+        );
+    });
   }
 
   async stageCodexSchedules(shared: DatabaseSync, agentId: string) {
@@ -422,25 +909,59 @@ class SqliteAgentStore extends SqliteDatabase {
         const registration = shared.prepare(
           'INSERT INTO prior_automation_registrations VALUES (?, ?, ?)',
         );
-        for (const { scope, value } of tx.select().from(automationState).all()) {
-          if (value.binding?.agentId !== agentId)
+        // Other agent files may still be at the pre-extraction schema during catch-up.
+        const extracted = tx.get(
+          sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='native_id'`,
+        );
+        const payloadColumn = migrationPayloadColumn(db.$client, 'automation_registrations');
+        const headers = db.$client
+          .prepare("SELECT 1 FROM pragma_table_info('automation_state') WHERE name='agent_id'")
+          .get()
+          ? tx
+              .select()
+              .from(automationState)
+              .all()
+              .map((row) => ({ scope: row.scope, data: scheduleHeader(row) }))
+          : tx
+              .select({
+                scope: automationState.scope,
+                data: sql<string>`${sql.identifier(migrationPayloadColumn(db.$client, 'automation_state'))}`,
+              })
+              .from(automationState)
+              .all()
+              .map((row) => ({
+                scope: row.scope,
+                data: JSON.parse(row.data) as Omit<Ledger, 'records'>,
+              }));
+        const ordered = !!tx.get(
+          sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='position'`,
+        );
+        for (const { scope, data } of headers) {
+          const rows = extracted
+            ? readRegistrationRows(tx, scope, undefined, ordered, payloadColumn).map((row) => ({
+                id: row.id,
+                record: registrationRecord(row),
+              }))
+            : tx
+                .all<{ id: string; value: string }>(
+                  sql`SELECT id,value FROM automation_registrations WHERE scope=${scope} ORDER BY rowid`,
+                )
+                .map((row) => ({ id: row.id, record: JSON.parse(row.value) }));
+          if (
+            !data.binding &&
+            isOpenClawLedger({ ...data, records: rows.map((row) => row.record) })
+          )
+            continue;
+          if (data.binding?.agentId !== agentId)
             throw new CodexAutomationError('automation-ownership-invalid');
-          header.run(scope, JSON.stringify(value));
-          for (const row of tx
-            .select()
-            .from(automationRegistrations)
-            .where(eq(automationRegistrations.scope, scope))
-            .orderBy(sql`rowid`)
-            .all())
-            registration.run(scope, row.id, JSON.stringify(row.value));
+          header.run(scope, JSON.stringify(data));
+          for (const { id, record } of rows) registration.run(scope, id, JSON.stringify(record));
         }
       }),
     );
   }
 
-  hasReplyPublication(
-    draft: Pick<AgentRows['replyDrafts']['value'], 'authorNodeId' | 'publication'>,
-  ) {
+  hasReplyPublication(draft: Pick<ReplyDraft, 'authorNodeId' | 'publication'>) {
     return this.shared.hasReplyPublication(
       replyPublicationKey(draft.authorNodeId, draft.publication),
     );
@@ -450,23 +971,21 @@ class SqliteAgentStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  replacePathProjection(value: AgentRows['pathProjections']['value']) {
+  replacePathProjection(value: AgentRows['pathProjections']['data']) {
     return this.use(false, (db) =>
       db.transaction((tx) => {
         assertPrivateStateLocksHeld();
         // The OpenClaw agent has one current PATH prefix, including after a workspace move.
         tx.delete(pathProjections).run();
-        tx.insert(pathProjections).values({ scope: value.workspaceDir, value }).run();
+        tx.insert(pathProjections).values({ scope: value.workspaceDir, data: value }).run();
       }),
     );
   }
 
   changePickupEnrollment(
     key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
-    change: (
-      current?: AgentRows['pickupEnrollments']['value'],
-    ) => AgentRows['pickupEnrollments']['value'],
-    validateCapacity?: (records: AgentRows['pickupEnrollments']['value'][]) => void,
+    change: (current?: PickupEnrollment) => PickupEnrollment,
+    validateCapacity?: (records: PickupEnrollment[]) => void,
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -482,23 +1001,20 @@ class SqliteAgentStore extends SqliteDatabase {
               ),
             )
             .get();
-          const value = change(saved?.value);
+          const value = change(saved && pickupValue(saved));
+          const row = pickupRow(value);
+          if (row.runtime !== key.runtime || row.scope !== key.scope)
+            throw new IntakeError('issue-pickup-enrollment-conflict');
           tx.insert(pickupEnrollments)
-            .values({ ...key, value })
+            .values(row)
             .onConflictDoUpdate({
               target: [pickupEnrollments.runtime, pickupEnrollments.scope],
-              set: { value },
+              set: row,
             })
             .run();
           // A failed reservation rolls back this row along with the capacity check.
           if (validateCapacity)
-            validateCapacity(
-              tx
-                .select({ value: pickupEnrollments.value })
-                .from(pickupEnrollments)
-                .all()
-                .map((row) => row.value),
-            );
+            validateCapacity(tx.select().from(pickupEnrollments).all().map(pickupValue));
           return value;
         },
         { behavior: 'immediate' },
@@ -531,30 +1047,29 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  readIdentityPins(scope: string) {
+    return this.use(true, (db) => readIdentityPins(db, scope));
+  }
+
   retainIdentityPin(
-    row: AgentRows['githubIdentityPins'],
-    validate: (entries: Record<string, AgentRows['githubIdentityPins']['value']>) => void,
+    { scope, id, value }: { scope: string; id: string; value: GitHubIdentity },
+    validate: (entries: Record<string, GitHubIdentity>) => void,
   ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          const pins = tx
-            .select()
-            .from(githubIdentityPins)
-            .where(eq(githubIdentityPins.scope, row.scope))
-            .all();
-          const entries = Object.fromEntries(pins.map(({ id, value }) => [id, value]));
-          const current = entries[row.id];
-          if (current && current.nodeId !== row.value.nodeId)
+          const entries = readIdentityPins(tx, scope);
+          const current = Object.hasOwn(entries, id) ? entries[id] : undefined;
+          if (current && current.nodeId !== value.nodeId)
             throw new Error('github-identity-conflict');
-          if (isDeepStrictEqual(current, row.value)) return;
-          validate({ ...entries, [row.id]: row.value });
+          if (isDeepStrictEqual(current, value)) return;
+          validate({ ...entries, [id]: value });
           tx.insert(githubIdentityPins)
-            .values(row)
+            .values({ scope, id, nodeId: value.nodeId, login: value.login, type: value.type })
             .onConflictDoUpdate({
               target: [githubIdentityPins.scope, githubIdentityPins.id],
-              set: { value: row.value },
+              set: { login: value.login, type: value.type },
             })
             .run();
         },
@@ -587,18 +1102,13 @@ class SqliteAgentStore extends SqliteDatabase {
 
   async readReplies(scope: string) {
     const { replyDrafts } = await this.read({ replyDrafts: { scope } });
-    return replyDrafts
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map(({ id, value }) => {
-        if (value?.id !== id) throw new Error('reply-state-invalid');
-        return value;
-      });
+    return replyDrafts.sort((a, b) => a.id.localeCompare(b.id)).map(draftValue);
   }
 
   saveReplies(
     scope: string,
     expected: ReadonlyMap<string, string>,
-    changed: AgentRows['replyDrafts']['value'][],
+    changed: ReplyDraft[],
     removed: string[],
     checkSelection: boolean,
   ) {
@@ -637,7 +1147,12 @@ class SqliteAgentStore extends SqliteDatabase {
             : ids.filter((id) => expected.has(id)).length;
           if (
             rows.length !== expectedCount ||
-            rows.some(({ id, value }) => expected.get(id) !== JSON.stringify(value))
+            rows.some((row) => {
+              const before = expected.get(row.id);
+              return (
+                before === undefined || !isDeepStrictEqual(draftValue(row), JSON.parse(before))
+              );
+            })
           )
             throw new Error('reply-draft-conflict');
           for (const { action, publisher, target } of publications) {
@@ -656,11 +1171,12 @@ class SqliteAgentStore extends SqliteDatabase {
             }
           }
           for (const value of changed) {
+            const row = draftRow(scope, value);
             tx.insert(replyDrafts)
-              .values({ scope, id: value.id, value })
+              .values(row)
               .onConflictDoUpdate({
                 target: [replyDrafts.scope, replyDrafts.id],
-                set: { value },
+                set: row,
               })
               .run();
           }
@@ -676,18 +1192,14 @@ class SqliteAgentStore extends SqliteDatabase {
 
   async readDirectEntries(scope: string, kind: AgentRows['directEntries']['kind']) {
     const rows = await this.read({ directEntries: { scope, kind } });
-    return rows.directEntries.map(({ id, value }) => {
-      if (id !== ('id' in value ? value.id : value.digest))
-        throw new Error(kind + '-state-invalid');
-      return value;
-    });
+    return rows.directEntries.map(directValue);
   }
 
   saveDirectEntries(
     scope: string,
     kind: AgentRows['directEntries']['kind'],
-    entries: AgentRows['directEntries']['value'][],
-    expected: AgentRows['directEntries']['value'][],
+    entries: DirectEntry[],
+    expected: DirectEntry[],
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -705,24 +1217,25 @@ class SqliteAgentStore extends SqliteDatabase {
             completed.archived &&
             saved.length === 1 &&
             saved[0]?.id === completed.digest &&
-            isDeepStrictEqual(saved[0].value, completed)
+            isDeepStrictEqual(directValue(saved[0]), completed)
           )
             return;
           const snapshot = new Map(
             expected.map((value) => [
               'id' in value ? value.id : value.digest,
-              JSON.stringify(value),
+              // A checkpoint may still have optional undefined properties; SQLite stored JSON.
+              JSON.parse(JSON.stringify(value)) as DirectEntry,
             ]),
           );
           if (
             saved.length !== snapshot.size ||
-            saved.some(({ id, value }) => JSON.stringify(value) !== snapshot.get(id))
+            saved.some((row) => !isDeepStrictEqual(directValue(row), snapshot.get(row.id)))
           )
             throw new Error(kind + '-entry-conflict');
           tx.delete(directEntries).where(key).run();
           for (const value of entries)
             tx.insert(directEntries)
-              .values({ scope, kind, id: 'id' in value ? value.id : value.digest, value })
+              .values(directRow(scope, kind, value))
               .run();
         },
         { behavior: 'immediate' },
@@ -771,11 +1284,22 @@ class SqliteAgentStore extends SqliteDatabase {
               const { records, ...header } = state;
               if (header.scope !== scope || records.some((record) => record.scope !== scope))
                 throw new Error('intake record scope mismatch');
+              const row = { scope, ...intakeStateRow(header) };
               tx.insert(intakeState)
-                .values({ scope, value: header })
-                .onConflictDoUpdate({ target: intakeState.scope, set: { value: header } })
+                .values(row)
+                .onConflictDoUpdate({ target: intakeState.scope, set: row })
                 .run();
-              saveJournalRows(tx, intakeRecords, scope, records);
+              saveOrderedRows(
+                tx,
+                intakeRecords,
+                scope,
+                records.map((record, position) => ({
+                  scope,
+                  id: record.id,
+                  position,
+                  ...intakeRecordRow(record),
+                })),
+              );
             }
             return { result };
           },
@@ -784,21 +1308,49 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  beginNotificationReset(
-    record: AgentRows['notificationResets']['value'],
-    expected: IntakeState | undefined,
-  ) {
+  saveNotificationReset(record: NotificationResetRecord) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const row = resetRow(record);
+          tx.insert(notificationResets)
+            .values(row)
+            .onConflictDoUpdate({ target: notificationResets.scope, set: row })
+            .run();
+          saveResetResources(tx, record);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  beginNotificationReset(record: NotificationResetRecord, expected: IntakeState | undefined) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
           if (!isDeepStrictEqual(readIntake(tx, record.scope), expected))
             throw new Error('notification-reset-preview-changed');
-          tx.insert(notificationResets).values({ scope: record.scope, value: record }).run();
+          tx.insert(notificationResets).values(resetRow(record)).run();
+          saveResetResources(tx, record);
         },
         { behavior: 'immediate' },
       ),
     );
+  }
+
+  readDispatchThread(scope: string, threadId: string) {
+    return this.use(true, (db) => {
+      const rows = db
+        .select()
+        .from(dispatchRecords)
+        .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.threadId, threadId)))
+        .limit(2)
+        .all();
+      if (rows.some(({ id, data }) => data?.id !== id)) throw new Error('dispatch-state-invalid');
+      return rows.map(dispatchRecordValue);
+    });
   }
 
   readDispatch(scope: string) {
@@ -820,11 +1372,22 @@ class SqliteAgentStore extends SqliteDatabase {
             throw new Error('notification-reset-stale-operation');
           if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
             throw new Error(stateSnapshotConflictCode);
+          const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)
-            .values({ scope, value })
-            .onConflictDoUpdate({ target: dispatchState.scope, set: { value } })
+            .values(row)
+            .onConflictDoUpdate({ target: dispatchState.scope, set: row })
             .run();
-          saveJournalRows(tx, dispatchRecords, scope, records);
+          saveOrderedRows(
+            tx,
+            dispatchRecords,
+            scope,
+            records.map((record, position) => ({
+              scope,
+              id: record.id,
+              position,
+              ...dispatchRecordRow(record),
+            })),
+          );
         },
         { behavior: 'immediate' },
       ),
@@ -842,12 +1405,80 @@ class SqliteAgentStore extends SqliteDatabase {
 }
 
 class SqliteInstallationStore extends SqliteDatabase {
+  constructor(
+    private readonly location: SqliteInstallation,
+    prepare: (pending: string[], client: DatabaseSync) => Promise<void>,
+    transfer: (client: DatabaseSync) => Promise<void>,
+  ) {
+    super(
+      location.installationRoot,
+      'agent-system.sqlite',
+      'agent-system-storage',
+      join(location.schemaRoot, 'installation-migrations'),
+      prepare,
+      transfer,
+    );
+  }
+
   private readonly records = sqliteRecords<InstallationRows>(
     installationTables,
     this.use.bind(this),
   );
   readonly read = this.records.read;
   readonly write = this.records.write;
+
+  async scheduleCutoverPending() {
+    const state = await this.use(true, (db) => {
+      if (!hasMigrationHistory(db.$client)) return 'missing';
+      return db.$client
+        .prepare('SELECT 1 FROM __drizzle_migrations WHERE name=?')
+        .get(retireSchedulesMigration)
+        ? 'complete'
+        : 'pending';
+    }).catch((error: unknown) => {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+      return 'missing';
+    });
+    if (state === 'missing') await requireNoCodexScheduleOwners(this.location);
+    return state === 'pending';
+  }
+
+  override async inspect(): Promise<AgentSystemLifecycleFinding> {
+    const finding = await super.inspect();
+    if (this.location.migrateCodexSchedules && finding.status === 'drift') {
+      try {
+        await this.scheduleCutoverPending();
+      } catch (error) {
+        if (
+          !(error instanceof CodexAutomationError) ||
+          error.code !== 'automation-storage-source-missing'
+        )
+          throw error;
+        return {
+          component: finding.component,
+          status: 'blocked',
+          code: error.code,
+          message: error.message,
+          remediation: restoreScheduleSource,
+        };
+      }
+    }
+    return finding;
+  }
+
+  override async install() {
+    // Check before creating the file so a missing source stays recoverable in place.
+    if (this.location.migrateCodexSchedules) await this.scheduleCutoverPending();
+    return super.install();
+  }
+
+  async checkCodexScheduleCutover() {
+    if (await this.scheduleCutoverPending())
+      throw new CodexAutomationError(
+        'automation-storage-migration-pending',
+        'Codex schedule ownership migration pending; run Agent System install',
+      );
+  }
 
   async attachForReply(client: DatabaseSync) {
     await this.checkDirectory();
@@ -873,13 +1504,14 @@ class SqliteInstallationStore extends SqliteDatabase {
             .from(sidebarPlacements)
             .where(eq(sidebarPlacements.scope, scope))
             .get();
-          const { value, result } = change(current?.value);
+          const { value, result } = change(current && sidebarValue(current));
           if (value) {
+            const row = sidebarRow(scope, value);
             tx.insert(sidebarPlacements)
-              .values({ scope, value })
+              .values(row)
               .onConflictDoUpdate({
                 target: sidebarPlacements.scope,
-                set: { value },
+                set: row,
               })
               .run();
           }
@@ -899,19 +1531,19 @@ class SqliteInstallationStore extends SqliteDatabase {
           const identities = tx.select().from(instances).limit(2).all();
           if (!previous) {
             if (identities.length) throw new Error('claim-checkpoint-conflict');
-            tx.insert(instances).values({ id: identity.instanceId, value: identity }).run();
+            tx.insert(instances).values(instanceRow(identity)).run();
           } else {
             const expected = omit(previous, 'claims');
             const current = identities[0];
             if (
               identities.length !== 1 ||
               current?.id !== expected.instanceId ||
-              !isDeepStrictEqual(current.value, expected)
+              !isDeepStrictEqual(instanceValue(current), expected)
             )
               throw new Error('claim-checkpoint-conflict');
             if (!isDeepStrictEqual(identity, expected))
               tx.update(instances)
-                .set({ id: identity.instanceId, value: identity })
+                .set(instanceRow(identity))
                 .where(eq(instances.id, expected.instanceId))
                 .run();
           }
@@ -926,7 +1558,7 @@ class SqliteInstallationStore extends SqliteDatabase {
             if (!before && after) {
               const inserted = tx
                 .insert(assignmentClaims)
-                .values({ id, value: after })
+                .values(claimRow(id, after))
                 .onConflictDoNothing()
                 .run();
               if (!inserted.changes) throw new Error('claim-checkpoint-conflict');
@@ -935,9 +1567,9 @@ class SqliteInstallationStore extends SqliteDatabase {
 
             const key = eq(assignmentClaims.id, id);
             const current = tx.select().from(assignmentClaims).where(key).get();
-            if (!current || !isDeepStrictEqual(current.value, before))
+            if (!current || !isDeepStrictEqual(claimValue(current), before))
               throw new Error('claim-checkpoint-conflict');
-            if (after) tx.update(assignmentClaims).set({ value: after }).where(key).run();
+            if (after) tx.update(assignmentClaims).set(claimRow(id, after)).where(key).run();
             else tx.delete(assignmentClaims).where(key).run();
           }
         },
@@ -947,38 +1579,54 @@ class SqliteInstallationStore extends SqliteDatabase {
   }
 
   readRepository(root: string, id: string) {
-    return this.use(
-      true,
-      (db) =>
-        db
-          .select()
-          .from(managedRepositories)
-          .where(and(eq(managedRepositories.root, root), eq(managedRepositories.id, id)))
-          .get()?.value,
-    );
+    return this.use(true, (db): RepositoryRecord | undefined => {
+      const row = db
+        .select()
+        .from(managedRepositories)
+        .where(and(eq(managedRepositories.root, root), eq(managedRepositories.id, id)))
+        .get();
+      if (!row) return;
+      return {
+        version: 1,
+        repositoryId: row.id,
+        source: row.source,
+        path: row.path,
+        ...(row.temporaryPath !== null && { temporaryPath: row.temporaryPath }),
+      };
+    });
   }
 
   saveRepository(root: string, record: RepositoryRecord) {
     return this.use(false, (db) => {
       assertPrivateStateLocksHeld();
+      const paths = {
+        source: record.source,
+        path: record.path,
+        temporaryPath: record.temporaryPath ?? null,
+      };
       db.insert(managedRepositories)
-        .values({ root, id: record.repositoryId, value: record })
+        .values({ root, id: record.repositoryId, ...paths })
         .onConflictDoUpdate({
           target: [managedRepositories.root, managedRepositories.id],
-          set: { value: record },
+          set: paths,
         })
         .run();
     });
   }
 }
 
+async function requireNoCodexScheduleOwners(location: SqliteInstallation) {
+  for await (const { agent } of sqliteAgentDatabases(location))
+    await agent.requireNoCodexScheduleOwner();
+}
+
 export function bindSqliteInstallation(installation: SqliteInstallation) {
   return new SqliteInstallationStore(
-    installation.installationRoot,
-    'agent-system.sqlite',
-    'agent-system-storage',
-    join(installation.schemaRoot, 'installation-migrations'),
+    installation,
     async (pending, client) => {
+      // Recheck on the locked connection in case the file changed after preflight.
+      if (installation.migrateCodexSchedules && !hasMigrationHistory(client))
+        await requireNoCodexScheduleOwners(installation);
       if (pending.includes('20261125030731_reserve-reply-publications')) {
         client.exec(
           'CREATE TEMP TABLE prior_reply_publications (publisher TEXT, target TEXT, PRIMARY KEY (publisher, target))',
@@ -993,6 +1641,55 @@ export function bindSqliteInstallation(installation: SqliteInstallation) {
         if (installation.migrateCodexSchedules)
           for await (const { agent, agentId } of sqliteAgentDatabases(installation))
             await agent.stageCodexSchedules(client, agentId);
+      }
+    },
+    async (client) => {
+      // The installation connection holds its exclusive lock through the final Drizzle commit.
+      // Checkpoint copies can be repeated: the source stays intact if any owner fails.
+      client.exec('CREATE TEMP TABLE verified_schedule_scopes (scope TEXT PRIMARY KEY)');
+      const verified = client.prepare('INSERT INTO verified_schedule_scopes VALUES (?)');
+      const source = drizzle({ client });
+      const orphan = client
+        .prepare(
+          'SELECT scope FROM automation_registrations WHERE scope NOT IN (SELECT scope FROM automation_state) LIMIT 1',
+        )
+        .get();
+      if (orphan) throw new Error('missing installation schedule owner for ' + orphan.scope);
+      const owners = source.select().from(automationState).all();
+      const scopes = new Map<string, string>();
+      for (const row of owners) {
+        const { scope, agentId } = row;
+        if (
+          !installation.migrateCodexSchedules ||
+          !agentId ||
+          !/^[a-z0-9][a-z0-9-]*$/.test(agentId) ||
+          !validCodexScheduleOwner(scheduleHeader(row), scope, agentId)
+        )
+          throw new Error('unexpected installation schedule owner for ' + scope);
+        scopes.set(scope, agentId);
+      }
+      const shared = bindSqliteInstallation(installation);
+      const agents = new Map<string, SqliteAgentStore>();
+      for await (const { agentId, agent } of sqliteAgentDatabases(installation, shared))
+        agents.set(agentId, agent);
+      for (const agentId of scopes.values())
+        if (!agents.has(agentId))
+          agents.set(agentId, new SqliteAgentStore(installation, agentId, shared));
+      for (const [agentId, agent] of agents) {
+        await agent.install();
+        if (installation.migrateCodexSchedules) {
+          for (const owner of await agent.listScheduleOwners()) {
+            if (owner.agentId !== null && scopes.get(owner.scope) !== agentId)
+              throw new Error(
+                'agent schedule has no matching installation owner for ' + owner.scope,
+              );
+          }
+          for (const [scope, id] of scopes)
+            if (id === agentId) {
+              await agent.importSchedule(source, scope, id);
+              verified.run(scope);
+            }
+        }
       }
     },
   );

@@ -475,10 +475,7 @@ export default class GitRepositoryService {
         ...(repositoryId !== undefined && { id: repositoryId }),
       },
     });
-    return rows.managedRepositories.map(({ id, value }) => {
-      if (id !== value?.repositoryId) throw new Error('repository-record-invalid');
-      return id;
-    });
+    return rows.managedRepositories.map(({ id }) => id);
   }
 
   async #reconcileManagedOrigin(

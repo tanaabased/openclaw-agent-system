@@ -76,7 +76,7 @@ describe('agent/codex-sidebar-journal', () => {
     const { sidebarPlacements } = await installation.read({
       sidebarPlacements: { scope: a.scope },
     });
-    assert.deepEqual(sidebarPlacements[0]?.value.pending, pending);
+    assert.deepEqual(sidebarPlacements[0]?.data.pending, pending);
     assert.equal(
       (await (await codexSidebarJournal(root, 'other-profile', 'operations')).read()).pending,
       undefined,

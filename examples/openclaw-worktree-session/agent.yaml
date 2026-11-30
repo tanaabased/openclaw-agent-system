@@ -9,7 +9,9 @@ git:
   ssh:
     private-keys:
       path: keys/id_ed25519
-  worktrees: {}
+  worktrees:
+    repositories:
+      working-directory: checkouts
 
 models:
   default:

@@ -53,7 +53,7 @@ describe('agent/automation-prompt', () => {
       };
       record.nativeHash = nativeAutomationHash(native);
       const service = {
-        scope: async () => ({ context, store: { read: async () => ({ records: [record] }) } }),
+        scope: async () => ({ context, store: { recordsForNativeId: async () => [record] } }),
       } as never;
       const result = await resolveAutomationPrompt(
         service,

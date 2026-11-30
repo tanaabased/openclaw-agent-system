@@ -71,6 +71,10 @@ const ledgerSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+export function isOpenClawLedger(value: unknown): value is AutomationLedger {
+  return Value.Check(ledgerSchema, value);
+}
+
 export type AutomationRecord = Static<typeof recordSchema>;
 export type AutomationLedger = Static<typeof ledgerSchema>;
 
@@ -95,8 +99,16 @@ export default class AutomationStore {
     return `agent-system:${this.scope}:${id}`;
   }
   async read(): Promise<AutomationLedger> {
+    const ledger = await this.readSelected();
+    this.snapshots.set(ledger, structuredClone(ledger));
+    return ledger;
+  }
+  async recordsForNativeId(id: string) {
+    return (await this.readSelected(id)).records;
+  }
+  private async readSelected(nativeId?: string): Promise<AutomationLedger> {
     try {
-      const stored = await this.storage.read();
+      const stored = await this.storage.read(nativeId);
       const parsed = stored === undefined ? { version: 1, scope: this.scope, records: [] } : stored;
       if (
         !Value.Check(ledgerSchema, parsed) ||
@@ -110,7 +122,6 @@ export default class AutomationStore {
       ) {
         throw new Error('invalid ledger');
       }
-      this.snapshots.set(parsed, structuredClone(parsed));
       return parsed;
     } catch {
       throw new AutomationError('automation-ownership-invalid');
