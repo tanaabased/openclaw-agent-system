@@ -15,12 +15,15 @@ async function check(
   manifest: AgentManifest,
   repair: boolean,
   inspectedLauncher?: Awaited<ReturnType<typeof inspectCodexLauncher>>,
+  launcherOptions?: Parameters<typeof inspectCodexLauncher>[0],
 ) {
   const directory = codexShimDirectory(pluginData);
   // Both executables bootstrap the public launcher. They may still be invoked by explicit tool id.
   const ids = Object.keys(manifest.tools ?? {}).filter((id) => id !== 'node' && id !== 'codex');
-  const launcher = ids.length ? (inspectedLauncher ?? (await inspectCodexLauncher())) : undefined;
-  if (launcher && !launcher.path) return { directory, launcher };
+  const launcher = ids.length
+    ? (inspectedLauncher ?? (await inspectCodexLauncher(launcherOptions)))
+    : undefined;
+  if (launcher && (launcher.status !== 'healthy' || !launcher.path)) return { directory, launcher };
   const dataRoot = dirname(resolve(pluginData));
   if (
     ids.length &&
@@ -69,8 +72,12 @@ export async function codexShimFinding(
   ];
 }
 
-export async function reconcileCodexShims(pluginData: string, manifest: AgentManifest) {
-  const result = await check(pluginData, manifest, true);
+export async function reconcileCodexShims(
+  pluginData: string,
+  manifest: AgentManifest,
+  launcherOptions: Parameters<typeof inspectCodexLauncher>[0],
+) {
+  const result = await check(pluginData, manifest, true, undefined, launcherOptions);
   const report: AgentSystemLifecycleReconcileResult = { outcomes: [], warnings: [] };
   if (result.launcher)
     report.warnings.push({

@@ -53,7 +53,7 @@ import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
 import { constants } from 'node:fs';
-import { lstat, open, readdir } from 'node:fs/promises';
+import { lstat, open, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -102,6 +102,7 @@ import {
 } from './schema.ts';
 import {
   assignmentClaims,
+  codexLaunchers,
   instances,
   managedRepositories,
   sidebarPlacements,
@@ -283,6 +284,7 @@ function hasMigrationHistory(client: DatabaseSync) {
 const restoreScheduleSource =
   'Restore the matching agent-system.sqlite from backup before running Install.';
 const retireSchedulesMigration = '20261130020651_retire-installation-schedules';
+const codexLauncherMigration = '20261130130127_codex_launcher';
 
 class SqliteDatabase {
   readonly path: string;
@@ -298,7 +300,7 @@ class SqliteDatabase {
     this.path = join(root, filename);
   }
 
-  /** Normal clients open an installed database; only Install creates it. */
+  /** Routine record operations never create a database. */
   protected async use<T>(
     readOnly: boolean,
     operation: (db: ReturnType<typeof drizzle>) => T | Promise<T>,
@@ -534,13 +536,17 @@ class SqliteDatabase {
     }
   }
 
-  async install(): Promise<AgentSystemLifecycleOutcome> {
+  protected async createConnection() {
     await ensurePrivateStateDirectories({
       directories: [this.root],
       currentUid: process.getuid?.(),
       label: 'agent storage',
     });
-    const { db, empty } = await this.connect(true);
+    return this.connect(true);
+  }
+
+  async install(): Promise<AgentSystemLifecycleOutcome> {
+    const { db, empty } = await this.createConnection();
     try {
       const pending = this.pendingMigrations(db.$client);
       if (pending.length) {
@@ -1429,6 +1435,51 @@ class SqliteInstallationStore extends SqliteDatabase {
   );
   readonly read = this.records.read;
   readonly write = this.records.write;
+
+  async readCodexLauncher() {
+    try {
+      return await this.use(true, (db) => {
+        // Older installations may have no launcher record or table.
+        const exists = db.$client
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'")
+          .get();
+        if (!exists) return;
+        return db
+          .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
+          .from(codexLaunchers)
+          .where(eq(codexLaunchers.id, 'launcher'))
+          .get();
+      });
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+    }
+  }
+
+  async saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>) {
+    assertPrivateStateLocksHeld();
+    const ddl = await readFile(
+      join(
+        this.location.schemaRoot,
+        'installation-migrations',
+        codexLauncherMigration,
+        'migration.sql',
+      ),
+      'utf8',
+    );
+    const { db } = await this.createConnection();
+    try {
+      db.transaction((tx) => {
+        // Binding can precede Install. Prepare only this table, without advancing migration history.
+        db.$client.exec(ddl);
+        tx.insert(codexLaunchers)
+          .values({ id: 'launcher', ...record })
+          .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
+          .run();
+      });
+    } finally {
+      db.$client.close();
+    }
+  }
 
   async scheduleCutoverPending() {
     const state = await this.use(true, (db) => {

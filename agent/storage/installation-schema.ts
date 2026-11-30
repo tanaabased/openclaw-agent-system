@@ -56,6 +56,12 @@ export const managedRepositories = sqliteTable(
   (t) => [primaryKey({ columns: [t.root, t.id] })],
 );
 
+export const codexLaunchers = sqliteTable('codex_launchers', {
+  id: text().primaryKey(),
+  path: text().notNull(),
+  sha256: text().notNull(),
+});
+
 // One logical GitHub comment for this publishing account, across all local agents.
 export const replyPublications = sqliteTable(
   'reply_publications',

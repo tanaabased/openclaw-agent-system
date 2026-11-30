@@ -1,7 +1,7 @@
 import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declared-shims.ts';
-import { inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
+import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
-import codexStorageLocation from '../storage/codex-storage.ts';
+import codexStorageLocation, { codexLauncherStore } from '../storage/codex-storage.ts';
 import { upgradeCodexConfiguration } from '../codex-configuration.ts';
 import { pendingStorageMigration, storageLifecycles } from '../storage/storage-lifecycle.ts';
 import { delimiter } from 'node:path';
@@ -271,6 +271,7 @@ export async function inspectCodexSetup(
   pluginData: string,
   signal?: AbortSignal,
   dependencies: CodexSetupDependencies = {},
+  source: 'codex' | 'operator-cli' = 'codex',
 ) {
   const { context, environmentExport, lifecycle, selected, storage } = await runtime(
     pluginData,
@@ -298,7 +299,13 @@ export async function inspectCodexSetup(
         storage: undefined,
       }
     : await inspectCodexIntake(pluginData, dependencies);
-  const launcher = await inspectCodexLauncher();
+  const environment = dependencies.baseEnvironment ?? process.env;
+  // Storage health is reported separately; unrecorded launchers still use discovery.
+  const saved = await codexLauncherStore(pluginData, context.manifest)
+    .then((store) => store.readCodexLauncher())
+    .catch(() => undefined);
+  const launcher = await inspectCodexLauncher({ saved, environment, signal });
+  const lookup = await codexLauncherLookup(launcher, environment.PATH, source === 'operator-cli');
   const blockedSchedule = databaseFindings.find(
     (f) =>
       f.code === 'automation-ownership-invalid' ||
@@ -318,6 +325,7 @@ export async function inspectCodexSetup(
     intake,
     findings: [
       launcher,
+      ...lookup,
       ...(await codexShimFinding(pluginData, context.manifest, launcher)),
       ...(await opFindings(pluginData, dependencies)),
       ...(migration
@@ -417,7 +425,11 @@ export async function installCodexSetup(
     ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
   );
   await context.assertCurrent();
-  const shims = await reconcileCodexShims(pluginData, context.manifest);
+  const shims = await reconcileCodexShims(pluginData, context.manifest, {
+    saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
+    environment: dependencies.baseEnvironment ?? process.env,
+    signal,
+  });
   result.outcomes.push(...shims.outcomes);
   result.warnings.push(...shims.warnings);
   const exportSettings = context.manifest.environment?.export;
