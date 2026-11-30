@@ -18,7 +18,7 @@ export function draftRow(scope: string, draft: ReplyDraft): AgentRows['replyDraf
     publication,
     attempted,
     receipt,
-    ...value
+    ...data
   } = draft;
   return {
     scope,
@@ -32,11 +32,11 @@ export function draftRow(scope: string, draft: ReplyDraft): AgentRows['replyDraf
     attempted: attempted ?? null,
     receiptNodeId: receipt?.nodeId ?? null,
     receiptDatabaseId: receipt?.databaseId ?? null,
-    value,
+    data,
   };
 }
 export function draftValue({
-  value,
+  data,
   id,
   turnId,
   inputId,
@@ -51,7 +51,7 @@ export function draftValue({
   if ((receiptNodeId === null) !== (receiptDatabaseId === null))
     throw new Error('reply-state-invalid');
   return {
-    ...value,
+    ...data,
     id,
     turnId,
     inputId,
@@ -79,7 +79,7 @@ export function claimRow(
     winnerId,
     cleanupPending,
     cleaned,
-    ...value
+    ...data
   } = claim;
   return {
     id,
@@ -90,7 +90,7 @@ export function claimRow(
     winnerId: winnerId ?? null,
     cleanupPending: cleanupPending ?? null,
     cleaned: cleaned ?? null,
-    value,
+    data,
   };
 }
 export function claimValue({
@@ -101,10 +101,10 @@ export function claimValue({
   winnerId,
   cleanupPending,
   cleaned,
-  value,
+  data,
 }: InstallationRows['assignmentClaims']): AssignmentClaimRecord {
   return {
-    ...value,
+    ...data,
     instanceId,
     firstPass,
     attempted,
@@ -127,7 +127,7 @@ export function resetRow(record: NotificationResetRecord): AgentRows['notificati
     fresh,
     createdAt,
     baselineAt,
-    ...value
+    ...data
   } = omit(record, 'resources');
   return {
     scope,
@@ -140,7 +140,7 @@ export function resetRow(record: NotificationResetRecord): AgentRows['notificati
     fresh: fresh ?? null,
     createdAt,
     baselineAt: baselineAt ?? null,
-    value,
+    data,
   };
 }
 export function resetValue(
@@ -155,12 +155,12 @@ export function resetValue(
     fresh,
     createdAt,
     baselineAt,
-    value,
+    data,
   }: AgentRows['notificationResets'],
   resources: NotificationResetResource[],
 ): NotificationResetRecord {
   return {
-    ...value,
+    ...data,
     scope,
     id,
     runtime,
@@ -177,16 +177,16 @@ export function resetValue(
 export function resourceRow(
   scope: string,
   position: number,
-  { id: resourceId, kind, state, identity, ...value }: NotificationResetResource,
+  { id: resourceId, kind, state, identity, ...data }: NotificationResetResource,
 ): AgentRows['notificationResetResources'] {
-  return { scope, position, resourceId, kind, state, identity, value };
+  return { scope, position, resourceId, kind, state, identity, data };
 }
 export function resourceValue({
   resourceId: id,
   kind,
   state,
   identity,
-  value,
+  data,
 }: AgentRows['notificationResetResources']): NotificationResetResource {
-  return { ...value, id, kind, state, identity };
+  return { ...data, id, kind, state, identity };
 }

@@ -35,7 +35,7 @@ export function registrationRow(
       generation: null,
       anchorMs: null,
       pendingKind: null,
-      value: { ...rest, ...retirement },
+      data: { ...rest, ...retirement },
     };
   const { generation, anchorMs, pending, ...payload } = rest;
   if (!pending)
@@ -44,7 +44,7 @@ export function registrationRow(
       generation,
       anchorMs,
       pendingKind: null,
-      value: { ...payload, ...retirement },
+      data: { ...payload, ...retirement },
     };
   const { kind, ...pendingData } = pending;
   return {
@@ -52,12 +52,12 @@ export function registrationRow(
     generation,
     anchorMs,
     pendingKind: kind,
-    value: { ...payload, ...retirement, pending: pendingData },
+    data: { ...payload, ...retirement, pending: pendingData },
   };
 }
 
 export function registrationRecord(row: AgentRows['automationRegistrations']): Registration {
-  const { retired, ...rest } = row.value;
+  const { retired, ...rest } = row.data;
   if (!!retired !== (row.retiredAtMs !== null)) throw new Error('automation-ownership-invalid');
   const common = {
     id: row.id,
@@ -91,10 +91,10 @@ export function scheduleHeaderRow(
   scope: string,
   header: Omit<Ledger, 'records'>,
 ): InstallationRows['automationState'] {
-  const { binding, ...value } = header;
+  const { binding, ...data } = header;
   return {
     scope,
-    value,
+    data,
     codexHome: binding?.codexHome ?? null,
     workspace: binding?.workspace ?? null,
     agentId: binding?.agentId ?? null,
@@ -103,8 +103,8 @@ export function scheduleHeaderRow(
 
 export function scheduleHeader(row: InstallationRows['automationState']): Omit<Ledger, 'records'> {
   const { codexHome, workspace, agentId } = row;
-  if (codexHome === null && workspace === null && agentId === null) return row.value;
+  if (codexHome === null && workspace === null && agentId === null) return row.data;
   if (codexHome === null || workspace === null || agentId === null)
     throw new Error('automation-ownership-invalid');
-  return { ...row.value, binding: { codexHome, workspace, agentId } };
+  return { ...row.data, binding: { codexHome, workspace, agentId } };
 }

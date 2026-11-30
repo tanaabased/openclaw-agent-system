@@ -21,7 +21,7 @@ const scope = createHash('sha256')
   .digest('hex');
 const db = new DatabaseSync(join(pluginData, 'instance', 'agent-system.sqlite'));
 db.prepare(
-  'INSERT INTO automation_state (scope, codex_home, workspace, agent_id, value) VALUES (?, ?, ?, ?, ?)',
+  'INSERT INTO automation_state (scope, codex_home, workspace, agent_id, data) VALUES (?, ?, ?, ?, ?)',
 ).run(
   scope,
   binding.codexHome,

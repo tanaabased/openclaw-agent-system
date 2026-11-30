@@ -8,12 +8,12 @@ function object(value: unknown): value is JsonObject {
 }
 
 function split<const Fields extends readonly Field[]>(source: object, fields: Fields) {
-  const value: JsonObject = { ...source };
+  const data: JsonObject = { ...source };
   const columns: Record<string, string | number | null> = {};
   for (const [column, path, kind] of fields) {
     const [parent, child] = path.split('.');
-    const nested = value[parent!];
-    const target = child ? (object(nested) ? { ...nested } : undefined) : value;
+    const nested = data[parent!];
+    const target = child ? (object(nested) ? { ...nested } : undefined) : data;
     const key = child ?? parent!;
     const saved = target?.[key];
     columns[column] = null;
@@ -21,26 +21,26 @@ function split<const Fields extends readonly Field[]>(source: object, fields: Fi
       continue;
     columns[column] = saved as string | number;
     delete target[key];
-    if (child) value[parent!] = target;
+    if (child) data[parent!] = target;
   }
-  return { value, ...columns } as { value: JsonObject } & {
+  return { data, ...columns } as { data: JsonObject } & {
     [F in Fields[number] as F[0]]: (F[2] extends 'string' ? string : number) | null;
   };
 }
 
-function restore(row: { value: JsonObject } & JsonObject, fields: readonly Field[]) {
-  const value = { ...row.value };
+function restore(row: { data: JsonObject } & JsonObject, fields: readonly Field[]) {
+  const data = { ...row.data };
   for (const [column, path] of fields) {
     const saved = row[column];
     if (saved === null) continue;
     const [parent, child] = path.split('.');
     if (child) {
-      const nested = value[parent!];
+      const nested = data[parent!];
       if (!object(nested)) throw new Error('journal-record-invalid');
-      value[parent!] = { ...nested, [child]: saved };
-    } else value[parent!] = saved;
+      data[parent!] = { ...nested, [child]: saved };
+    } else data[parent!] = saved;
   }
-  return value;
+  return data;
 }
 
 const intakeRecordFields = [

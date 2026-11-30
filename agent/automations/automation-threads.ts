@@ -134,8 +134,8 @@ export default class AutomationThreads {
         return { automationThreads: [] };
       });
     const records = rows.automationThreads.map(
-      ({ id, value, nativeId, generation, retiredId, phase }) => ({
-        ...value,
+      ({ id, data, nativeId, generation, retiredId, phase }) => ({
+        ...data,
         key: id,
         phase,
         ...(nativeId === null ? {} : { nativeId }),
@@ -207,7 +207,7 @@ export default class AutomationThreads {
               generation: generation ?? null,
               retiredId: retiredId ?? null,
               phase,
-              value,
+              data: value,
             },
           },
         ]);

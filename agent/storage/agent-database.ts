@@ -74,7 +74,7 @@ import ensurePrivateStateDirectories, {
 import packageMetadata from '../../package.json' with { type: 'json' };
 import * as agentTables from './schema.ts';
 import * as installationTables from './installation-schema.ts';
-import sqliteRecords from './sqlite-records.ts';
+import sqliteRecords, { migrationPayloadColumn } from './sqlite-records.ts';
 import type { AgentRows, InstallationRows } from './workflow-records.ts';
 import {
   automationReports,
@@ -119,9 +119,9 @@ import {
 
 /** Inspect the same per-conversation collection as DirectEntryStore, on either side of batch 3. */
 function checkDirectEntries(client: DatabaseSync) {
-  const { scope, kind, id, value } = directEntries;
-  const rawValue = sql<string>`${value}`;
+  const { scope, kind, id } = directEntries;
   drizzle({ client }).transaction((tx) => {
+    const rawData = sql<string>`${sql.identifier(migrationPayloadColumn(client, 'direct_entries'))}`;
     const extracted = client
       .prepare(
         "SELECT 1 FROM pragma_table_info('direct_entries') WHERE name='implementation_target'",
@@ -131,16 +131,15 @@ function checkDirectEntries(client: DatabaseSync) {
       const key = and(eq(scope, group.scope), eq(kind, group.kind));
       // Decode JSON after reading the key so malformed payloads retain an actionable diagnostic.
       const rows: (
-        | { id: string; value: string }
-        | (Omit<AgentRows['directEntries'], 'value'> & { value: string })
+        { id: string; data: string } | (Omit<AgentRows['directEntries'], 'data'> & { data: string })
       )[] = extracted
         ? tx
-            .select({ ...getTableColumns(directEntries), value: rawValue })
+            .select({ ...getTableColumns(directEntries), data: rawData })
             .from(directEntries)
             .where(key)
             .orderBy(id)
             .all()
-        : tx.select({ id, value: rawValue }).from(directEntries).where(key).orderBy(id).all();
+        : tx.select({ id, data: rawData }).from(directEntries).where(key).orderBy(id).all();
       function invalid(rowId: string, field: string): never {
         throw new AgentSystemLifecycleError(
           'agent-storage',
@@ -155,7 +154,7 @@ function checkDirectEntries(client: DatabaseSync) {
           invalid(row.id, 'kind');
         let payload;
         try {
-          payload = JSON.parse(row.value);
+          payload = JSON.parse(row.data);
         } catch {
           return invalid(row.id, 'JSON');
         }
@@ -165,7 +164,7 @@ function checkDirectEntries(client: DatabaseSync) {
           return payload;
         }
         try {
-          return directValue({ ...row, value: payload });
+          return directValue({ ...row, data: payload });
         } catch {
           const retained = group.kind === 'implementation' ? 'checkout' : 'source';
           return invalid(row.id, payload?.[retained] === undefined ? retained : 'stored columns');
@@ -300,7 +299,7 @@ class SqliteDatabase {
 
   private readScheduleHeader(tx: Transaction, scope: string) {
     if (this.component === 'agent-storage')
-      return tx.select().from(automationState).where(eq(automationState.scope, scope)).get()?.value;
+      return tx.select().from(automationState).where(eq(automationState.scope, scope)).get()?.data;
     const table = installationTables.automationState;
     const row = tx.select().from(table).where(eq(table.scope, scope)).get();
     return row && scheduleHeader(row);
@@ -372,8 +371,8 @@ class SqliteDatabase {
           if (isDeepStrictEqual(current, header)) return;
           if (this.component === 'agent-storage') {
             tx.insert(automationState)
-              .values({ scope, value: header })
-              .onConflictDoUpdate({ target: automationState.scope, set: { value: header } })
+              .values({ scope, data: header })
+              .onConflictDoUpdate({ target: automationState.scope, set: { data: header } })
               .run();
           } else {
             const table = installationTables.automationState;
@@ -448,24 +447,26 @@ class SqliteDatabase {
       if (!tables.has(records) && !tables.has(headers)) continue;
       // OpenClaw pickup prefixes the SQL key while the header retains the original scope.
       const prefix = family === 'dispatch' ? pickupDispatchScope('') : '';
+      const headerData = migrationPayloadColumn(client, headers);
+      const recordData = migrationPayloadColumn(client, records);
       const invalid = tables.has(headers)
         ? client
             .prepare(
               `
             SELECT scope FROM ${headers}
-            WHERE CASE WHEN json_valid(value) THEN
-              json_type(value, '$.scope') IS NOT 'text'
-              OR json_extract(value, '$.scope') IS NOT CASE
+            WHERE CASE WHEN json_valid(${headerData}) THEN
+              json_type(${headerData}, '$.scope') IS NOT 'text'
+              OR json_extract(${headerData}, '$.scope') IS NOT CASE
                 WHEN instr(scope, :prefix) = 1 THEN substr(scope, length(:prefix) + 1)
                 ELSE scope END
             ELSE 1 END
             UNION ALL
             SELECT scope FROM ${records} AS r
             WHERE NOT EXISTS (SELECT 1 FROM ${headers} AS h WHERE h.scope = r.scope)
-               OR CASE WHEN json_valid(value) THEN
-                 json_type(value, '$.id') IS NOT 'text' OR json_extract(value, '$.id') IS NOT id
-                 OR (:intake AND (json_type(value, '$.scope') IS NOT 'text'
-                                  OR json_extract(value, '$.scope') IS NOT scope))
+               OR CASE WHEN json_valid(r.${recordData}) THEN
+                 json_type(r.${recordData}, '$.id') IS NOT 'text' OR json_extract(r.${recordData}, '$.id') IS NOT id
+                 OR (:intake AND (json_type(r.${recordData}, '$.scope') IS NOT 'text'
+                                  OR json_extract(r.${recordData}, '$.scope') IS NOT scope))
                ELSE 1 END
             LIMIT 1`,
             )
@@ -585,11 +586,24 @@ type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof autom
 type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
-function readRegistrationRows(tx: Transaction, scope: string, nativeId?: string, ordered = true) {
+function readRegistrationRows(
+  tx: Transaction,
+  scope: string,
+  nativeId?: string,
+  ordered = true,
+  payloadColumn: 'value' | 'data' = 'data',
+) {
   // A shared-installation catch-up can encounter an agent at the batch 1 schema.
   const columns = getTableColumns(automationRegistrations);
   return tx
-    .select({ ...columns, position: ordered ? columns.position : sql<number>`rowid` })
+    .select({
+      ...columns,
+      data:
+        payloadColumn === 'data'
+          ? columns.data
+          : sql`${sql.identifier(payloadColumn)}`.mapWith(columns.data),
+      position: ordered ? columns.position : sql<number>`rowid`,
+    })
     .from(automationRegistrations)
     .where(
       and(
@@ -623,7 +637,7 @@ function readDispatch(tx: Transaction, scope: string) {
     .where(eq(dispatchRecords.scope, scope))
     .orderBy(dispatchRecords.position)
     .all();
-  if ((!header && rows.length) || rows.some(({ id, value }) => value?.id !== id))
+  if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
     throw new Error('dispatch-state-invalid');
   return header && { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) };
 }
@@ -637,8 +651,8 @@ function readIntake(tx: Transaction, scope: string) {
     .orderBy(intakeRecords.position)
     .all();
   if (
-    (state ? state.value?.scope !== scope : records.length > 0) ||
-    records.some(({ id, value }) => value?.id !== id || value.scope !== scope)
+    (state ? state.data?.scope !== scope : records.length > 0) ||
+    records.some(({ id, data }) => data?.id !== id || data.scope !== scope)
   )
     throw new IntakeError('intake-state-invalid');
   return state && { ...intakeStateValue(state), records: records.map(intakeRecordValue) };
@@ -743,10 +757,20 @@ class SqliteAgentStore extends SqliteDatabase {
         const extracted = tx.get(
           sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='native_id'`,
         );
-        for (const { scope, value } of tx.select().from(automationState).all()) {
-          if (value.binding?.agentId !== agentId)
+        const payloadColumn = migrationPayloadColumn(db.$client, 'automation_registrations');
+        const headers = tx
+          .select({
+            scope: automationState.scope,
+            data: sql`${sql.identifier(migrationPayloadColumn(db.$client, 'automation_state'))}`.mapWith(
+              automationState.data,
+            ),
+          })
+          .from(automationState)
+          .all();
+        for (const { scope, data } of headers) {
+          if (data.binding?.agentId !== agentId)
             throw new CodexAutomationError('automation-ownership-invalid');
-          header.run(scope, JSON.stringify(value));
+          header.run(scope, JSON.stringify(data));
           if (!extracted) {
             for (const row of tx.all<{ id: string; value: string }>(
               sql`SELECT id,value FROM automation_registrations WHERE scope=${scope} ORDER BY rowid`,
@@ -756,9 +780,13 @@ class SqliteAgentStore extends SqliteDatabase {
             const ordered = !!tx.get(
               sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='position'`,
             );
-            for (const record of readRegistrationRows(tx, scope, undefined, ordered).map(
-              registrationRecord,
-            ))
+            for (const record of readRegistrationRows(
+              tx,
+              scope,
+              undefined,
+              ordered,
+              payloadColumn,
+            ).map(registrationRecord))
               registration.run(scope, record.id, JSON.stringify(record));
           }
         }
@@ -776,13 +804,13 @@ class SqliteAgentStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  replacePathProjection(value: AgentRows['pathProjections']['value']) {
+  replacePathProjection(value: AgentRows['pathProjections']['data']) {
     return this.use(false, (db) =>
       db.transaction((tx) => {
         assertPrivateStateLocksHeld();
         // The OpenClaw agent has one current PATH prefix, including after a workspace move.
         tx.delete(pathProjections).run();
-        tx.insert(pathProjections).values({ scope: value.workspaceDir, value }).run();
+        tx.insert(pathProjections).values({ scope: value.workspaceDir, data: value }).run();
       }),
     );
   }
@@ -1153,7 +1181,7 @@ class SqliteAgentStore extends SqliteDatabase {
         .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.threadId, threadId)))
         .limit(2)
         .all();
-      if (rows.some(({ id, value }) => value?.id !== id)) throw new Error('dispatch-state-invalid');
+      if (rows.some(({ id, data }) => data?.id !== id)) throw new Error('dispatch-state-invalid');
       return rows.map(dispatchRecordValue);
     });
   }
@@ -1326,10 +1354,10 @@ class SqliteInstallationStore extends SqliteDatabase {
           workspace: table.workspace,
           agentId: table.agentId,
           version:
-            sql<number>`CASE WHEN json_type(${table.value}, '$.version') IN ('integer','real') THEN json_extract(${table.value}, '$.version') END`.mapWith(
+            sql<number>`CASE WHEN json_type(${table.data}, '$.version') IN ('integer','real') THEN json_extract(${table.data}, '$.version') END`.mapWith(
               Number,
             ),
-          savedScope: sql<string>`json_extract(${table.value}, '$.scope')`,
+          savedScope: sql<string>`json_extract(${table.data}, '$.scope')`,
         })
         .from(table)
         .all(),

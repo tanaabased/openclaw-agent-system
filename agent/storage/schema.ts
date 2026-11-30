@@ -28,7 +28,7 @@ function recordColumns<Value>() {
   return {
     scope: text().notNull(),
     id: text().notNull(),
-    value: text({ mode: 'json' }).$type<Value>().notNull(),
+    data: text({ mode: 'json' }).$type<Value>().notNull(),
   };
 }
 
@@ -46,7 +46,7 @@ export const replyDrafts = sqliteTable(
     attempted: integer({ mode: 'boolean' }),
     receiptNodeId: text('receipt_node_id'),
     receiptDatabaseId: integer('receipt_database_id'),
-    value: text({ mode: 'json' })
+    data: text({ mode: 'json' })
       .$type<
         Omit<
           ReplyDraft,
@@ -71,7 +71,7 @@ function scopedState<Value>(name: string) {
     name,
     {
       scope: text().notNull(),
-      value: text({ mode: 'json' }).$type<Value>().notNull(),
+      data: text({ mode: 'json' }).$type<Value>().notNull(),
     },
     (table) => [primaryKey({ columns: [table.scope] })],
   );
@@ -83,7 +83,7 @@ export const intakeRecords = sqliteTable(
     scope: text().notNull(),
     id: text().notNull(),
     position: integer().notNull().default(0),
-    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     agentId: text('agent_id'),
     repositoryNodeId: text('repository_node_id'),
     issueNodeId: text('issue_node_id'),
@@ -103,7 +103,7 @@ export const intakeState = sqliteTable(
   'intake_state',
   {
     scope: text().notNull(),
-    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     agentId: text('agent_id'),
     workspaceDir: text('workspace_dir'),
     baselineAt: integer('baseline_at'),
@@ -119,7 +119,7 @@ export const dispatchRecords = sqliteTable(
     scope: text().notNull(),
     id: text().notNull(),
     position: integer().notNull().default(0),
-    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     issueKey: text('issue_key'),
     intakeId: text('intake_id'),
     sourceThreadId: text('source_thread_id'),
@@ -144,7 +144,7 @@ export const dispatchState = sqliteTable(
   'dispatch_state',
   {
     scope: text().notNull(),
-    value: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+    data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     resetGeneration: text('reset_generation'),
     discoveryCycleAt: integer('discovery_cycle_at'),
     discoveryCheckedAt: integer('discovery_checked_at'),
@@ -163,7 +163,7 @@ export const notificationResets = sqliteTable('notification_resets', {
   fresh: integer({ mode: 'boolean' }),
   createdAt: integer('created_at').notNull(),
   baselineAt: integer('baseline_at'),
-  value: text({ mode: 'json' })
+  data: text({ mode: 'json' })
     .$type<
       Omit<
         NotificationResetRecord,
@@ -193,7 +193,7 @@ export const notificationResetResources = sqliteTable(
     kind: text().$type<NotificationResetResource['kind']>().notNull(),
     state: text().$type<NotificationResetResource['state']>().notNull(),
     identity: text().notNull(),
-    value: text({ mode: 'json' })
+    data: text({ mode: 'json' })
       .$type<Omit<NotificationResetResource, 'id' | 'kind' | 'state' | 'identity'>>()
       .notNull(),
   },
@@ -236,7 +236,7 @@ export const pickupEnrollments = sqliteTable(
     nativeId: text('native_id'),
     timezone: text().notNull(),
     startedAt: integer('started_at').notNull(),
-    value: text({ mode: 'json' })
+    data: text({ mode: 'json' })
       .$type<{
         enrollment: Omit<PickupEnrollment['enrollment'], 'id' | 'scope' | 'runtime' | 'startedAt'>;
       }>()
@@ -284,7 +284,7 @@ export const automationReports = sqliteTable(
     automationId: text('automation_id').notNull(),
     startedAt: text('started_at').notNull(),
     outcome: text().$type<AutomationReportRecord['input']['outcome']>().notNull(),
-    value: text({ mode: 'json' })
+    data: text({ mode: 'json' })
       .$type<
         Omit<AutomationReportRecord, 'state' | 'completedAt' | 'input'> & {
           input: Omit<AutomationReportRecord['input'], 'id' | 'startedAt' | 'outcome'>;

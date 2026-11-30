@@ -8,24 +8,24 @@ import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-st
 type Instance = Omit<AssignmentClaimState, 'claims'>;
 export type DirectEntry = ImplementationEntry | NativeRetirementEntry;
 
-export function instanceRow({ instanceId: id, displayName, ...value }: Instance) {
-  return { id, displayName, value };
+export function instanceRow({ instanceId: id, displayName, ...data }: Instance) {
+  return { id, displayName, data };
 }
 
-export function instanceValue({ id, displayName, value }: InstallationRows['instances']): Instance {
-  return { ...value, instanceId: id, displayName };
+export function instanceValue({ id, displayName, data }: InstallationRows['instances']): Instance {
+  return { ...data, instanceId: id, displayName };
 }
 
-export function sidebarRow(scope: string, { name, sectionId, ...value }: SidebarState) {
-  return { scope, name, sectionId: sectionId ?? null, value };
+export function sidebarRow(scope: string, { name, sectionId, ...data }: SidebarState) {
+  return { scope, name, sectionId: sectionId ?? null, data };
 }
 
 export function sidebarValue({
-  value,
+  data,
   name,
   sectionId,
 }: InstallationRows['sidebarPlacements']): SidebarState {
-  return { ...value, name, ...(sectionId !== null && { sectionId }) };
+  return { ...data, name, ...(sectionId !== null && { sectionId }) };
 }
 
 export function pickupRow({
@@ -44,7 +44,7 @@ export function pickupRow({
     instanceId,
     timezone,
     nativeId: nativeId ?? null,
-    value: { ...rest, enrollment: details },
+    data: { ...rest, enrollment: details },
   };
 }
 
@@ -56,14 +56,14 @@ export function pickupValue({
   instanceId,
   timezone,
   nativeId,
-  value,
+  data,
 }: AgentRows['pickupEnrollments']): PickupEnrollment {
   return {
-    ...value,
+    ...data,
     instanceId,
     timezone,
     ...(nativeId !== null && { nativeId }),
-    enrollment: { ...value.enrollment, runtime, scope, id: enrollmentId, startedAt },
+    enrollment: { ...data.enrollment, runtime, scope, id: enrollmentId, startedAt },
   };
 }
 
@@ -73,7 +73,7 @@ export function directRow(
   entry: DirectEntry,
 ): AgentRows['directEntries'] {
   if ('id' in entry && kind === 'implementation') {
-    const { id, target: implementationTarget, repositoryId, subjectId, ...value } = entry;
+    const { id, target: implementationTarget, repositoryId, subjectId, ...data } = entry;
     return {
       scope,
       kind,
@@ -83,11 +83,11 @@ export function directRow(
       subjectId,
       attemptedAt: null,
       archived: null,
-      value,
+      data,
     };
   }
   if ('digest' in entry && kind === 'native-retirement') {
-    const { digest: id, at: attemptedAt, archived, ...value } = entry;
+    const { digest: id, at: attemptedAt, archived, ...data } = entry;
     return {
       scope,
       kind,
@@ -97,7 +97,7 @@ export function directRow(
       subjectId: null,
       attemptedAt,
       archived: archived ?? null,
-      value,
+      data,
     };
   }
   throw new Error(kind + '-state-invalid');
@@ -111,27 +111,27 @@ export function directValue({
   subjectId,
   attemptedAt,
   archived,
-  value,
+  data,
 }: AgentRows['directEntries']): DirectEntry {
   if (
     kind === 'implementation' &&
-    'checkout' in value &&
+    'checkout' in data &&
     implementationTarget !== null &&
     repositoryId !== null &&
     subjectId !== null &&
     attemptedAt === null &&
     archived === null
   )
-    return { ...value, id, target: implementationTarget, repositoryId, subjectId };
+    return { ...data, id, target: implementationTarget, repositoryId, subjectId };
   if (
     kind === 'native-retirement' &&
-    'source' in value &&
+    'source' in data &&
     attemptedAt !== null &&
     archived !== false &&
     implementationTarget === null &&
     repositoryId === null &&
     subjectId === null
   )
-    return { ...value, digest: id, at: attemptedAt, ...(archived && { archived }) };
+    return { ...data, digest: id, at: attemptedAt, ...(archived && { archived }) };
   throw new Error(kind + '-state-invalid');
 }

@@ -1,3 +1,4 @@
+import { migrationPayloadColumn } from './sqlite-records.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { commentPublicationTarget } from '../../channels/github/publication/comment-publisher.ts';
 
@@ -36,6 +37,6 @@ export function stageReplyPublications(shared: DatabaseSync, agent: DatabaseSync
   }
   if (table.get('dispatch_state'))
     collect(`SELECT effect.value ->> '$.accountId' AS publisher, effect.value ->> '$.publication' AS publication
-      FROM dispatch_state, json_each(dispatch_state.value, '$.retirementEffects') effect
+      FROM dispatch_state, json_each(dispatch_state.${migrationPayloadColumn(agent, 'dispatch_state')}, '$.retirementEffects') effect
       WHERE effect.value ->> '$.kind' = 'comment'`);
 }

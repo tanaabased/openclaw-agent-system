@@ -143,15 +143,15 @@ export function reportRow(record: AutomationReportRecord): AgentRows['automation
     automationId,
     startedAt,
     outcome,
-    value: { ...rest, input: payload },
+    data: { ...rest, input: payload },
   };
 }
 
 function reportRecord(row: AgentRows['automationReports']) {
   return {
-    ...row.value,
+    ...row.data,
     input: {
-      ...row.value.input,
+      ...row.data.input,
       id: row.automationId,
       startedAt: row.startedAt,
       outcome: row.outcome,

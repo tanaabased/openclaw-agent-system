@@ -12,7 +12,7 @@ export const instances = sqliteTable(
   {
     id: text().notNull(),
     displayName: text('display_name').notNull(),
-    value: text({ mode: 'json' })
+    data: text({ mode: 'json' })
       .$type<Omit<AssignmentClaimState, 'claims' | 'instanceId' | 'displayName'>>()
       .notNull(),
   },
@@ -29,7 +29,7 @@ export const assignmentClaims = sqliteTable(
     winnerId: integer('winner_id'),
     cleanupPending: integer('cleanup_pending', { mode: 'boolean' }),
     cleaned: integer({ mode: 'boolean' }),
-    value: text({ mode: 'json' })
+    data: text({ mode: 'json' })
       .$type<Pick<AssignmentClaimRecord, 'nativeReceipt' | 'recovery'>>()
       .notNull(),
   },
@@ -41,7 +41,7 @@ export const sidebarPlacements = sqliteTable(
     scope: text().notNull(),
     name: text().notNull(),
     sectionId: text('section_id'),
-    value: text({ mode: 'json' }).$type<Omit<SidebarState, 'sectionId' | 'name'>>().notNull(),
+    data: text({ mode: 'json' }).$type<Omit<SidebarState, 'sectionId' | 'name'>>().notNull(),
   },
   (table) => [primaryKey({ columns: [table.scope] })],
 );
@@ -75,5 +75,5 @@ export const automationState = sqliteTable('automation_state', {
   codexHome: text('codex_home'),
   workspace: text(),
   agentId: text('agent_id'),
-  value: text({ mode: 'json' }).$type<Omit<Ledger, 'records' | 'binding'>>().notNull(),
+  data: text({ mode: 'json' }).$type<Omit<Ledger, 'records' | 'binding'>>().notNull(),
 });

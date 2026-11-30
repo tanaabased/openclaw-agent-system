@@ -92,7 +92,7 @@ export interface BoundStorage {
         row: { scope: string; id: string; value: GitHubIdentity },
         validate: (entries: Record<string, GitHubIdentity>) => void,
       ): Promise<void>;
-      replacePathProjection(value: AgentRows['pathProjections']['value']): Promise<void>;
+      replacePathProjection(value: AgentRows['pathProjections']['data']): Promise<void>;
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },
       ): Promise<string[]>;

@@ -84,7 +84,7 @@ assert.ok(scope);
 const state = process.env.OPENCLAW_STATE_DIR || join(homedir(), '.openclaw');
 const { DatabaseSync } = await import('node:sqlite');
 const db = new DatabaseSync(join(state, 'agent-system-storage', 'command-tanaabot.sqlite'), { timeout: 5000 });
-const update = db.prepare("UPDATE automation_registrations SET value = json_remove(value, '$.installedCommand') WHERE scope = ? AND native_id = ? AND json_type(value, '$.installedCommand') IS NOT NULL");
+const update = db.prepare("UPDATE automation_registrations SET data = json_remove(data, '$.installedCommand') WHERE scope = ? AND native_id = ? AND json_type(data, '$.installedCommand') IS NOT NULL");
 assert.equal(update.run(scope, job.id).changes, 1);
 db.close();
 NODE

@@ -151,8 +151,8 @@ describe('agent database', () => {
     try {
       for (const damage of [
         "UPDATE intake_records SET id='different'",
-        "UPDATE intake_records SET value=json_set(value,'$.scope','different')",
-        "UPDATE intake_state SET value=json_set(value,'$.scope','different')",
+        "UPDATE intake_records SET data=json_set(data,'$.scope','different')",
+        "UPDATE intake_state SET data=json_set(data,'$.scope','different')",
         'DELETE FROM intake_state',
       ]) {
         db.exec(damage);
@@ -165,11 +165,11 @@ describe('agent database', () => {
         if (damage.startsWith('DELETE')) {
           assert.equal(db.prepare('SELECT * FROM intake_state').get(), undefined);
         } else {
-          db.prepare("UPDATE intake_records SET id=?, value=json_set(value,'$.scope',?)").run(
+          db.prepare("UPDATE intake_records SET id=?, data=json_set(data,'$.scope',?)").run(
             state.records[0]!.id,
             state.scope,
           );
-          db.prepare("UPDATE intake_state SET value=json_set(value,'$.scope',?)").run(state.scope);
+          db.prepare("UPDATE intake_state SET data=json_set(data,'$.scope',?)").run(state.scope);
         }
       }
     } finally {
@@ -182,10 +182,10 @@ describe('agent database', () => {
     await agent.install();
     const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
     try {
-      db.prepare("INSERT INTO dispatch_state (scope,value) VALUES ('other',?)").run(
+      db.prepare("INSERT INTO dispatch_state (scope,data) VALUES ('other',?)").run(
         JSON.stringify({ scope: 'other', version: 4 }),
       );
-      db.prepare("INSERT INTO dispatch_records (scope,id,value) VALUES ('orphan','item',?)").run(
+      db.prepare("INSERT INTO dispatch_records (scope,id,data) VALUES ('orphan','item',?)").run(
         JSON.stringify({ id: 'item' }),
       );
       const finding = await agent.inspect();
@@ -324,7 +324,7 @@ describe('agent database', () => {
     assert.equal(await reopened.readDispatch(scope), undefined);
     const db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
     try {
-      db.prepare("UPDATE dispatch_state SET value=json_set(value,'$.scope',?) WHERE scope=?").run(
+      db.prepare("UPDATE dispatch_state SET data=json_set(data,'$.scope',?) WHERE scope=?").run(
         key,
         key,
       );
@@ -507,6 +507,61 @@ describe('agent database', () => {
     }
   });
 
+  it('should recover codex schedules from agents on both sides of the payload rename', async () => {
+    const prior = join(root, 'prior');
+    for (const name of await readdir(join(schemaRoot, 'migrations'))) {
+      if (name < '20261130003325')
+        await cp(join(schemaRoot, 'migrations', name), join(prior, 'migrations', name), {
+          recursive: true,
+        });
+    }
+    const payload = '{ "definition" : { "name" : "saved" } }';
+    const header = (id: string) => ({
+      version: 1,
+      scope: id,
+      binding: { agentId: id, workspace: '/' + id, codexHome: '/profile' },
+    });
+    for (const id of ['older', 'upgraded']) {
+      await bind(root, id, prior).agent.install();
+      const agent = new DatabaseSync(join(root, 'agents', id + '.sqlite'));
+      try {
+        agent
+          .prepare('INSERT INTO automation_state(scope,value) VALUES (?,?)')
+          .run(id, JSON.stringify(header(id)));
+        agent
+          .prepare(
+            'INSERT INTO automation_registrations(scope,id,native_id,removed,position,value) VALUES (?,?,?,0,0,?)',
+          )
+          .run(id, 'job', 'native', payload);
+        if (id === 'upgraded') {
+          await bind(root, id).agent.install();
+          assert.equal(
+            agent.prepare('SELECT data FROM automation_registrations').get()?.data,
+            payload,
+          );
+        }
+      } finally {
+        agent.close();
+      }
+    }
+    const { installation } = bindSqliteStorage(
+      {
+        agentRoot: join(root, 'agents'),
+        installationRoot: join(root, 'instance'),
+        schemaRoot,
+        migrateCodexSchedules: true,
+      },
+      'upgraded',
+    );
+    await installation.install();
+    for (const id of ['older', 'upgraded'])
+      assert.deepEqual(await installation.readAutomationLedger(id), {
+        ...header(id),
+        records: [{ id: 'job', nativeId: 'native', removed: false, definition: { name: 'saved' } }],
+      });
+    assert.equal((await installation.install()).status, 'unchanged');
+  });
+
   it('should carry attempted, observed and retired replies into the shared installation on upgrade', async () => {
     const oldSchemas = join(root, 'prior');
     for (const migration of [
@@ -523,7 +578,7 @@ describe('agent database', () => {
     const first = bind(root, 'first');
     const second = bind(root, 'second');
     for (const name of await readdir(join(schemaRoot, 'migrations'))) {
-      if (!name.endsWith('_extract-replies-and-notification-resets'))
+      if (name < '20261129233106')
         await cp(join(schemaRoot, 'migrations', name), join(oldSchemas, 'migrations', name), {
           recursive: true,
         });
@@ -562,7 +617,7 @@ describe('agent database', () => {
           JSON.stringify({
             scope: 'scope',
             retirementEffects: [
-              { kind: 'comment', accountId: publisher, publication: publication('retired') },
+              { kind: 'comment', accountId: publisher, publication: publication(name + 'retired') },
             ],
           }),
         );
@@ -575,8 +630,15 @@ describe('agent database', () => {
     const read = async () =>
       (await second.installation.read({ replyPublications: { publisher } })).replyPublications;
     const rows = await read();
-    assert.equal(rows.length, 5);
-    const ids = ['firstpending', 'secondpending', 'firstobserved', 'secondobserved', 'retired'];
+    assert.equal(rows.length, 6);
+    const ids = [
+      'firstpending',
+      'secondpending',
+      'firstobserved',
+      'secondobserved',
+      'firstretired',
+      'secondretired',
+    ];
     const draft = (id: string, authorNodeId = publisher) => ({
       authorNodeId,
       publication: publication(id),
@@ -778,7 +840,7 @@ describe('agent database', () => {
           generation: thread.generation,
           retiredId: thread.retiredId,
           phase: thread.phase,
-          value: { settingsUpdate: thread.settingsUpdate },
+          data: { settingsUpdate: thread.settingsUpdate },
         },
       ]);
       assert.equal((await agent.install()).status, 'unchanged');
@@ -868,7 +930,7 @@ describe('agent database', () => {
       assert.equal(
         db
           .prepare(
-            "SELECT json_type(value,'$.retirement.at') AS extracted FROM dispatch_records WHERE id='z'",
+            "SELECT json_type(data,'$.retirement.at') AS extracted FROM dispatch_records WHERE id='z'",
           )
           .get()?.extracted,
         null,
@@ -969,23 +1031,25 @@ describe('agent database', () => {
       const insert = a.prepare('INSERT INTO direct_entries (kind,scope,id,value) VALUES (?,?,?,?)');
       insert.run('implementation', 'scope', implementation.id, JSON.stringify(implementation));
       insert.run('native-retirement', 'scope', retirement.digest, JSON.stringify(retirement));
-      const checkDirectEntries = async () => {
+      const checkDirectEntries = async (column: 'value' | 'data') => {
         for (const [kind, id, key, damage] of [
-          ['implementation', implementation.id, 'checkout', "json_remove(value, '$.checkout')"],
+          ['implementation', implementation.id, 'checkout', `json_remove(${column}, '$.checkout')`],
           [
             'implementation',
             implementation.id,
             'checkout.revision',
-            "json_remove(value, '$.checkout.revision')",
+            `json_remove(${column}, '$.checkout.revision')`,
           ],
-          ['native-retirement', retirement.digest, 'source', "json_remove(value, '$.source')"],
-          ['native-retirement', retirement.digest, 'source', "json_set(value, '$.source', '')"],
+          ['native-retirement', retirement.digest, 'source', `json_remove(${column}, '$.source')`],
+          ['native-retirement', retirement.digest, 'source', `json_set(${column}, '$.source', '')`],
         ] as const) {
-          const get = () => a.prepare('SELECT value FROM direct_entries WHERE id=?').get(id)!.value;
+          const get = () =>
+            a.prepare(`SELECT ${column} AS payload FROM direct_entries WHERE id=?`).get(id)!
+              .payload;
           const original = get();
           assert(typeof original === 'string');
           const history = a.prepare('SELECT * FROM __drizzle_migrations').all();
-          a.prepare(`UPDATE direct_entries SET value=${damage} WHERE id=?`).run(id);
+          a.prepare(`UPDATE direct_entries SET ${column}=${damage} WHERE id=?`).run(id);
           const damaged = get();
           const finding = await pair.agent.inspect();
           assert.equal(finding.status, 'blocked');
@@ -994,10 +1058,10 @@ describe('agent database', () => {
           await assert.rejects(pair.agent.install(), diagnostic);
           assert.equal(get(), damaged);
           assert.deepEqual(a.prepare('SELECT * FROM __drizzle_migrations').all(), history);
-          a.prepare('UPDATE direct_entries SET value=? WHERE id=?').run(original, id);
+          a.prepare(`UPDATE direct_entries SET ${column}=? WHERE id=?`).run(original, id);
         }
       };
-      await checkDirectEntries();
+      await checkDirectEntries('value');
       for (const [db, store] of [
         [a, pair.agent],
         [shared, pair.installation],
@@ -1018,7 +1082,7 @@ describe('agent database', () => {
       shared.exec("UPDATE instances SET id='first'");
       assert.equal((await pair.agent.install()).status, 'updated');
       assert.equal((await pair.installation.install()).status, 'updated');
-      await checkDirectEntries();
+      await checkDirectEntries('data');
       assert.deepEqual(await pair.agent.readDirectEntries('scope', 'implementation'), [
         implementation,
       ]);
@@ -1070,18 +1134,18 @@ describe('agent database', () => {
         nativeId: null,
         enrollmentId: 'job',
         startedAt: 0,
-        value: { enrollment: { agentId: 'receiver' } },
+        data: { enrollment: { agentId: 'receiver' } },
       });
       const rows = await pair.installation.read({ instances: {}, sidebarPlacements: {} });
       assert.deepEqual(rows.instances, [
         {
           id: 'first',
           displayName: 'laptop',
-          value: { version: 1, retiredInstanceIds: ['earlier'] },
+          data: { version: 1, retiredInstanceIds: ['earlier'] },
         },
       ]);
       assert.deepEqual(rows.sidebarPlacements, [
-        { scope: 'sidebar', name: 'Sidebar', sectionId: 'group', value: { version: 1, pending } },
+        { scope: 'sidebar', name: 'Sidebar', sectionId: 'group', data: { version: 1, pending } },
       ]);
       assert.equal((await pair.agent.install()).status, 'unchanged');
       assert.equal((await pair.installation.install()).status, 'unchanged');
@@ -1184,9 +1248,8 @@ describe('agent database', () => {
         ['z', 'a'],
       );
       assert.equal(
-        db
-          .prepare("SELECT json_type(value,'$.resources') AS nested FROM notification_resets")
-          .get()!.nested,
+        db.prepare("SELECT json_type(data,'$.resources') AS nested FROM notification_resets").get()!
+          .nested,
         null,
       );
       assert.deepEqual(

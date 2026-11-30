@@ -94,7 +94,7 @@ describe('agent/codex-setup', () => {
     assert.ok(intake.scope);
     const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
     try {
-      db.prepare('INSERT INTO dispatch_records(scope,id,value) VALUES (?,?,?)').run(
+      db.prepare('INSERT INTO dispatch_records(scope,id,data) VALUES (?,?,?)').run(
         intake.scope,
         'item',
         '{"id":"item"}',
