@@ -1166,19 +1166,25 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly write = this.records.write;
 
   async readCodexLauncher() {
+    const migrations = this.migrations();
     try {
-      return await this.use(true, (db) => {
-        // Older installations may have no launcher record or table.
-        const exists = db.$client
-          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'")
-          .get();
-        if (!exists) return;
-        return db
-          .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
-          .from(codexLaunchers)
-          .where(eq(codexLaunchers.id, 'launcher'))
-          .get();
-      });
+      return await this.use(true, (db) =>
+        db.transaction((tx) => {
+          this.migrationPlan(db.$client, migrations);
+          // Binding can run before Install creates the launcher table.
+          const exists = db.$client
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'",
+            )
+            .get();
+          if (!exists) return;
+          return tx
+            .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
+            .from(codexLaunchers)
+            .where(eq(codexLaunchers.id, 'launcher'))
+            .get();
+        }),
+      );
     } catch (error) {
       if (nodeErrorCode(error) !== 'ENOENT') throw error;
     }
@@ -1186,19 +1192,24 @@ class SqliteInstallationStore extends SqliteDatabase {
 
   async saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>) {
     assertPrivateStateLocksHeld();
-    const baseline = this.migrations()[0];
+    const migrations = this.migrations();
+    const baseline = migrations[0];
     if (!baseline) throw new Error('no packaged SQLite migrations');
     const ddl = launcherTableStatement(baseline);
     const { db } = await this.createConnection();
     try {
-      db.transaction((tx) => {
-        // Binding can precede Install. Prepare only this table, without advancing migration history.
-        db.$client.exec(ddl);
-        tx.insert(codexLaunchers)
-          .values({ id: 'launcher', ...record })
-          .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
-          .run();
-      });
+      db.transaction(
+        (tx) => {
+          this.migrationPlan(db.$client, migrations);
+          // Binding can precede Install. Prepare only this table, without advancing migration history.
+          db.$client.exec(ddl);
+          tx.insert(codexLaunchers)
+            .values({ id: 'launcher', ...record })
+            .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
+            .run();
+        },
+        { behavior: 'immediate' },
+      );
     } finally {
       db.$client.close();
     }

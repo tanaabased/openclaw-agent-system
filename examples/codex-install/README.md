@@ -209,6 +209,11 @@ rm "$marker"
 if report=$(node "$plugin_root/dist/codex/codex-runtime.js" setup install --plugin-data "$restored" 2>&1); then exit 1; fi
 jq -e '.code == "agent-system-storage-unknown-migration"' <<<"$report"
 test ! -e "$marker"
+destination="$root/restore-bin"
+mkdir "$destination"
+PATH="$destination:$PATH" node "$plugin_root/dist/codex/codex-runtime.js" binding bind --plugin-data "$restored" --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$destination" \
+  | jq -e '.status == "bound" and .launcher.code == "launcher-install-failed" and (.launcher.message | contains("unknown applied migration"))'
+test ! -e "$destination/agent-system"
 test "$(cksum "$database")" = "$before"
 
 # should report a blocked setup check when an exited parent leaves inherited pipes open

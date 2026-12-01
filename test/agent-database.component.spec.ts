@@ -244,6 +244,25 @@ describe('agent database', () => {
     }
   });
 
+  it('should recheck the installation journal before saving a launcher verified by binding', async () => {
+    const { installation } = bind(root, 'receiver');
+    const record = { path: '/bin/original', sha256: 'a'.repeat(64) };
+    assert.equal(await installation.readCodexLauncher(), undefined);
+    await installation.saveCodexLauncher(record);
+    await installation.install();
+    assert.deepEqual(await installation.readCodexLauncher(), record);
+
+    using db = new DatabaseSync(join(root, 'instance', 'agent-system.sqlite'));
+    db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
+    const unknown = { code: 'agent-system-storage-unknown-migration' };
+    await assert.rejects(
+      installation.saveCodexLauncher({ ...record, path: '/bin/replacement' }),
+      unknown,
+    );
+    await assert.rejects(installation.readCodexLauncher(), unknown);
+    assert.equal(db.prepare('SELECT path FROM codex_launchers').get()?.path, record.path);
+  });
+
   it('should apply forward drizzle migrations and reject reordered current history', async () => {
     const { agent } = bind(root, 'owner');
     await agent.install();
