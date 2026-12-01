@@ -9,7 +9,11 @@ import {
 } from '@copilotkit/aimock';
 
 import type { OpenClawAIMockScenario, OpenClawAIMockToolCall } from './aimock-scenario.ts';
-import { matchesOpenClawAIMockToolCallId } from './aimock-tool-result.ts';
+import {
+  isOpenClawProjectedToolResult,
+  isOpenClawTurnInput,
+  matchesOpenClawAIMockToolCallId,
+} from './aimock-tool-result.ts';
 import contextMaterialExchange from './aimock-context-material.ts';
 
 const discoveryPrefix = 'call_aimock_discover_';
@@ -38,12 +42,7 @@ function controls(request: ChatCompletionRequest): boolean {
 }
 
 function currentMessages(request: ChatCompletionRequest) {
-  return request.messages.slice(
-    Math.max(
-      0,
-      request.messages.findLastIndex((message) => message.role === 'user'),
-    ),
-  );
+  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isOpenClawTurnInput)));
 }
 
 function discoveryResult(request: ChatCompletionRequest) {
@@ -99,6 +98,21 @@ export function normalizeToolSearchRequest(
       (message.tool_calls ?? []).map((call) => [call.id, call] as const),
     ),
   );
+  // A clipped earlier result cannot serve as execution evidence. Do not ignore
+  // the latest result or malformed envelopes without a host clipping marker.
+  const lastResult = messages.findLastIndex(({ role }) => role === 'tool');
+  const clippedHistory = new Set(
+    messages
+      .slice(0, Math.max(0, lastResult))
+      .flatMap(({ role, tool_call_id, content }) =>
+        role === 'tool' &&
+        tool_call_id &&
+        calls.get(tool_call_id)?.function.name === dispatch &&
+        isOpenClawProjectedToolResult(getTextContent(content) ?? '')
+          ? [tool_call_id]
+          : [],
+      ),
+  );
   function unwrap(callId: string, argumentText: string, content: string) {
     const args = parse(argumentText);
     const name = discoveredIds.get(String(args.id));
@@ -110,7 +124,35 @@ export function normalizeToolSearchRequest(
     if (expectedDenial && preExecutionDenial.test(content)) {
       return { name, arguments: JSON.stringify(args.args ?? {}), content };
     }
-    const envelope = parse(content);
+    let envelope: Record<string, unknown>;
+    try {
+      // OpenClaw appends this separate text block after the third identical call.
+      // Responses joins the blocks with a newline. Validate the envelope as usual.
+      const repeatNote =
+        '\n[System note: You called ' +
+        dispatch +
+        ' with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. After 20 identical calls OpenClaw ends the turn.]';
+      envelope = parse(
+        content.endsWith(repeatNote) ? content.slice(0, -repeatNote.length) : content,
+      );
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      const format = isOpenClawProjectedToolResult(content) ? 'projected' : 'not-recognized';
+      const start = content.trimStart();
+      const shape = start.startsWith('{')
+        ? 'object-like'
+        : start.startsWith('[')
+          ? 'array-like'
+          : 'text';
+      const parseOffset = /\bposition (\d+)\b/u.exec(error.message)?.[1] ?? 'unknown';
+      // V8 distinguishes an intact JSON value followed by more text from broken JSON.
+      const trailingData = error.message.includes('after JSON');
+      const position = messages[lastResult]?.tool_call_id === callId ? 'latest' : 'earlier';
+      throw new SyntaxError(
+        `Malformed wrapped result: tool=${name} call=${callId.slice(0, 128)} position=${position} format=${format} characters=${content.length} shape=${shape} parseOffset=${parseOffset} trailingData=${trailingData}`,
+        { cause: error },
+      );
+    }
     if (
       expectedDenial &&
       envelope.status === 'error' &&
@@ -169,10 +211,15 @@ export function normalizeToolSearchRequest(
     messages: request.messages.flatMap((message, index) => {
       // openclaw may truncate old tool envelopes; retain them as context, not execution proof.
       if (index < historyLength) return [message];
-      if (message.role === 'tool' && message.tool_call_id?.startsWith(discoveryPrefix)) return [];
+      if (
+        message.role === 'tool' &&
+        (message.tool_call_id?.startsWith(discoveryPrefix) ||
+          clippedHistory.has(message.tool_call_id ?? ''))
+      )
+        return [];
       if (message.role === 'assistant') {
         const toolCalls = message.tool_calls?.filter(
-          (call) => !call.id.startsWith(discoveryPrefix),
+          (call) => !call.id.startsWith(discoveryPrefix) && !clippedHistory.has(call.id),
         );
         if (message.tool_calls?.length && !toolCalls?.length) return [];
         return [
@@ -241,7 +288,7 @@ export default function withToolSearch(scenario: OpenClawAIMockScenario): OpenCl
     response: (request) => ({
       toolCalls: [
         {
-          id: `${discoveryPrefix}${request.messages.filter((message) => message.role === 'user').length}`,
+          id: `${discoveryPrefix}${request.messages.filter(isOpenClawTurnInput).length}`,
           name: searchTool(request)!,
           arguments: JSON.stringify({ queries: names.map((query) => ({ query, limit: 1 })) }),
         },

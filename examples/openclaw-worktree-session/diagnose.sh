@@ -1,15 +1,16 @@
 #!/bin/sh
 phase=$1
+state=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)/.temp
 printf 'worktree %s: %s failed (exit %s)\n' "$phase" "$2" "$3"
-if test -s "$TMPDIR/worktree-$phase.failed-step"; then
+if test -s "$state/worktree-$phase.failed-step"; then
   printf 'probe failed at: '
-  cat "$TMPDIR/worktree-$phase.failed-step"
-elif test -s "$TMPDIR/worktree-$phase.receipt"; then
+  cat "$state/worktree-$phase.failed-step"
+elif test -s "$state/worktree-$phase.receipt"; then
   echo 'probe wrote its verification receipt'
-elif test -s "$TMPDIR/worktree-$phase.current-step"; then
+elif test -s "$state/worktree-$phase.current-step"; then
   printf 'last probe step started: '
-  cat "$TMPDIR/worktree-$phase.current-step"
-elif grep -Fxq "$phase" "$TMPDIR/worktree-probe-invocations" 2>/dev/null; then
+  cat "$state/worktree-$phase.current-step"
+elif grep -Fxq "$phase" "$state/worktree-probe-invocations" 2>/dev/null; then
   echo 'probe started without a receipt or recorded failure'
 else
   echo 'no probe invocation recorded'

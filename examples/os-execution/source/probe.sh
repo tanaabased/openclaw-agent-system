@@ -18,7 +18,7 @@ if [ "$mode" = shim ]; then
 fi
 stage native-io
 root=$(pwd -P)
-test "$root" = "$(cd "$TMPDIR/os execution/source" && pwd -P)"
+test "$root" = "$(cat .fixture-expected-cwd)"
 if [ "$mode" = pty ]; then
   test -t 0
 fi

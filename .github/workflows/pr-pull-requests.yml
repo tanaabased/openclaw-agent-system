@@ -103,6 +103,7 @@ jobs:
             fi
             if gateway_log=$(openclaw-gateway log-path); then
               node "$helper_dir/lib/redact-stream.mjs" < "$gateway_log" | grep -F 'code=dispatch-discovery ' > "$RUNNER_TEMP/discovery-diagnostics/trace.log" || true
+              grep -F '"phase":"task-context"' "$RUNNER_TEMP/discovery-diagnostics/trace.log" | tail -n 30 || true
             fi
             openclaw-diagnostics --debug
           else

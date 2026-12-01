@@ -55,7 +55,8 @@ claim established by the ordinary follow-ups below.
 # should prepare the packed plugin and strict notification fixture
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --needs-ssh-key --yolo
 openclaw-aimock prepare --scenario openclaw-pr-update
-openclaw config set skills.workshop.autonomous.mode off
+openclaw config set plugins.entries.skill-workshop.config.autonomous.mode off
+openclaw config get plugins.entries.skill-workshop.config.autonomous.mode --json | jq -e '. == "off"'
 # keep unrelated nightly memory turns out of the strict notification fixture
 openclaw config set plugins.entries.memory-core.config.dreaming.enabled false --strict-json
 

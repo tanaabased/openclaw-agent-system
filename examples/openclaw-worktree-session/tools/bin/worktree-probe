@@ -1,22 +1,24 @@
 #!/bin/sh
 set -eu
 phase=$1
+# The host gives exec its own TMPDIR; keep receipts beside the fixture owner.
+state=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)/.temp
 start_step() {
   step=$1
-  printf '%s\n' "$step" > "$TMPDIR/worktree-$phase.current-step"
+  printf '%s\n' "$step" > "$state/worktree-$phase.current-step"
 }
 record_failure() {
   rc=$?
   if [ "$rc" -ne 0 ]; then
-    printf '%s\n' "$step" > "$TMPDIR/worktree-$phase.failed-step"
+    printf '%s\n' "$step" > "$state/worktree-$phase.failed-step"
   fi
   exit "$rc"
 }
 start_step record-invocation
 trap record_failure EXIT
-printf '%s\n' "$phase" >> "$TMPDIR/worktree-probe-invocations"
+printf '%s\n' "$phase" >> "$state/worktree-probe-invocations"
 start_step read-expected-path
-expected=$(jq -er .path "$TMPDIR/worktree-remote.json")
+expected=$(jq -er .path "$state/worktree-remote.json")
 start_step working-directory
 test "$(pwd -P)" = "$expected"
 start_step git-root
@@ -24,6 +26,6 @@ test "$(agent-system-git rev-parse --show-toplevel)" = "$expected"
 start_step author-identity
 agent-system-git var GIT_AUTHOR_IDENT | grep -F 'Worktree Tanaabot <tanaabot@tanaab.dev>'
 start_step write-receipt
-printf '%s\n' "$expected" > "$TMPDIR/worktree-$phase.pwd"
-printf '%s\n' verified > "$TMPDIR/worktree-$phase.receipt"
+printf '%s\n' "$expected" > "$state/worktree-$phase.pwd"
+printf '%s\n' verified > "$state/worktree-$phase.receipt"
 printf '%s\n' "worktree-$phase-verified"

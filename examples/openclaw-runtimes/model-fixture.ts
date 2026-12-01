@@ -199,11 +199,29 @@ const fixtures: Fixture[] = [
     match: {
       model: /^gpt-5\.4-nano$/u,
       hasToolResult: true,
-      predicate: (request) =>
-        traceOpenClawAIMockToolResults('openclaw-runtimes', request.messages, [
+      predicate: (request) => {
+        const output = codexExecResult(request)?.text ?? '';
+        const pathComparison = output.match(
+          /^Runtime Git identity mismatch: configured=(shim|other|missing|config-unreadable|path-unparseable|path-not-matched) effective=(shim|other|missing)\r?$/mu,
+        );
+        if (pathComparison) process.stderr.write(pathComparison[0].trimEnd() + '\n');
+        const mismatch = output.match(
+          /^Runtime Git identity mismatch: route=(contextual-shim|gateway-shim|host-or-other) cwd=(fixture-workspace|other-working-directory) identity=(codex-fixture|openclaw-fixture|other)\r?$/mu,
+        );
+        if (mismatch)
+          process.stderr.write(
+            `Runtime Git identity mismatch: route=${mismatch[1]} cwd=${mismatch[2]} identity=${mismatch[3]}\n`,
+          );
+        const failure = output.match(
+          /^Runtime probe failed at (resolve-fixture-root|check-runtime-environment|read-managed-git-identity|verify-managed-git-identity|verify-cross-agent-denial|verify-operator-command-denial|verify-no-approval-side-effects|write-verification-receipt) \(exit ([0-9]{1,3})\)\r?$/mu,
+        );
+        if (failure)
+          process.stderr.write(`Runtime probe failed at ${failure[1]} (exit ${failure[2]})\n`);
+        return traceOpenClawAIMockToolResults('openclaw-runtimes', request.messages, [
           { id: codexExecCall, name: 'exec_command' },
           ...codexPollCalls.map((id) => ({ id, name: 'write_stdin' })),
-        ]),
+        ]);
+      },
     },
     response: {},
   },

@@ -161,6 +161,7 @@ describe('index', () => {
       new Set(serviceIds),
       new Set([
         'agent-system-github-readiness',
+        'agent-system-hosted-git',
         'agent-system-op-cache',
         'agent-system-command-authority',
       ]),

@@ -3,6 +3,8 @@ import { getTextContent, type ChatCompletionRequest } from '@copilotkit/aimock';
 import openClawAIMockEvidence from './aimock-evidence.ts';
 import type { OpenClawAIMockScenario } from './aimock-scenario.ts';
 import {
+  isOpenClawProjectedToolResult,
+  isOpenClawTurnInput,
   matchesOpenClawAIMockToolCallId,
   openClawAIMockToolResultText,
 } from './aimock-tool-result.ts';
@@ -26,12 +28,24 @@ interface OpenClawAIMockDiagnostics {
       systemPrompt: boolean;
       userPrompt: boolean;
       toolSearch: boolean;
+      turn: {
+        userInputs: number;
+        contextMessages: number;
+        toolResults: number;
+        hasTaskFacts: boolean;
+        markerRoles: string[];
+        factRuns: { messageOffset: number; runId: string }[];
+        intakeReport?: 'current' | 'historical';
+        precedingContextHasFacts: boolean;
+        earlierUserMessagesHaveFacts: boolean;
+      };
       tools: Record<string, boolean>;
       resultMarkers?: Record<string, string>;
     };
     results: Array<{
       callId: string | undefined;
-      content: string;
+      characters: number;
+      projected: boolean;
       summary: ReturnType<typeof toolResultSummary>;
     }>;
   }>;
@@ -124,8 +138,95 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
       return [[id, result.includes(resultMarker) ? 'marker-present' : 'marker-missing']];
     }),
   );
+  const messages = request.messages ?? [];
+  const boundary = Math.max(0, messages.findLastIndex(isOpenClawTurnInput));
+  const current = messages.slice(boundary);
+  let preceding = boundary;
+  while (preceding > 0) {
+    const message = messages[preceding - 1]!;
+    if (message.role !== 'user' || isOpenClawTurnInput(message)) break;
+    preceding--;
+  }
+  const containsMarker = ({ content }: ChatCompletionRequest['messages'][number]) =>
+    (getTextContent(content) ?? '').includes(
+      'Agent System model-only current-turn facts (keep private):',
+    );
+  const hasFacts = (message: ChatCompletionRequest['messages'][number]) =>
+    message.role === 'user' && containsMarker(message);
   return {
     model: scenario.model.match.test(request.model ?? ''),
+    turn: {
+      // Keep only structural evidence for a misplaced turn boundary. A prior
+      // instruction can otherwise look identical to a missing operator input.
+      boundaryMessages: messages.slice(Math.max(0, boundary - 2), boundary + 1).map((message) => {
+        const content = (getTextContent(message.content) ?? '').trimStart();
+        const firstLine = content.split('\n', 1)[0] ?? '';
+        return {
+          role: message.role,
+          characters: content.length,
+          firstLineLength: firstLine.length,
+          firstWordLengths: firstLine
+            .split(/\s+/u)
+            .slice(0, 10)
+            .map((word) => word.length),
+        };
+      }),
+      operatorSignals: messages
+        .flatMap((message, index) => {
+          if (message.role !== 'user') return [];
+          const content = getTextContent(message.content) ?? '';
+          return Object.entries({
+            inspect: 'Inspect saved discovery for ',
+            resume: 'Publish retained reply:',
+            preview: 'Preview reviewer delivery without publishing.',
+            refresh: 'Refresh native assessment for managed issue ',
+            consider: 'Consider current plan for managed issue ',
+            answer: 'Answer for managed issue ',
+            retire: 'Retire this managed task now ',
+            launch: 'Implement the cleanup note and update this existing PR.',
+          })
+            .filter(([, signal]) => content.includes(signal))
+            .map(([operation]) => ({ operation, messageOffset: index - boundary }));
+        })
+        .slice(-12),
+      hasTaskFacts: current.some(hasFacts),
+      markerRoles: [...new Set(messages.filter(containsMarker).map(({ role }) => role))],
+      factRuns: messages.flatMap((message, index) => {
+        const content = getTextContent(message.content) ?? '';
+        const runs = [];
+        for (const match of content.matchAll(
+          /Agent System model-only current-turn facts \(keep private\):\n([^\n]+)/gu,
+        )) {
+          try {
+            const runId: unknown = JSON.parse(match[1]!).currentTurn?.runId;
+            if (
+              typeof runId === 'string' &&
+              /^[a-f0-9]{64}:(?:assessment|feedback:[a-f0-9]{64})$/u.test(runId)
+            )
+              runs.push({ messageOffset: index - boundary, runId });
+          } catch {
+            // A clipped marker is not evidence of a particular run.
+          }
+        }
+        return runs;
+      }),
+      precedingContextHasFacts: messages.slice(preceding, boundary).some(hasFacts),
+      earlierUserMessagesHaveFacts: messages.slice(0, preceding).some(hasFacts),
+      ...(scenario.id === 'openclaw-issue-intake' &&
+      openClawAIMockToolResultText(messages, 'call_notifications_report') !== undefined
+        ? {
+            intakeReport:
+              openClawAIMockToolResultText(current, 'call_notifications_report') === undefined
+                ? ('historical' as const)
+                : ('current' as const),
+          }
+        : {}),
+      userInputs: messages.filter(isOpenClawTurnInput).length,
+      contextMessages: current.filter(
+        (message) => message.role === 'user' && !isOpenClawTurnInput(message),
+      ).length,
+      toolResults: current.filter((message) => message.role === 'tool').length,
+    },
     systemPrompt: scenario.systemPromptSignals.every((signal) => text('system').includes(signal)),
     userPrompt: (scenario.userPromptSignals ?? []).every((signal) => text('user').includes(signal)),
     toolSearch: normalized !== undefined,
@@ -149,7 +250,7 @@ export default function openClawAIMockDiagnostics(
       openClawAIMockEvidence(scenario, entries);
       return undefined;
     } catch (cause) {
-      return (cause instanceof Error ? cause.message : String(cause)).slice(0, 4096);
+      return cause instanceof Error ? cause.name : 'UnknownError';
     }
   })();
   const failed =
@@ -196,7 +297,7 @@ export default function openClawAIMockDiagnostics(
         .slice(-3)
         .map((call) => ({ id: call.id?.slice(0, 128), name: call.function?.name?.slice(0, 128) })),
       checks: requestChecks(scenario, entry),
-      results: (entry.body?.messages ?? [])
+      results: ((entry.body as ChatCompletionRequest | null)?.messages ?? [])
         .filter(
           (message) =>
             message.role === 'tool' &&
@@ -205,18 +306,29 @@ export default function openClawAIMockDiagnostics(
             ),
         )
         .slice(-3)
-        .map((message) => ({
-          callId: message.tool_call_id,
-          summary: toolResultSummary(
-            typeof message.content === 'string'
-              ? message.content
-              : (JSON.stringify(message.content) ?? ''),
-          ),
-          content: (typeof message.content === 'string'
-            ? message.content
-            : (JSON.stringify(message.content) ?? '')
-          ).slice(-4096),
-        })),
+        .map((message) => {
+          const content = getTextContent(message.content) ?? '';
+          return {
+            blocks: (Array.isArray(message.content) ? message.content : [message.content])
+              .slice(0, 8)
+              .map((part) => {
+                const text =
+                  typeof part === 'string'
+                    ? part
+                    : part && 'text' in part && typeof part.text === 'string'
+                      ? part.text
+                      : undefined;
+                return {
+                  characters: text?.length,
+                  json: text === undefined ? false : toolResultSummary(text).json,
+                };
+              }),
+            callId: message.tool_call_id,
+            summary: toolResultSummary(content),
+            characters: content.length,
+            projected: isOpenClawProjectedToolResult(content),
+          };
+        }),
     })),
   };
 }

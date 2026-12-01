@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import withWorkflowLock from './workflow-lock.ts';
 
 import nodeErrorCode from '../../utils/node-error-code.ts';
+import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
 import type { Ledger as CodexAutomationLedger } from '../automations/codex-automation-snapshot.ts';
 import type { AutomationLedger } from '../automations/automation-store.ts';
 import type { BoundStorage } from './storage-lifecycle.ts';
@@ -23,7 +24,18 @@ export default function automationLedgerStorage(
       });
     },
     async write(ledger: RegistrationLedger, expected: RegistrationLedger) {
-      await agent.saveAutomationLedger(runtime, ledger, expected);
+      try {
+        await agent.saveAutomationLedger(runtime, ledger, expected);
+      } catch (error) {
+        // The lazy storage module can have its own copy of the workflow error classes.
+        if (!(error instanceof Error)) throw error;
+        const code = nodeErrorCode(error);
+        if (code !== 'automation-journal-busy' && code !== 'automation-ownership-invalid')
+          throw error;
+        const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
+        if (error instanceof ErrorType) throw error;
+        throw new ErrorType(code);
+      }
     },
   };
 }

@@ -1,7 +1,95 @@
+import { getTextContent, type ChatCompletionRequest } from '@copilotkit/aimock';
+
+function unstampedText(message: ChatCompletionRequest['messages'][number]): string {
+  return (getTextContent(message.content)?.trimStart() ?? '').replace(
+    /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d{2}-\d{2} \d{2}:\d{2} [^\]\n]+\] /u,
+    '',
+  );
+}
+
+export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][number]): boolean {
+  if (message.role !== 'user') return false;
+  const text = unstampedText(message);
+  return ![
+    'System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n',
+    '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>',
+    'OpenClaw runtime context:',
+    'OpenClaw runtime context (internal):',
+    'OpenClaw runtime context for the active user request in this turn.',
+    'OpenClaw runtime context for the immediately preceding user message.',
+  ].some((prefix) => text.startsWith(prefix));
+}
+
+/** Include a prepended carrier only when the host explicitly labels its owner as the active request. */
+export function currentFixtureTurn(request: ChatCompletionRequest) {
+  const boundary = request.messages.findLastIndex(isOpenClawTurnInput);
+  const input = request.messages[boundary];
+  // The provider can carry both the projected feedback input and its transcript text.
+  // Bind them by the exact comment URL, never by the age of a facts marker.
+  const source =
+    input &&
+    unstampedText(input).match(
+      /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+#issuecomment-\d+\b/u,
+    )?.[0];
+  if (source) {
+    for (let index = boundary - 1; index >= 0; index--) {
+      const item = request.messages[index]!;
+      if (item.role === 'assistant' || item.role === 'tool') break;
+      const content = unstampedText(item);
+      if (
+        item.role === 'user' &&
+        content.includes('Agent System model-only current-turn facts (keep private):')
+      ) {
+        const line = content
+          .split('Agent System model-only current-turn facts (keep private):\n')
+          .at(-1)
+          ?.split('\n')[0];
+        try {
+          if (line && JSON.parse(line).feedback?.replyTarget === source)
+            return request.messages.slice(index);
+        } catch {
+          // Incomplete facts cannot establish the source of this turn.
+        }
+        break;
+      }
+    }
+  }
+  const preceding = request.messages[boundary - 1];
+  const activeCarrier =
+    preceding?.role === 'user' &&
+    !isOpenClawTurnInput(preceding) &&
+    unstampedText(preceding)
+      .split('\n')
+      .some((line) =>
+        line.startsWith('OpenClaw runtime context for the active user request in this turn.'),
+      );
+  return request.messages.slice(Math.max(0, boundary - (activeCarrier ? 1 : 0)));
+}
+
 interface AIMockToolResultMessage {
   content?: unknown;
   role: string;
   tool_call_id?: string;
+}
+
+/** Recognize the pinned host's prompt projections, not arbitrary malformed results. */
+export function isOpenClawProjectedToolResult(text: string): boolean {
+  return (
+    /^⚠️ \[\.\.\. middle content omitted — showing head and tail \.\.\.\]$/mu.test(text) ||
+    /(?:^|\n)\[\.\.\. \d+ (?:more characters truncated; rerun with narrower args if needed|chars truncated; narrow args)\]\s*$/u.test(
+      text,
+    ) ||
+    /(?:^|\n)\[\.\.\. \d+ more characters truncated; ask the target session for the missing section or a file containing the full reply; do not repeat the original task\]\s*$/u.test(
+      text,
+    ) ||
+    /(?:^|\n)\[\.\.\. \d+ chars truncated; (?:full|partial) output at [^\n\]]+\]\s*$/u.test(text) ||
+    /^\[(?:read |partial: )[^\n\]]+\]$/u.test(text.trim()) ||
+    /^\[tool result elided: (?:full|partial) output preserved at [^\n]+; read it if the output is needed\]$/u.test(
+      text.trim(),
+    ) ||
+    text.trim() ===
+      '[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]'
+  );
 }
 
 /** Match an authored call id or OpenClaw's normalized Responses item framing. */

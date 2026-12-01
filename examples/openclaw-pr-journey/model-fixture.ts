@@ -13,7 +13,10 @@ import {
 } from '@copilotkit/aimock';
 
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
-import { openClawAIMockToolResultText } from '../../scripts/aimock-tool-result.ts';
+import {
+  currentFixtureTurn,
+  openClawAIMockToolResultText,
+} from '../../scripts/aimock-tool-result.ts';
 
 const prefix = 'call_notifications_';
 const dispatchStages = [
@@ -71,18 +74,7 @@ const dispatchStages = [
 ];
 
 function currentTurn(request: ChatCompletionRequest) {
-  return request.messages.slice(
-    Math.max(
-      0,
-      request.messages.findLastIndex(
-        ({ role, content }) =>
-          role === 'user' &&
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            getTextContent(content)?.trimStart().startsWith(prefix),
-          ),
-      ),
-    ),
-  );
+  return currentFixtureTurn(request);
 }
 
 export function currentFacts(messages: ChatCompletionRequest['messages'], required = true) {
@@ -95,6 +87,42 @@ export function currentFacts(messages: ChatCompletionRequest['messages'], requir
   )?.[1];
   if (required) assert.ok(facts, 'the native hook must retain task facts in the current turn');
   return facts ? JSON.parse(facts) : {};
+}
+
+export function verifiedTurnFacts(
+  request: ChatCompletionRequest,
+  messages: ChatCompletionRequest['messages'],
+  result: (stage: string) => Record<string, unknown> | undefined,
+) {
+  let turnContext = currentFacts(messages, false);
+  if (!turnContext.currentTurn) {
+    const projected = request.messages.findLast(
+      (message) =>
+        message.role === 'user' &&
+        (getTextContent(message.content) ?? '').includes(
+          'Agent System model-only current-turn facts (keep private):',
+        ),
+    );
+    const candidate = projected && currentFacts([projected], false);
+    if (candidate?.stage === 'feedback' && candidate.feedback?.replyTarget) {
+      const live = result('feedback-context-recovery');
+      if (!live) return undefined;
+      const feedback = live.feedback as { replyTarget?: string } | undefined;
+      const project = live.project as { path?: string } | undefined;
+      if (
+        live.status === 'verified' &&
+        live.stage === 'feedback' &&
+        live.runtime === 'openclaw' &&
+        live.entry === 'managed' &&
+        project?.path &&
+        project.path === candidate.worktree &&
+        feedback?.replyTarget === candidate.feedback.replyTarget
+      ) {
+        turnContext = { ...live, receipt: candidate.receipt };
+      }
+    }
+  }
+  return turnContext;
 }
 
 function isContention(result: Record<string, unknown> | undefined) {
@@ -248,7 +276,9 @@ export function nativePlanResponse(
   if (obstacle) return obstacle;
   assert.equal(composed.status, 'composition-ready');
   const skill = (composed.selection as { skill: { path: string } }).skill;
-  if (!skillRead) return call('plan-reply-skill', 'read', { path: skill.path });
+  // The fixture authors a fixed candidate; it only needs to verify the selected skill is readable.
+  // Keep this result small so host history projection retains the wrapped read envelope.
+  if (!skillRead) return call('plan-reply-skill', 'read', { path: skill.path, limit: 12 });
   const candidate = result('native-plan-candidate');
   if (!candidate)
     return dispatch('native-plan-candidate', {
@@ -559,7 +589,8 @@ function respond(
     if (published.status !== 'published') return;
     return { content: String(published.presentation) };
   }
-  const turnContext = currentFacts(messages, false);
+  const turnContext = verifiedTurnFacts(request, messages, result);
+  if (!turnContext) return call('feedback-context-recovery', 'agent_system_context', {});
   const privateFeedback = turnContext.feedback;
   if (privateFeedback) {
     const id = turnContext.receipt;
@@ -1167,6 +1198,7 @@ export function createPRExampleScenario(
             { id: prefix + 'review-skill', name: 'read' },
           ]
         : []),
+      { id: prefix + 'feedback-context-recovery', name: 'agent_system_context' },
       { id: prefix + 'assessment-source', name: 'agent_system_github' },
       ...Array.from({ length: 8 }, (_, index) => ({
         id: prefix + `routing-source-${index}`,

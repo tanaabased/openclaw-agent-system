@@ -12,18 +12,15 @@ import {
 
 import { issueExampleScenario } from '../openclaw-issue-conversation/issue-model.ts';
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
-import { openClawAIMockToolResultText } from '../../scripts/aimock-tool-result.ts';
+import {
+  isOpenClawTurnInput,
+  openClawAIMockToolResultText,
+} from '../../scripts/aimock-tool-result.ts';
 
 const prefix = 'call_retirement_';
 const stages = ['preview', 'apply'];
 function retirement(request: ChatCompletionRequest): FixtureResponse | undefined {
-  const start = request.messages.findLastIndex(
-    (message) =>
-      message.role === 'user' &&
-      !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-        getTextContent(message.content)?.trimStart().startsWith(prefix),
-      ),
-  );
+  const start = Math.max(0, request.messages.findLastIndex(isOpenClawTurnInput));
   const messages = request.messages.slice(start);
   const prompt = messages
     .filter((message) => message.role === 'user')
@@ -121,17 +118,8 @@ const queueHold: Fixture = {
 const helperCall = 'call_retirement_helper';
 const helperTask = 'Complete retirement checkout helper.';
 function helperPrompt(request: ChatCompletionRequest): string {
-  return (
-    request.messages
-      .filter((message) => message.role === 'user')
-      .map((message) => getTextContent(message.content) ?? '')
-      .findLast(
-        (text) =>
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            text.trimStart().startsWith(prefix),
-          ),
-      ) ?? ''
-  );
+  const latest = request.messages.findLast(isOpenClawTurnInput);
+  return getTextContent(latest?.content ?? null) ?? '';
 }
 const helperSpawn: Fixture = {
   match: {

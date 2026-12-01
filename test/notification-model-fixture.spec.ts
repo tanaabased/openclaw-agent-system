@@ -81,6 +81,73 @@ describe('examples/pr discovery inspection fixture', () => {
       assert.deepEqual(JSON.parse(first.toolCalls[0]!.arguments), { action: 'next' });
     });
 
+  for (const scenario of [prDiscoveryExampleScenario, issueExampleScenario])
+    it(`should recover separated feedback only for the live comment and workspace in ${scenario.id}`, async () => {
+      const source = 'https://github.com/tanaabased/big-test-bucket/issues/69#issuecomment-42';
+      const project = { path: '/fixture/work' };
+      const facts = {
+        stage: 'feedback',
+        receipt: 'a'.repeat(64),
+        currentTurn: { runId: 'feedback' },
+        worktree: project.path,
+        feedback: { replyTarget: source, publication: 'allowed' },
+      };
+      const input: ChatCompletionRequest = {
+        model: 'gpt-5.5',
+        messages: [
+          { role: 'system', content: 'Name: Notification Tanaabot' },
+          {
+            role: 'user',
+            content:
+              'Agent System model-only current-turn facts (keep private):\n' +
+              JSON.stringify(facts),
+          },
+          { role: 'assistant', content: 'Intervening message.' },
+          { role: 'user', content: 'Continue the current request.' },
+        ],
+      };
+      const fixtures = [...scenario.fixtures];
+      const first = matchFixture(fixtures, input);
+      assert.ok(first && typeof first.response === 'function');
+      const recovery = await first.response(input);
+      assert.ok('toolCalls' in recovery && recovery.toolCalls?.[0]);
+      assert.equal(recovery.toolCalls[0].name, 'agent_system_context');
+      for (const [path, replyTarget, accepted] of [
+        [project.path, source, true],
+        [project.path, source + '0', false],
+        ['/another-workspace', source, false],
+      ] as const) {
+        const replay = structuredClone(input);
+        replay.messages.push({
+          role: 'tool',
+          tool_call_id: recovery.toolCalls[0].id,
+          content: JSON.stringify({
+            ...facts,
+            status: 'verified',
+            runtime: 'openclaw',
+            entry: 'managed',
+            mode: 'plan',
+            issueStage: 'planning',
+            project: { path },
+            feedback: { ...facts.feedback, replyTarget },
+          }),
+        });
+        const next = matchFixture(fixtures, replay);
+        if (!accepted) {
+          assert.ok(!next);
+          continue;
+        }
+        assert.ok(next && typeof next.response === 'function');
+        const work = await next.response(replay);
+        assert.ok('toolCalls' in work && work.toolCalls?.[0]);
+        const args = JSON.parse(work.toolCalls[0].arguments);
+        if (scenario === issueExampleScenario) {
+          assert.equal(args.operation, 'compose');
+          assert.equal(args.target, source);
+        } else assert.deepEqual(args, { action: 'implementation-context' });
+      }
+    });
+
   it('should request the installed native inspection and return only its observed result', async () => {
     const target = 'https://github.com/tanaabased/big-test-bucket/issues/69';
     const input: ChatCompletionRequest = {
