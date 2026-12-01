@@ -156,8 +156,8 @@ describe('agent/codex-setup', () => {
     assert.deepEqual(await readFile(file), before);
   });
 
-  it('should check shared and other agent journals before initializing the bound agent', async () => {
-    await manifest('');
+  it('should check shared and other agent journals before initializing the bound agent or running workspace setup', async () => {
+    await manifest('setup-agent: { apply: touch .applied }\n');
     const location = codexStoragePaths(pluginData);
     const other = bindSqliteStorage(location, 'other');
     await other.agent.install();
@@ -177,6 +177,7 @@ describe('agent/codex-setup', () => {
         'future',
       );
       await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), { code });
+      await assert.rejects(access(join(workspace, '.applied')), { code: 'ENOENT' });
       await assert.rejects(access(boundPath), { code: 'ENOENT' });
       assert.equal(
         db.prepare('DELETE FROM __drizzle_migrations WHERE name = ?').run('unpackaged').changes,
@@ -394,8 +395,9 @@ setup-agent:
     await assert.rejects(access(join(workspace, '.openclaw-applied')));
 
     const repeated = await installCodexSetup(pluginData, undefined, dependencies);
-    assert.equal(repeated.outcomes[0]?.code, 'setup-unchanged');
-    assert.equal(repeated.outcomes[1]?.code, 'setup-applied');
+    const setup = repeated.outcomes.filter(({ component }) => component === 'setup');
+    assert.equal(setup[0]?.code, 'setup-unchanged');
+    assert.equal(setup[1]?.code, 'setup-applied');
   });
 
   it('should finish setup without reading scheduler state that needs the updated runtime', async () => {

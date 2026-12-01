@@ -204,6 +204,11 @@ db.close();
 NODE
 before=$(cksum "$database")
 node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$restored" | jq -e '.status == "inspected" and any(.findings[]; .code == "agent-system-storage-unknown-migration" and (.message | contains("UPGRADING.md#sqlite-v1")))'
+marker="$GITHUB_WORKSPACE/examples/codex-install/workspace/.codex-only"
+rm "$marker"
+if report=$(node "$plugin_root/dist/codex/codex-runtime.js" setup install --plugin-data "$restored" 2>&1); then exit 1; fi
+jq -e '.code == "agent-system-storage-unknown-migration"' <<<"$report"
+test ! -e "$marker"
 test "$(cksum "$database")" = "$before"
 
 # should report a blocked setup check when an exited parent leaves inherited pipes open

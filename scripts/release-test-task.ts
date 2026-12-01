@@ -921,10 +921,10 @@ try {
     assert.deepEqual(
       setupInstalled.outcomes?.map(({ code, stepId }) => ({ code, stepId })),
       [
-        { code: 'setup-applied', stepId: 'shared' },
-        { code: 'setup-not-applicable', stepId: 'openclaw-only' },
         { code: 'agent-storage-ready', stepId: undefined },
         { code: 'agent-system-storage-ready', stepId: undefined },
+        { code: 'setup-applied', stepId: 'shared' },
+        { code: 'setup-not-applicable', stepId: 'openclaw-only' },
         { code: 'instance-identity-ready', stepId: undefined },
       ],
     );
