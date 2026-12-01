@@ -42,6 +42,27 @@ if ! grep -F "$expected" "$root/$runtime/identity.txt"; then
     'Runtime OpenClaw <runtime-openclaw@example.invalid>'*) git_identity=openclaw-fixture ;;
     *) git_identity=other ;;
   esac
+  if [ "$runtime" = codex ]; then
+    node --input-type=module -e '
+      import {readFileSync, existsSync} from "node:fs";
+      import {join, delimiter} from "node:path";
+      const kind = entries => {
+        for (const entry of entries) {
+          if (!existsSync(join(entry, "git"))) continue;
+          return existsSync(join(entry, "agent-system-tool")) ? "shim" : "other";
+        }
+        return "missing";
+      };
+      let configured = "unavailable";
+      try {
+        const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
+        const match = /^PATH = (".*")$/m.exec(config);
+        if (match) configured = kind(JSON.parse(match[1]).split(delimiter));
+      } catch {}
+      console.error("Runtime Git identity mismatch: configured=" + configured +
+        " effective=" + kind(process.env.PATH.split(delimiter)));
+    '
+  fi
   printf 'Runtime Git identity mismatch: route=%s cwd=%s identity=%s\n' \
     "$git_route" "$git_scope" "$git_identity" >&2
   exit 1

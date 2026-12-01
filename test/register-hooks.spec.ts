@@ -9,6 +9,7 @@ import registerAgentSystemHooks from '../core/register-hooks.ts';
 
 describe('core/register-hooks', () => {
   it('should supply private context for native runs without an optional current message id', async () => {
+    const traces: string[] = [];
     const handlers = new Map<string, (...args: unknown[]) => unknown>();
     const record = {
       id: 'a'.repeat(64),
@@ -20,6 +21,7 @@ describe('core/register-hooks', () => {
     } as OpenClawDispatchRecord;
     registerAgentSystemHooks(
       {
+        logger: { debug: (message: string) => traces.push(message) },
         on(name: string, handler: (...args: unknown[]) => unknown) {
           handlers.set(name, handler);
         },
@@ -81,6 +83,13 @@ describe('core/register-hooks', () => {
       assert.doesNotMatch(refused.appendContext, /"runId":"assessment"/);
       assert.match(refused.appendSystemContext, /context lookup is unavailable/);
     }
+    await hook(event, { ...binding, sessionId: 'other' });
+    assert.ok(traces.some((line) => line.includes('"outcome":"no-retained-binding"')));
+    assert.ok(
+      traces.some((line) => line.includes('"runId":"later","outcome":"task-context-appended"')),
+    );
+    assert.ok(traces.some((line) => line.includes('"outcome":"lookup-or-invocation-failed"')));
+    assert.doesNotMatch(traces.join('\n'), /PRIVATE-GITHUB-FACT|native-input|Assess the issue/u);
     const visible = structuredClone(event);
     record.feedback = {
       baseline: {},
