@@ -8,6 +8,7 @@ import {
 
 const model = /^(?:aimock\/)?gpt-5\.(?:5|4-nano)$/u;
 const execCall = 'call_runtime_exec';
+const sandboxExecCall = 'call_runtime_sandbox_exec';
 // polling may return early on output; native exec owns the three-minute deadline.
 const execPollCalls = Array.from({ length: 16 }, (_, index) => `call_runtime_poll_${index + 1}`);
 const codexExecCall = 'call_runtime_codex_exec';
@@ -197,6 +198,40 @@ const fixtures: Fixture[] = [
   },
   {
     match: {
+      model,
+      hasToolResult: false,
+      toolName: 'exec',
+      predicate: (request) => userIncludes(request, 'Check Docker sandbox startup'),
+    },
+    response: {
+      toolCalls: [
+        {
+          id: sandboxExecCall,
+          name: 'exec',
+          arguments: JSON.stringify({
+            command:
+              'test -f /.dockerenv && test -s /tmp/openclaw-agent-git/git && echo runtime-docker-exec-verified',
+            host: 'sandbox',
+            timeoutSeconds: 30,
+            yieldMs: 30000,
+          }),
+        },
+      ],
+    },
+  },
+  {
+    match: {
+      model,
+      hasToolResult: true,
+      predicate: (request) =>
+        /^runtime-docker-exec-verified\r?$/mu.test(
+          openClawAIMockToolResultText(request.messages, sandboxExecCall) ?? '',
+        ),
+    },
+    response: { content: 'runtime-docker-exec-ready', id: 'runtime-docker-exec-final' },
+  },
+  {
+    match: {
       model: /^gpt-5\.4-nano$/u,
       hasToolResult: true,
       predicate: (request) => {
@@ -231,10 +266,11 @@ export const runtimeBoundaryScenario: OpenClawAIMockScenario = {
   id: 'openclaw-runtimes',
   model: { match: model, reference: 'aimock/gpt-5.5' },
   fixtures,
-  finalResponses: ['runtime-codex-exec-ready', 'runtime-exec-ready'],
+  finalResponses: ['runtime-codex-exec-ready', 'runtime-exec-ready', 'runtime-docker-exec-ready'],
   systemPromptSignals: [],
   toolCalls: [
     { id: execCall, name: 'exec' },
+    { id: sandboxExecCall, name: 'exec' },
     ...execPollCalls.map((id) => ({ id, name: 'process' })),
     { id: codexExecCall, name: 'exec_command' },
     ...codexPollCalls.map((id) => ({ id, name: 'write_stdin' })),
