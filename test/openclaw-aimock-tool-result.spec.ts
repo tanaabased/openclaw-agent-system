@@ -10,6 +10,13 @@ const toolCallId = 'call_example';
 
 describe('scripts/aimock-tool-result', () => {
   it('should not start a new turn for timestamped runtime context', () => {
+    for (const heading of [
+      'OpenClaw runtime context (internal):',
+      'OpenClaw runtime context for the active user request in this turn.',
+      'OpenClaw runtime context for the immediately preceding user message.',
+    ]) {
+      assert.equal(isOpenClawTurnInput({ role: 'user', content: heading }), false);
+    }
     const stamp = '[Tue 2026-12-01 03:40 UTC] ';
     assert.equal(
       isOpenClawTurnInput({ role: 'user', content: stamp + 'OpenClaw runtime context:\nfacts' }),

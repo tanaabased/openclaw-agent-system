@@ -345,7 +345,7 @@ describe('scripts/aimock-tool-search', () => {
       const clippedHistory = structuredClone(input);
       const earlierResult = clippedHistory.messages.at(-1)!;
       earlierResult.content = clipped;
-      assert.throws(() => normalizeToolSearchRequest(clippedHistory), SyntaxError);
+      assert.throws(() => normalizeToolSearchRequest(clippedHistory), /position=latest/u);
       append(
         clippedHistory,
         { toolCalls: [{ ...call.toolCalls[0]!, id: 'call_later_read' }] },
@@ -356,6 +356,8 @@ describe('scripts/aimock-tool-search', () => {
       );
       const afterClipping = normalizeToolSearchRequest(clippedHistory).messages;
       assert.equal(afterClipping.at(-1)!.content, 'later verified result');
+      earlierResult.content = 'unrecognized malformed output';
+      assert.throws(() => normalizeToolSearchRequest(clippedHistory), /position=earlier/u);
       assert.ok(
         !afterClipping
           .slice(history.length)

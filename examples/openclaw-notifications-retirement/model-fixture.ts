@@ -118,17 +118,8 @@ const queueHold: Fixture = {
 const helperCall = 'call_retirement_helper';
 const helperTask = 'Complete retirement checkout helper.';
 function helperPrompt(request: ChatCompletionRequest): string {
-  return (
-    request.messages
-      .filter((message) => message.role === 'user')
-      .map((message) => getTextContent(message.content) ?? '')
-      .findLast(
-        (text) =>
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            text.trimStart().startsWith(prefix),
-          ),
-      ) ?? ''
-  );
+  const latest = request.messages.findLast(isOpenClawTurnInput);
+  return getTextContent(latest?.content ?? null) ?? '';
 }
 const helperSpawn: Fixture = {
   match: {

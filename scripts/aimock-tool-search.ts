@@ -130,8 +130,9 @@ export function normalizeToolSearchRequest(
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       const format = isOpenClawProjectedToolResult(content) ? 'projected' : 'not-recognized';
+      const position = messages[lastResult]?.tool_call_id === callId ? 'latest' : 'earlier';
       throw new SyntaxError(
-        `Malformed wrapped result: tool=${name} call=${callId.slice(0, 128)} format=${format} characters=${content.length}`,
+        `Malformed wrapped result: tool=${name} call=${callId.slice(0, 128)} position=${position} format=${format} characters=${content.length}`,
         { cause: error },
       );
     }

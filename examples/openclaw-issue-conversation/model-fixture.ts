@@ -5,6 +5,7 @@ import { setTimeout } from 'node:timers/promises';
 
 import { getTextContent, type Fixture } from '@copilotkit/aimock';
 
+import { isOpenClawTurnInput } from '../../scripts/aimock-tool-result.ts';
 import { issueExampleScenario } from './issue-model.ts';
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
 
@@ -13,13 +14,7 @@ const queueHold: Fixture = {
     model: issueExampleScenario.model.match,
     systemMessage: ['Name: Notification Tanaabot'],
     predicate: (request) => {
-      const latest = request.messages.findLast(
-        ({ role, content }) =>
-          role === 'user' &&
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            getTextContent(content)?.trimStart().startsWith(prefix),
-          ),
-      );
+      const latest = request.messages.findLast(isOpenClawTurnInput);
       return (
         getTextContent(latest?.content ?? null)?.includes(
           'Hold conversation queue until release',
