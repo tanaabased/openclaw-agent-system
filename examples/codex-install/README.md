@@ -232,17 +232,8 @@ runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
 workspace="$root/changing-workspace"
 data="$root/changing-data"
 mkdir "$workspace"
-cat > "$workspace/agent.yaml" <<'YAML'
-schema-version: 1
-agent: { id: changing }
-setup-agent:
-  steps:
-    - id: first
-      apply: echo >> agent.yaml
-    - id: second
-      apply: touch .second
-YAML
-node "$runtime" binding bind --plugin-data "$data" --workspace "$workspace" --confirm
+cp "$GITHUB_WORKSPACE/examples/codex-install/changing/agent.yaml" "$workspace/agent.yaml"
+node "$runtime" binding bind --plugin-data "$data" --workspace "$workspace" --confirm | jq -e '.status == "bound"'
 if report=$(node "$runtime" operator --plugin-data "$data" install --yes --json 2>"$root/changing.stderr"); then exit 1; fi
 jq -e '.blocked.code == "codex-setup-stale" and .earlierChangesRemainApplied and any(.outcomes[]; .stepId == "first" and .status == "updated")' <<<"$report"
 test ! -e "$workspace/.second"
