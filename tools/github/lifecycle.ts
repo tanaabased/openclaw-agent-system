@@ -4,6 +4,7 @@ import {
   type AgentSystemLifecycleContext,
   type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
+import { OpenClawGitHubProfileError } from './openclaw-profile-adapter.ts';
 import { GitHubAccountClientError } from '../../core/github-account-client.ts';
 import type GitHubConfigStore from './config-store.ts';
 import { resolveGitHubCliConfiguration } from './config-schema.ts';
@@ -13,7 +14,6 @@ import type GitHubAccountKeyService from './account-key-service.ts';
 import {
   type OpenClawGitHubProfileInspection,
   type OpenClawGitHubProfileReconciliation,
-  OpenClawGitHubProfileError,
 } from './openclaw-profile-service.ts';
 
 export interface GitHubLifecycleDependencies {
@@ -57,6 +57,8 @@ export default function createGitHubLifecycleContribution(
       };
     },
     async inspect(context) {
+      const install =
+        context.runtime === 'codex' ? 'agent-system install' : 'openclaw agent-system install';
       const { manifest } = context;
       const findings = [];
       let configReady = false;
@@ -76,7 +78,7 @@ export default function createGitHubLifecycleContribution(
             : {
                 code: 'github-config-drift',
                 message: 'Generated GitHub CLI config does not match the agent manifest.',
-                remediation: 'Run openclaw agent-system install from this workspace.',
+                remediation: `Run ${install} from this workspace.`,
                 status: 'drift' as const,
               },
         );
@@ -87,19 +89,19 @@ export default function createGitHubLifecycleContribution(
             error instanceof Error
               ? error.message
               : 'Generated GitHub CLI config could not be inspected.',
-          remediation: 'Correct the private config path, then run openclaw agent-system install.',
+          remediation: `Correct the private config path, then run ${install}.`,
           status: 'drift',
         } as const);
       }
 
-      if (hasProfileProjection(manifest)) {
+      if (context.runtime !== 'codex' && hasProfileProjection(manifest)) {
         const profileService = dependencies.profileService;
         if (!configReady) {
           findings.push({
             code: 'openclaw-github-profile-blocked',
             message:
               'OpenClaw GitHub identity cannot be inspected until the private CLI config is ready.',
-            remediation: 'Run openclaw agent-system install from this workspace.',
+            remediation: `Run ${install} from this workspace.`,
             status: 'blocked' as const,
           });
         } else if (!profileService) {
@@ -119,7 +121,7 @@ export default function createGitHubLifecycleContribution(
               : {}),
             ...(profile.status === 'ready'
               ? {}
-              : { remediation: 'Run openclaw agent-system install from this workspace.' }),
+              : { remediation: `Run ${install} from this workspace.` }),
             status: profile.status === 'ready' ? ('healthy' as const) : profile.status,
           });
         }
@@ -130,7 +132,7 @@ export default function createGitHubLifecycleContribution(
         findings.push({
           code: 'github-account-keys-blocked',
           message: 'GitHub account keys cannot be inspected until the private CLI config is ready.',
-          remediation: 'Run openclaw agent-system install from this workspace.',
+          remediation: `Run ${install} from this workspace.`,
           status: 'blocked' as const,
         });
         return findings;
@@ -156,7 +158,7 @@ export default function createGitHubLifecycleContribution(
               : {
                   code: `github-${inspection.category}-keys-drift`,
                   message: `GitHub ${categoryLabel(inspection.category)} keys are missing: ${inspection.missingFingerprints.join(', ')}.`,
-                  remediation: 'Run openclaw agent-system install from this workspace.',
+                  remediation: `Run ${install} from this workspace.`,
                   status: 'drift' as const,
                 },
           ),
@@ -221,7 +223,7 @@ export default function createGitHubLifecycleContribution(
                   } as const,
                 ];
 
-        if (hasProfileProjection(manifest)) {
+        if (context.runtime !== 'codex' && hasProfileProjection(manifest)) {
           const profileService = dependencies.profileService;
           if (!profileService) {
             throw new OpenClawGitHubProfileError(

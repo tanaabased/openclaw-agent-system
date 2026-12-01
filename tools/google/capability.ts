@@ -133,7 +133,10 @@ export default function createGoogleCapability(
                   code: 'google-setup-required',
                   message: 'Google private credentials are missing or differ from the manifest.',
                   status: 'drift' as const,
-                  remediation: 'Run openclaw agent-system install.',
+                  remediation:
+                    context.runtime === 'codex'
+                      ? 'Run agent-system install.'
+                      : 'Run openclaw agent-system install.',
                 },
               ];
             const lease = await store.acquire(

@@ -28,8 +28,7 @@ patch updates do not require an exact version match. Only the reviewed commands 
 flags are supported. Older releases, prereleases, and a future 1.x release require a
 compatibility review.
 
-Standalone Codex uses your host's Google tools and authorization. Its Agent System
-Doctor and Install do not manage Google credentials; see [standalone Codex](../../CODEX.md).
+In standalone Codex, Install provisions a private OAuth store in the bound profile. Run `gog` inside the workspace or a verified worktree to use that account. See [Codex shell setup](../../CODEX.md#run-a-declared-cli).
 
 <a id="configuration"></a>
 

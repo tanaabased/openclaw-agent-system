@@ -51,14 +51,22 @@ ID with [`agent-system tool`](./CLI.md#agent-system-tool), for example
 `agent-system tool netlify -- status`. The child runs in the
 invoking directory. Relative executable paths resolve from the bound workspace.
 
-For short names, prepend the directory shown in Install's `declared-tools` row
-to your Bash or Zsh startup PATH:
+Declaring `git`, `github`, or `google` in `agent.yaml` enables the corresponding
+`git`, `gh`, or `gog` command. Install places the profile shim directory first on
+the Codex shell PATH. Open a fresh shell after Install. Inside the bound workspace
+or a verified worktree the command uses the agent's identity and policy. In a
+confirmed host directory it uses the host executable and account. An uncertain
+binding, policy denial, or credential failure stops the call. Use
+`agent-system tool gh -- api user` when the operation requires the managed account.
+
+To use these short names from your own terminal, optionally prepend the
+directory shown in Install's `declared-tools` row to PATH:
 
 ```sh
 export PATH="/absolute/path/from/install:$PATH"
 ```
 
-The same entry works after plugin updates. If a Codex project sets its own
+The same entry works after plugin updates. If your Codex profile or project sets its own
 `PATH`, add the directory there or invoke the shim by absolute path. Each shim
 uses its profile's current binding, including when Codex is closed. Use the
 explicit tool command for IDs `node` and `codex`, which the launcher needs on PATH.
@@ -175,9 +183,8 @@ rotation detaches old assignment claims without transferring active work. See
 See the [shared skill inventory](./README.md#skills) for the other skills.
 
 > [!NOTE]
-> OpenClaw-managed command execution—Git, Git worktrees, GitHub CLI, and Google CLI—is
-> unavailable in standalone Codex. Those skills direct Codex to native host tools and
-> authorization instead; they do not provide managed credentials or tool policy.
+> Standalone Codex uses its native worktree lifecycle. Git, GitHub CLI, and Google
+> CLI use the profile-bound commands described in [shell setup](#run-a-declared-cli).
 
 <a id="github-notification-policy"></a>
 <a id="issue-feedback"></a>

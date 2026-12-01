@@ -164,6 +164,15 @@ function validateInput(input: GitToolInput): void {
   if (command?.startsWith('credential')) {
     toolError('invalid_arguments', 'Agent System Git commands may not manage credentials.');
   }
+  const pathsStart = input.argv.indexOf('--', position + 1);
+  if (
+    command === 'commit' &&
+    input.argv
+      .slice(position + 1, pathsStart < 0 ? undefined : pathsStart)
+      .some((option) => option === '--author' || option.startsWith('--author='))
+  ) {
+    toolError('invalid_arguments', 'The Git commit author is configured by the agent manifest.');
+  }
   if (gitCommandHasSigningControl(input)) {
     toolError(
       'invalid_arguments',

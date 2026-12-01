@@ -1,3 +1,4 @@
+import { codexCommandTools } from './codex-command-tools.ts';
 import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declared-shims.ts';
 import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import codexHostAccess from '../codex-host-access.ts';
@@ -343,7 +344,19 @@ export async function inspectCodexSetup(
     findings: [
       launcher,
       ...lookup,
-      ...(await codexShimFinding(pluginData, context.manifest, launcher)),
+      ...(await codexShimFinding(
+        pluginData,
+        context.manifest,
+        launcher,
+        context.workspaceDir,
+        environment,
+        signal,
+      )),
+      ...(!storageBlocker && (context.manifest.github || context.manifest.google)
+        ? await (
+            await codexCommandTools(pluginData, selected, dependencies, signal)
+          ).lifecycle.inspect(context, false, { skipSetup: true })
+        : []),
       ...(await opFindings(pluginData, dependencies)),
       ...(storageBlocker
         ? [
@@ -439,11 +452,23 @@ export async function installCodexSetup(
       ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
     );
     await context.assertCurrent();
-    const shims = await reconcileCodexShims(pluginData, context.manifest, {
-      saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
-      environment: dependencies.baseEnvironment ?? process.env,
-      signal,
-    });
+    if (context.manifest.github || context.manifest.google) {
+      const tools = await codexCommandTools(pluginData, selected, dependencies, signal);
+      const changes = await tools.lifecycle.reconcile(context, { skipSetup: true });
+      result.outcomes.push(...changes.outcomes);
+      result.warnings.push(...changes.warnings);
+    }
+    await context.assertCurrent();
+    const shims = await reconcileCodexShims(
+      pluginData,
+      context.manifest,
+      {
+        saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
+        environment: dependencies.baseEnvironment ?? process.env,
+        signal,
+      },
+      context.workspaceDir,
+    );
     result.outcomes.push(...shims.outcomes);
     result.warnings.push(...shims.warnings);
     const exportSettings = context.manifest.environment?.export;
