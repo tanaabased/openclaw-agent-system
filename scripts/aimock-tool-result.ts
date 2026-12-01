@@ -1,11 +1,15 @@
 import { getTextContent, type ChatCompletionRequest } from '@copilotkit/aimock';
 
-export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][number]): boolean {
-  if (message.role !== 'user') return false;
-  const text = (getTextContent(message.content)?.trimStart() ?? '').replace(
+function unstampedText(message: ChatCompletionRequest['messages'][number]): string {
+  return (getTextContent(message.content)?.trimStart() ?? '').replace(
     /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d{2}-\d{2} \d{2}:\d{2} [^\]\n]+\] /u,
     '',
   );
+}
+
+export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][number]): boolean {
+  if (message.role !== 'user') return false;
+  const text = unstampedText(message);
   return ![
     '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>',
     'OpenClaw runtime context:',
@@ -22,7 +26,7 @@ export function currentFixtureTurn(request: ChatCompletionRequest) {
   const activeCarrier =
     preceding?.role === 'user' &&
     !isOpenClawTurnInput(preceding) &&
-    (getTextContent(preceding.content) ?? '')
+    unstampedText(preceding)
       .split('\n')
       .some((line) =>
         line.startsWith('OpenClaw runtime context for the active user request in this turn.'),

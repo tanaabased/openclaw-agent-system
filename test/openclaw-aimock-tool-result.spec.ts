@@ -36,12 +36,14 @@ describe('scripts/aimock-tool-result', () => {
       ['the active user request in this turn', true],
       ['the immediately preceding user message', false],
     ] as const) {
-      const carrier = user('OpenClaw runtime context for ' + owner + '.');
-      const items = [user('Earlier request'), carrier, request];
-      assert.deepEqual(
-        currentFixtureTurn({ model: 'fixture', messages: items }),
-        active ? [carrier, request] : [request],
-      );
+      for (const stamp of ['', '[Tue 2026-12-01 03:40 UTC] ']) {
+        const carrier = user(stamp + 'OpenClaw runtime context for ' + owner + '.');
+        const items = [user('Earlier request'), carrier, request];
+        assert.deepEqual(
+          currentFixtureTurn({ model: 'fixture', messages: items }),
+          active ? [carrier, request] : [request],
+        );
+      }
     }
   });
 
