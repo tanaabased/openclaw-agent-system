@@ -2,7 +2,10 @@ import { getTextContent, type ChatCompletionRequest } from '@copilotkit/aimock';
 
 export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][number]): boolean {
   if (message.role !== 'user') return false;
-  const text = getTextContent(message.content)?.trimStart() ?? '';
+  const text = (getTextContent(message.content)?.trimStart() ?? '').replace(
+    /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d{2}-\d{2} \d{2}:\d{2} [^\]\n]+\] /u,
+    '',
+  );
   return !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
     text.startsWith(prefix),
   );

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import hasOpenClawAIMockToolResult, {
+  isOpenClawTurnInput,
   matchesOpenClawAIMockToolCallId,
   openClawAIMockToolResultText,
 } from '../scripts/aimock-tool-result.ts';
@@ -8,6 +9,18 @@ import hasOpenClawAIMockToolResult, {
 const toolCallId = 'call_example';
 
 describe('scripts/aimock-tool-result', () => {
+  it('should not start a new turn for timestamped runtime context', () => {
+    const stamp = '[Tue 2026-12-01 03:40 UTC] ';
+    assert.equal(
+      isOpenClawTurnInput({ role: 'user', content: stamp + 'OpenClaw runtime context:\nfacts' }),
+      false,
+    );
+    assert.equal(
+      isOpenClawTurnInput({ role: 'user', content: stamp + 'Continue with the task.' }),
+      true,
+    );
+  });
+
   it('should recognize only the requested scenario tool result', () => {
     assert.equal(
       hasOpenClawAIMockToolResult(

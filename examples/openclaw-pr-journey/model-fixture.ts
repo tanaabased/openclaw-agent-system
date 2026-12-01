@@ -13,7 +13,10 @@ import {
 } from '@copilotkit/aimock';
 
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
-import { openClawAIMockToolResultText } from '../../scripts/aimock-tool-result.ts';
+import {
+  isOpenClawTurnInput,
+  openClawAIMockToolResultText,
+} from '../../scripts/aimock-tool-result.ts';
 
 const prefix = 'call_notifications_';
 const dispatchStages = [
@@ -71,18 +74,7 @@ const dispatchStages = [
 ];
 
 function currentTurn(request: ChatCompletionRequest) {
-  return request.messages.slice(
-    Math.max(
-      0,
-      request.messages.findLastIndex(
-        ({ role, content }) =>
-          role === 'user' &&
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            getTextContent(content)?.trimStart().startsWith(prefix),
-          ),
-      ),
-    ),
-  );
+  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isOpenClawTurnInput)));
 }
 
 export function currentFacts(messages: ChatCompletionRequest['messages'], required = true) {

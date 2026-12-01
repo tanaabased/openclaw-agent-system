@@ -28,7 +28,12 @@ interface OpenClawAIMockDiagnostics {
       systemPrompt: boolean;
       userPrompt: boolean;
       toolSearch: boolean;
-      turn: { userInputs: number; contextMessages: number; toolResults: number };
+      turn: {
+        userInputs: number;
+        contextMessages: number;
+        toolResults: number;
+        hasTaskFacts: boolean;
+      };
       tools: Record<string, boolean>;
       resultMarkers?: Record<string, string>;
     };
@@ -133,6 +138,13 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
   return {
     model: scenario.model.match.test(request.model ?? ''),
     turn: {
+      hasTaskFacts: current.some(
+        ({ role, content }) =>
+          role === 'user' &&
+          (getTextContent(content) ?? '').includes(
+            'Agent System model-only current-turn facts (keep private):',
+          ),
+      ),
       userInputs: messages.filter(isOpenClawTurnInput).length,
       contextMessages: current.filter(
         (message) => message.role === 'user' && !isOpenClawTurnInput(message),

@@ -15,7 +15,10 @@ import { dispatchModelParameters } from '../../tools/dispatch/tool-schema.ts';
 import { Value } from 'typebox/value';
 
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
-import { openClawAIMockToolResultText } from '../../scripts/aimock-tool-result.ts';
+import {
+  isOpenClawTurnInput,
+  openClawAIMockToolResultText,
+} from '../../scripts/aimock-tool-result.ts';
 
 const prefix = 'call_notifications_';
 const identity = 'Name: Notification Tanaabot';
@@ -64,18 +67,7 @@ function assessmentRequest(context: Record<string, unknown>, payload: object) {
 }
 
 export function currentTurn(request: ChatCompletionRequest) {
-  return request.messages.slice(
-    Math.max(
-      0,
-      request.messages.findLastIndex(
-        ({ role, content }) =>
-          role === 'user' &&
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            getTextContent(content)?.trimStart().startsWith(prefix),
-          ),
-      ),
-    ),
-  );
+  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isOpenClawTurnInput)));
 }
 
 function isContention(result: Record<string, unknown> | undefined) {
