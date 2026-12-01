@@ -201,6 +201,10 @@ const fixtures: Fixture[] = [
       hasToolResult: true,
       predicate: (request) => {
         const output = codexExecResult(request)?.text ?? '';
+        const pathComparison = output.match(
+          /^Runtime Git identity mismatch: configured=(shim|other|missing|unavailable) effective=(shim|other|missing)\r?$/mu,
+        );
+        if (pathComparison) process.stderr.write(pathComparison[0].trimEnd() + '\n');
         const mismatch = output.match(
           /^Runtime Git identity mismatch: route=(contextual-shim|host-or-other) cwd=(fixture-workspace|other-working-directory) identity=(codex-fixture|openclaw-fixture|other)\r?$/mu,
         );
