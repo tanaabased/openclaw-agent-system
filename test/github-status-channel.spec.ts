@@ -23,16 +23,13 @@ function manifest(): AgentManifest {
 }
 
 describe('github readiness channel', () => {
-  it('should accept legacy accounts and limits without accepting unknown options', () => {
+  it('should accept legacy accounts without accepting unknown options', () => {
     const schema = pluginManifest.channelConfigs['agent-system-github'].schema;
     assert.equal(Value.Check(schema, { accounts: { receiver: { enabled: true } } }), true);
     assert.equal(
       Value.Check(schema, { accounts: { receiver: { enabled: true, arbitrary: true } } }),
       false,
     );
-    const limits = pluginManifest.configSchema.properties.githubNotifications;
-    assert.equal(Value.Check(limits, { maxCommentCharacters: 8000 }), true);
-    assert.equal(Value.Check(limits, { maxCommentCharacters: 0 }), false);
   });
 
   it('should enable, preserve other accounts, repeat unchanged and disable only its own account', async () => {

@@ -7,6 +7,9 @@ check the [host versions](#minimum-version-changes), migrate any
 [GitHub repository rules](#github-workflow-configuration), and review your
 [automation model defaults](#automation-model-defaults).
 
+If you set the retired OpenClaw comment limit, run
+`openclaw config unset plugins.entries.agent-system.config.githubNotifications` before upgrading.
+
 ## SQLite v1
 
 For a pilot installation or backup, restore copies of the installation database
