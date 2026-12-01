@@ -546,6 +546,8 @@ setup-agent:
 
     await manifest(`setup:
   steps:
+    - id: first
+      apply: touch .first
     - id: mutate
       check: exit 1
       apply: printf '\\n' >> agent.yaml
@@ -553,8 +555,15 @@ setup-agent:
     await assert.rejects(
       installCodexSetup(pluginData, undefined, dependencies),
       (error: unknown) => {
-        assert.ok(error instanceof CodexSetupError);
+        assert.ok(error instanceof AgentSystemLifecycleError);
         assert.equal(error.code, 'codex-setup-stale');
+        assert.equal(error.stepId, 'mutate');
+        assert.deepEqual(
+          error.progress?.outcomes
+            .filter(({ component }) => component === 'setup')
+            .map(({ stepId }) => stepId),
+          ['first'],
+        );
         return true;
       },
     );
@@ -568,7 +577,7 @@ setup-agent:
     await assert.rejects(
       installCodexSetup(pluginData, undefined, dependencies),
       (error: unknown) => {
-        assert.ok(error instanceof CodexSetupError);
+        assert.ok(error instanceof AgentSystemLifecycleError);
         assert.equal(error.code, 'codex-setup-stale');
         return true;
       },

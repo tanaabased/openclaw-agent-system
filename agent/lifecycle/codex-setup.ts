@@ -204,9 +204,15 @@ async function runtime(
     runtime: 'codex' as const,
     ...(signal === undefined ? {} : { signal }),
     async assertCurrent() {
-      const current = await codexBindingSnapshot(pluginData, inspectBinding);
+      const current = await codexBindingSnapshot(pluginData, inspectBinding).catch(
+        (error: unknown) => {
+          if (!(error instanceof CodexSetupError)) throw error;
+          throw new AgentSystemLifecycleError('setup', error.code, error.message, { cause: error });
+        },
+      );
       if (!sameBindingSnapshot(selected, current)) {
-        throw new CodexSetupError(
+        throw new AgentSystemLifecycleError(
+          'setup',
           'codex-setup-stale',
           'The Codex workspace binding or manifest changed during setup.',
         );
