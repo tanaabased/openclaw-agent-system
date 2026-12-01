@@ -78,3 +78,10 @@ export const googleActivations = sqliteTable('google_activations', {
   home: text().primaryKey(),
   value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
 });
+
+// Standalone Codex reconciles one agent's schedules per native profile.
+export const codexScheduleOwners = sqliteTable('codex_schedule_owners', {
+  scope: text().primaryKey(),
+  agentId: text('agent_id'),
+  revision: integer().notNull(),
+});

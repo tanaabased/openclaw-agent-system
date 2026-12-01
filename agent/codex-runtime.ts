@@ -681,6 +681,7 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
     if (action === 'threads-sync' || action === 'prepare') {
       const prepared = await codexNativeRuntimeResult(pluginData, 'automations', [
         'plan',
+        'sync',
         'inspect',
       ]);
       if (typeof prepared.digest !== 'string') throw new Error('automation-native-plan-required');
@@ -700,6 +701,7 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
       const prepared = await codexNativeRuntimeResult(pluginData, 'automations', [
         'prepare',
         'plan',
+        'sync',
         'inspect',
       ]);
       const digest = prepared.status === 'prepared' ? prepared.digest : prepared.pendingDigest;

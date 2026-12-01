@@ -91,6 +91,7 @@ import {
 import {
   assignmentClaims,
   codexLaunchers,
+  codexScheduleOwners,
   instances,
   managedRepositories,
   sidebarPlacements,
@@ -578,6 +579,35 @@ function saveResetResources(tx: Transaction, record: NotificationResetRecord) {
     .run();
 }
 
+// Compare the discovery snapshot before changing its owner. A concurrent write by
+// the outgoing agent must be seen before the incoming agent can finish its handoff.
+function advanceScheduleOwner(
+  client: DatabaseSync,
+  database: 'main' | 'installation',
+  owner: InstallationRows['codexScheduleOwners'],
+) {
+  assertPrivateStateLocksHeld();
+  const table = database + '.codex_schedule_owners';
+  const { scope, agentId, revision } = owner;
+  const result =
+    revision === 0
+      ? client
+          .prepare(
+            'INSERT INTO ' +
+              table +
+              ' (scope, agent_id, revision) VALUES (?, ?, 1) ON CONFLICT(scope) DO NOTHING',
+          )
+          .run(scope, agentId)
+      : client
+          .prepare(
+            'UPDATE ' +
+              table +
+              ' SET agent_id = ?, revision = revision + 1 WHERE scope = ? AND revision = ?',
+          )
+          .run(agentId, scope, revision);
+  if (result.changes !== 1) throw new CodexAutomationError('automation-journal-busy');
+}
+
 class SqliteAgentStore extends SqliteDatabase {
   constructor(
     location: SqliteInstallation,
@@ -600,6 +630,7 @@ class SqliteAgentStore extends SqliteDatabase {
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
+    owner?: InstallationRows['codexScheduleOwners'],
   ) {
     const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
     const { records: before, ...expectedHeader } = expected;
@@ -607,10 +638,12 @@ class SqliteAgentStore extends SqliteDatabase {
     const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
     if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
       throw new ErrorType('automation-ownership-invalid');
-    return this.use(false, (db) =>
+    return this.use(false, async (db) => {
+      if (owner) await this.shared.attach(db.$client);
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
+          if (owner) advanceScheduleOwner(db.$client, 'installation', owner);
           const current = readScheduleHeader(tx, scope);
           const stored = readRegistrationRows(tx, scope);
           const saved = stored.map(registrationRecord);
@@ -655,8 +688,8 @@ class SqliteAgentStore extends SqliteDatabase {
             .run();
         },
         { behavior: 'immediate' },
-      ),
-    );
+      );
+    });
   }
 
   listScheduleOwners() {
@@ -875,7 +908,7 @@ class SqliteAgentStore extends SqliteDatabase {
         : [];
     });
     return this.use(false, async (db) => {
-      if (publications.length) await this.shared.attachForReply(db.$client);
+      if (publications.length) await this.shared.attach(db.$client);
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
@@ -1167,6 +1200,33 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
+  async readScheduleOwner(scope: string) {
+    try {
+      return await this.use(true, (db) => {
+        // Install can look up the previous agent before this migration is applied.
+        if (
+          !db.$client
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_schedule_owners'",
+            )
+            .get()
+        )
+          return;
+        return db
+          .select()
+          .from(codexScheduleOwners)
+          .where(eq(codexScheduleOwners.scope, scope))
+          .get();
+      });
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+    }
+  }
+
+  saveScheduleOwner(owner: InstallationRows['codexScheduleOwners']) {
+    return this.use(false, (db) => advanceScheduleOwner(db.$client, 'main', owner));
+  }
+
   async readCodexLauncher() {
     const migrations = this.migrations();
     try {
@@ -1217,7 +1277,7 @@ class SqliteInstallationStore extends SqliteDatabase {
     }
   }
 
-  async attachForReply(client: DatabaseSync) {
+  async attach(client: DatabaseSync) {
     await this.checkDirectory();
     const url = pathToFileURL(this.path);
     url.searchParams.set('mode', 'rw');

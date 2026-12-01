@@ -244,6 +244,8 @@ node "$runtime" automations plan --plugin-data "$root/cutover-data" < "$root/reb
 node "$runtime" automations prepare --plugin-data "$root/cutover-data" < "$root/rebind-prepare.json" | jq -e '.request == {mode:"delete",id:"cutover-new"}'
 rm "$CODEX_HOME/automations/cutover-new/automation.toml"
 node "$runtime" automations acknowledge --plugin-data "$root/cutover-data" < "$root/rebind-prepare.json" | jq -e '.status == "verified"'
+mv "$root/cutover-data/agent-system-storage/codex-cutover-example.sqlite" "$root/previous.sqlite"
+echo 'offline fixture' > "$root/cutover-data/agent-system-storage/codex-cutover-example.sqlite"
 node "$runtime" automations plan --plugin-data "$root/cutover-data" < "$root/rebind-input.json" | jq -e '[.actions[] | {mode,manifestId}] == [{mode:"create",manifestId:"nightly-refresh"}]'
 
 ```

@@ -2,7 +2,10 @@ import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declare
 import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
 import codexHostAccess from '../codex-host-access.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
-import codexStorageLocation, { codexLauncherStore } from '../storage/codex-storage.ts';
+import codexStorageLocation, {
+  canonicalCodexHome,
+  codexLauncherStore,
+} from '../storage/codex-storage.ts';
 import { parseStorageConfig } from '../../manifest/storage-schema.ts';
 import { readCodexConfiguration } from '../codex-configuration.ts';
 import { pendingStorageMigration, storageLifecycles } from '../storage/storage-lifecycle.ts';
@@ -220,7 +223,11 @@ async function runtime(
       }
     },
   };
-  const storage = storageLifecycles(codexStorageLocation(pluginData, selected.manifest.manifest));
+  const storage = storageLifecycles(
+    codexStorageLocation(pluginData, selected.manifest.manifest),
+    undefined,
+    await canonicalCodexHome(dependencies.codexHome),
+  );
   const environmentExport = createEnvironmentExportLifecycle({
     target: () => ({
       root: pluginData,

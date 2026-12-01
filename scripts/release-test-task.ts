@@ -672,7 +672,13 @@ try {
     );
     await run(cli, ['install', '--non-interactive', '--json'], options);
     assert.deepEqual(savedLauncher(), beforeInstall);
-    assert.equal(database.prepare('SELECT count(*) AS n FROM __drizzle_migrations').get()?.n, 1);
+    assert.deepEqual(
+      database
+        .prepare('SELECT name FROM __drizzle_migrations ORDER BY id')
+        .all()
+        .map((row) => row.name),
+      (await readdir(join(packageRoot, 'agent/storage/installation-migrations'))).sort(),
+    );
     const terminalDoctor = async (invocation: typeof options) =>
       JSON.parse((await run(cli, ['doctor', '--json'], invocation)).output);
     const terminalReport = await terminalDoctor(options);
