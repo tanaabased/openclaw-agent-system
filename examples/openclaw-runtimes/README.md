@@ -47,14 +47,6 @@ openclaw agent-system install --skip-setup --yes
 cd "$GITHUB_WORKSPACE/examples/openclaw-runtimes/openclaw"
 openclaw agent-system install --skip-setup --yes
 
-# should isolate hosted Codex project PATH from the duplicate exec prefix in this disposable fixture
-codex_index="$(openclaw config get agents.list --json | jq -er 'map(.id) | index("runtime-codex") | numbers')"
-prefix_key="agents.list[$codex_index].tools.exec.pathPrepend"
-openclaw config get "$prefix_key" --json | jq -e --arg tools "$GITHUB_WORKSPACE/examples/openclaw-runtimes/codex/tools/bin" 'index($tools) != null'
-openclaw config set "$prefix_key" '[]' --strict-json
-openclaw config get "$prefix_key" --json | jq -e '. == []'
-test -s "$GITHUB_WORKSPACE/examples/openclaw-runtimes/codex/.codex/config.toml"
-
 # should start the gateway with a conflicting host executable on path
 PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gateway start
 ```

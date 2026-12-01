@@ -11,7 +11,7 @@ import notificationAutomationReadiness, {
 import OpenClawNotifications from '../agent/openclaw-notifications.ts';
 import OpenClawNotificationReset from '../agent/openclaw-notification-reset.ts';
 import { openclawIntakeAutomationId } from '../agent/automations/openclaw-intake-policy.ts';
-import { readFile, realpath } from 'node:fs/promises';
+import { readFile, realpath, rename } from 'node:fs/promises';
 
 import OpenClawIntake from '../agent/openclaw-intake.ts';
 import resolveOpenClawCommandWorktree from '../agent/tasks/context/openclaw-command-worktree.ts';
@@ -848,6 +848,20 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     },
   });
   manifestServiceRef.current = manifestService;
+  // OpenClaw 11.12 prepends a shared partial-clone optimization ahead of managed Git.
+  // Set aside only its generated executable; keep each agent's configured PATH intact.
+  api.registerService({
+    id: 'agent-system-hosted-git',
+    async start() {
+      if (api.runtime.version !== '2026.11.12' || process.platform === 'win32') return;
+      const shim = join(api.runtime.state.resolveStateDir(), 'tmp', 'agent-git', 'git');
+      try {
+        await rename(shim, shim + '.openclaw');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    },
+  });
   api.registerService({
     id: 'agent-system-github-readiness',
     start(context) {
