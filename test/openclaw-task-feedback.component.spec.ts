@@ -295,8 +295,8 @@ describe('agent/openclaw task-feedback', () => {
     assert.equal(fixtureState.creates().length, 1);
   });
 
-  it('should page a complete grouped review through authorized openclaw context reads', async () => {
-    const { id, comments } = await fixtureState.feedbackOwner();
+  async function admitGroupedReview(bodies: string[]) {
+    const { id, comments } = await fixtureState.feedbackOwner(true, false);
     comments.length = 0;
     const author = { login: 'operator', nodeId: 'U_operator', type: 'User' };
     fixtureState.manifest.github!.notifications!.issueAssignment!.feedback = {
@@ -304,13 +304,12 @@ describe('agent/openclaw task-feedback', () => {
       allowed: [author],
     };
     const review = reviewFixture({ author, body: '@receiver address every finding' });
-    const findings = Array.from({ length: 3 }, (_, i) =>
+    const findings = bodies.map((body, i) =>
       reviewCommentFixture({
         author,
         nodeId: `finding-${i}`,
         databaseId: 100 + i,
-        body: `finding ${i}: ` + 'complete evidence '.repeat(300),
-        diffHunk: '+ code\n'.repeat(1600),
+        body,
       }),
     );
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
@@ -374,6 +373,14 @@ describe('agent/openclaw task-feedback', () => {
     )!;
     assert.ok(event?.turn);
     const who = fixtureState.assessor(id, event.turn.runId);
+    return { id, who, event, author, findings };
+  }
+
+  it('should page a complete grouped review through authorized openclaw context reads', async () => {
+    const { id, who, event, findings } = await admitGroupedReview([
+      'complete evidence '.repeat(350),
+      'second finding',
+    ]);
     const input = {
       action: 'feedback' as const,
       operation: 'context' as const,
@@ -388,13 +395,18 @@ describe('agent/openclaw task-feedback', () => {
     );
     assert.ok('contextMaterials' in context && context.contextMaterials);
     const before = await fixtureState.record();
-    const restored = await hydrateImplementation(context, async (request) =>
-      fixtureState.service.run(fixtureState.manifest, fixtureState.root, who, {
+    let readContinuation = false;
+    const restored = await hydrateImplementation(context, async (request) => {
+      const material = request.material as { path: string[]; digest: string; offset: number };
+      if (material.offset > 0) readContinuation = true;
+      return fixtureState.service.run(fixtureState.manifest, fixtureState.root, who, {
         ...input,
-        material: request.material as { path: string[]; digest: string; offset: number },
-      }),
-    );
-    for (const finding of findings) assert.ok(JSON.stringify(restored).includes(finding.body));
+        material,
+      });
+    });
+    assert.ok(readContinuation, 'expected a review field to span multiple pages');
+    const source = restored.source as { feedback: { comments: typeof findings } };
+    assert.deepEqual(source.feedback.comments, findings);
     assert.deepEqual(await fixtureState.record(), before);
     const material = context.contextMaterials.fields[0]!.request.material as {
       path: string[];
@@ -415,6 +427,10 @@ describe('agent/openclaw task-feedback', () => {
       }),
       /feedback-owner-caller-required/,
     );
+  });
+
+  it('should reconcile a lost reply acknowledgement for an admitted review finding', async () => {
+    const { who, event, author, findings } = await admitGroupedReview(['first', 'second']);
     const sourceBefore = event.source;
     const outsider = reviewCommentFixture({ author, nodeId: 'outsider', databaseId: 200 });
     const roots: number[] = [];
