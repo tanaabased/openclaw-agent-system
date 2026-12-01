@@ -32,6 +32,19 @@ export default function registerAgentSystemHooks(
   api.on('session_start', async (_event, context) => {
     await manifestService.loadForRuntimeContext(context, 'session_start');
   });
+  api.on('llm_input', (event) => {
+    if (!/^[a-f0-9]{64}:feedback:[a-f0-9]{64}$/u.test(event.runId)) return;
+    const marker = 'Agent System model-only current-turn facts (keep private):';
+    const currentRun = `"runId":"${event.runId}"`;
+    api.logger?.debug?.(
+      `code=dispatch-discovery ${JSON.stringify({
+        phase: 'feedback-model-input',
+        runId: event.runId,
+        promptHasFacts: event.prompt.includes(marker),
+        promptHasRun: event.prompt.includes(currentRun),
+      })}`,
+    );
+  });
   api.on('before_prompt_build', async (event, context) => {
     const trace = (outcome: string) =>
       api.logger?.debug?.(

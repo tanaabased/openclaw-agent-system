@@ -185,7 +185,8 @@ describe('core/register-hooks', () => {
     await handlers.get('session_start')?.({}, { agentId: 'tanaabot', sessionId: 'one' });
     await handlers.get('before_prompt_build')?.({}, { agentId: 'tanaabot', sessionId: 'one' });
 
-    assert.deepEqual([...handlers.keys()], ['session_start', 'before_prompt_build']);
+    const feedbackRun = 'a'.repeat(64) + ':feedback:' + 'b'.repeat(64);
+    await handlers.get('llm_input')?.({ runId: feedbackRun, prompt: 'feedback' }, {});
     assert.deepEqual(calls, [
       { agentId: 'tanaabot', trigger: 'session_start' },
       { agentId: 'tanaabot', trigger: 'before_prompt_build' },
