@@ -8,7 +8,7 @@ export function validateMaximumCommentCharacters(value: unknown): number {
     Number(value) > maximumMaximumCommentCharacters
   ) {
     throw new Error(
-      `GitHub notification maxCommentCharacters must be an integer from 1 to ${maximumMaximumCommentCharacters}.`,
+      `GitHub comment length limit must be an integer from 1 to ${maximumMaximumCommentCharacters}.`,
     );
   }
   return Number(value);

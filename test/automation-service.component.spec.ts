@@ -249,6 +249,49 @@ describe('agent/automation-service', () => {
     assert.deepEqual((await enrollments.read()).records, []);
   });
 
+  it('should distinguish matching, drifted and unreadable schedules in chat doctor', async () => {
+    await service.reconcile(manifest, root);
+    const cli = await service.inspect(manifest, root);
+    assert.ok(cli.some(({ code }) => code === 'automation-healthy'));
+    calls.length = 0;
+
+    const chat = new AutomationService({
+      ...service.dependencies,
+      request: undefined,
+      async readSchedules() {
+        if (fail) throw new Error('private transport details');
+        return { enabled: true, jobs: structuredClone(native) };
+      },
+    });
+    const inspect = () =>
+      chat.contribution().inspect!({
+        manifest,
+        workspaceDir: root,
+      });
+
+    const matching = await inspect();
+    assert.ok(matching.some(({ code }) => code === 'automation-healthy'));
+    assert.ok(!matching.some(({ status }) => status === 'drift'));
+
+    native[0]!.schedule = { kind: 'every', everyMs: 60_000 };
+    const drift = (await inspect()).find(({ code }) => code === 'automation-drift');
+    assert.equal(drift?.stepId, 'check');
+    assert.match(drift?.remediation ?? '', /install/iu);
+    assert.ok(
+      (await service.inspect(manifest, root)).some(({ code }) => code === 'automation-drift'),
+    );
+    assert.ok(calls.every(({ method }) => method === 'cron.list' || method === 'cron.status'));
+
+    fail = 'read';
+    const unavailable = await inspect();
+    assert.deepEqual(
+      unavailable.map(({ code }) => code),
+      ['automation-schedules-not-checked'],
+    );
+    assert.match(unavailable[0]?.message ?? '', /Schedules not checked: scheduler read failed/u);
+    assert.equal(unavailable[0]?.remediation, undefined);
+  });
+
   beforeEach(async () => {
     root = await realpath(await mkdtemp('/tmp/automation-'));
     manifest = {
@@ -2912,7 +2955,7 @@ describe('agent/automation-service', () => {
     const passive = new AutomationService({ ...service.dependencies, request: undefined });
     assert.equal(
       (await passive.inspect(manifest, root))[0]!.code,
-      'automation-requires-operator-sync',
+      'automation-schedules-not-checked',
     );
     assert.equal(
       (await passive.reconcile(manifest, root)).warnings![0]!.code,

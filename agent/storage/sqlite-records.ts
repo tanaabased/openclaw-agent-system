@@ -7,16 +7,6 @@ import type { RecordChange, WorkflowRecords } from './workflow-records.ts';
 type Database = ReturnType<typeof drizzle>;
 type Use = <T>(readOnly: boolean, operation: (db: Database) => T) => Promise<T>;
 
-// Inspection and cross-database migration reads can encounter either schema.
-export function migrationPayloadColumn(
-  client: Database['$client'],
-  table: string,
-): 'value' | 'data' {
-  return client.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name='data'").get(table)
-    ? 'data'
-    : 'value';
-}
-
 const primaryKeys = new WeakMap<SQLiteTable, [string, SQLiteColumn][]>();
 function keys(table: SQLiteTable) {
   let keys = primaryKeys.get(table);

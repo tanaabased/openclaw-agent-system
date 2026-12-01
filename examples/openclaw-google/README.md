@@ -29,15 +29,17 @@ that repeat installation preserves the account.
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE"
 cd "$GITHUB_WORKSPACE/examples/openclaw-google"
 openclaw agent-system credentials set op --from-env --store file | grep -F file
+mkdir -p -m 700 "${GOG_HOME:?}"
+printf 'retired receipt fixture\n' > "$GOG_HOME/current.json"
 openclaw agent-system install --yes --json | jq -e '.outcomes | any(.code == "google-credentials-created") and ([.[] | .stepId // .component] | index("gog-cli") < index("google"))'
 ```
 
 ## Testing
 
 ```bash
-# should retain the initialized account and verify its live identity
+# should retain the activation and both database schemas after reinstall
 cd "$GITHUB_WORKSPACE/examples/openclaw-google"
-openclaw agent-system install --yes --json | jq -e '.outcomes | any(.code == "google-credentials-unchanged")'
+openclaw agent-system install --yes --json | jq -e '.outcomes | any(.code == "google-credentials-unchanged") and any(.code == "agent-storage-ready" and .status == "unchanged") and any(.code == "agent-system-storage-ready" and .status == "unchanged")'
 openclaw agent-system doctor --json | tee "$TMPDIR/openclaw-google-doctor.json"
 jq -e '.findings | any(.code == "google-live-identity-ready" and .status == "healthy")' "$TMPDIR/openclaw-google-doctor.json"
 

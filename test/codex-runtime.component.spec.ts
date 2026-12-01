@@ -250,15 +250,25 @@ describe('agent/codex-runtime', () => {
         });
         assert.equal(exit, 1);
         assert.equal(codex.status, exit, codex.stderr);
-        assert.equal(codex.stderr, stderr);
+        for (const diagnostics of [stderr, codex.stderr]) assert.match(diagnostics, /setup\/last/u);
         if (json) {
           const hosted = JSON.parse(stdout);
           const standalone = JSON.parse(codex.stdout);
-          for (const key of Object.keys(hosted))
-            assert.deepEqual(standalone[key], hosted[key], key);
+          const { outcomes, unattempted, ...common } = standalone;
+          assert.deepEqual(
+            outcomes.slice(0, 2).map((row: { component: string }) => row.component),
+            ['agent-storage', 'agent-system-storage'],
+          );
+          assert.deepEqual(unattempted, [...hosted.unattempted, { component: 'lifecycle' }]);
+          assert.deepEqual(outcomes.slice(2), hosted.outcomes);
+          for (const key of Object.keys(common))
+            if (key in hosted) assert.deepEqual(common[key], hosted[key], key);
           assert.equal(hosted.blocked.stepId, 'second');
           assert.equal(hosted.unattempted[0].stepId, 'last');
-        } else assert.equal(codex.stdout, stdout);
+        } else {
+          for (const report of [stdout, codex.stdout]) assert.match(report, /id: first/u);
+          assert.match(codex.stdout, /agent-system-storage/u);
+        }
       }
     } finally {
       await rm(workspace, { recursive: true, force: true });
@@ -310,9 +320,7 @@ describe('agent/codex-runtime', () => {
       await bindCodexWorkspace(pluginData, second);
       const repeated = run(['setup', 'install']);
       assert.equal(repeated.status, 0, repeated.stderr);
-      assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), {
-        cleanup: { graceMinutes: 17 },
-      });
+      assert.equal(await readFile(saved, 'utf8'), operatorSettings);
       const current = run(['instance', 'inspect']);
       assert.equal(current.status, 0, current.stderr);
       assert.equal(JSON.parse(current.stdout).displayName, 'pilot');

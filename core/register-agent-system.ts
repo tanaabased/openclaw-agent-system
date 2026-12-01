@@ -55,6 +55,7 @@ import gatewayErrorDiagnostic from '../utils/gateway-error-diagnostic.ts';
 import { nativeObject } from '../utils/native-object.ts';
 import {
   listNativeAutomations,
+  observedAutomation,
   requestAutomationGateway,
   type AutomationGateway,
 } from '../agent/automations/automation-gateway.ts';
@@ -321,6 +322,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   });
   const googleCapability = createGoogleCapability({
     ...capabilityDependencies,
+    ...storage,
     environmentService: lifecycleEnvironmentService,
     privateStateRoot,
   });
@@ -405,7 +407,40 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     ),
     manifestService: lifecycleManifestService,
   };
-  const automationService: AutomationService = new AutomationService(automationDependencies);
+  const automationService = new AutomationService({
+    ...automationDependencies,
+    async readSchedules() {
+      const scheduler = readScheduler?.();
+      if (scheduler?.isEnabled) {
+        const enabled = await scheduler.isEnabled();
+        const jobs = (await scheduler.list({ includeDisabled: true })).map(observedAutomation);
+        return { enabled, jobs };
+      }
+
+      // run-scoped tool registrations may not share the gateway service closure.
+      return sessionDispatch.use({}, async (request) => {
+        const read: AutomationGateway = async (method, params) => {
+          if (method !== 'cron.status' && method !== 'cron.list')
+            throw new AutomationError('automation-inspection-incomplete');
+          const result = await request(method, params);
+          if (!nativeObject(result))
+            throw new AutomationError('automation-native-response-invalid');
+          return result;
+        };
+        const before = await read('cron.status', {});
+        const jobs = await listNativeAutomations(read);
+        const after = await read('cron.status', {});
+        if (
+          typeof before.enabled !== 'boolean' ||
+          before.enabled !== after.enabled ||
+          before.jobs !== jobs.length ||
+          after.jobs !== jobs.length
+        )
+          throw new AutomationError('automation-inspection-incomplete');
+        return { enabled: before.enabled, jobs };
+      });
+    },
+  });
   registerAutomationReportHooks(api, automationService, async (store, executionId) => {
     try {
       await reconcileAutomationReport({

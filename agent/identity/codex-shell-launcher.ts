@@ -1,5 +1,8 @@
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
 import { constants } from 'node:fs';
-import { access, chmod, copyFile, link, open, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, chmod, copyFile, link, open, mkdtemp, rm, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { AgentSystemLifecycleFinding } from '../../core/lifecycle-registry.ts';
 import { homedir } from 'node:os';
@@ -27,93 +30,201 @@ function defaultLauncherDirectories(home: string) {
   return [join(home, '.local', 'bin'), join(home, 'bin')];
 }
 
-async function commandOnPath(searchPath = process.env.PATH ?? '') {
-  for (const directory of searchPath.split(delimiter)) {
-    const path = resolve(directory, 'agent-system');
+export interface CodexLauncherRecord {
+  path: string;
+  sha256: string;
+}
+
+const runFile = promisify(execFile);
+const launcherName = 'agent-system';
+
+function pathDirectories(searchPath: string | undefined) {
+  return searchPath === undefined ? [] : searchPath.split(delimiter);
+}
+
+async function commandOnPath(searchPath: string | undefined, bootstrap = false) {
+  for (const directory of pathDirectories(searchPath)) {
+    const path = resolve(directory, launcherName);
     try {
       await access(path, constants.X_OK);
       if (!(await stat(path)).isFile()) continue;
-      // npm exec prepends a temporary package bin directory during bootstrap.
-      if (directory.split('/').includes('node_modules') && (await matchesLauncher(path))) continue;
+      // npm exec prepends its own package shim during bootstrap.
+      if (
+        bootstrap &&
+        directory.split('/').includes('node_modules') &&
+        (await launcherDigest(path))
+      )
+        continue;
       return path;
     } catch {
-      // continue the same executable search as the shell
+      // an unavailable entry cannot be invoked by name
     }
   }
 }
 
-async function matchesLauncher(path: string) {
-  const handle = await open(path, 'r');
+async function launcherDigest(path: string): Promise<string | undefined> {
   try {
-    const bytes = Buffer.alloc(header.length);
-    return (
-      (await handle.read(bytes, 0, bytes.length, 0)).bytesRead === bytes.length &&
-      bytes.equals(header)
-    );
-  } finally {
-    await handle.close();
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size < header.length || info.size > 1024 * 1024) return;
+      const bytes = Buffer.alloc(info.size + 1);
+      const { bytesRead } = await handle.read(bytes);
+      if (bytesRead === info.size && bytes.subarray(0, header.length).equals(header))
+        return createHash('sha256').update(bytes.subarray(0, bytesRead)).digest('hex');
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+async function discoverLauncher(searchPath: string | undefined, home: string) {
+  const digest = await launcherDigest(source);
+  if (!digest) return;
+  const directories = [
+    ...pathDirectories(searchPath).filter(
+      (directory) => !directory.split('/').includes('node_modules'),
+    ),
+    ...defaultLauncherDirectories(home),
+  ];
+  for (const directory of new Set(directories)) {
+    const path = resolve(directory, launcherName);
+    if ((await launcherDigest(path).catch(() => undefined)) === digest)
+      return { path, sha256: digest };
   }
 }
 
 export async function inspectCodexLauncher({
-  path: searchPath = process.env.PATH ?? '',
+  saved,
+  environment = process.env,
   home = homedir(),
-}: { path?: string; home?: string } = {}): Promise<
-  AgentSystemLifecycleFinding & { path?: string }
-> {
+  signal,
+}: {
+  saved?: CodexLauncherRecord;
+  environment?: Readonly<NodeJS.ProcessEnv>;
+  home?: string;
+  signal?: AbortSignal;
+} = {}): Promise<AgentSystemLifecycleFinding & { path?: string }> {
   const component = 'shell-launcher';
-  try {
-    const path = await commandOnPath(searchPath);
-    if (!path) {
-      for (const directory of defaultLauncherDirectories(home)) {
-        const installed = join(directory, 'agent-system');
-        try {
-          if (!(await stat(installed)).isFile()) continue;
-          await access(installed, constants.X_OK);
-          if (!(await matchesLauncher(installed))) continue;
-        } catch {
-          // A candidate that cannot be verified is not an installed launcher.
-          continue;
-        }
-        return {
-          component,
-          status: 'drift',
-          code: 'launcher-off-path',
-          message: `agent-system is installed at ${installed} but is not on this process's PATH.`,
-          remediation: `add ${directory} to PATH in the environment that starts Codex, then restart Codex.`,
-        };
-      }
-      return {
-        component,
-        status: 'drift',
-        code: 'launcher-missing',
-        message: 'agent-system is missing from PATH.',
-        remediation: 'add a user-owned bin directory to PATH, then ' + repair,
-      };
-    }
-    if (await matchesLauncher(path))
-      return { component, status: 'healthy', code: 'launcher-ready', message: path, path };
+  const drift = { component, status: 'drift' as const, remediation: repair };
+  const launcher = saved ?? (await discoverLauncher(environment.PATH, home).catch(() => undefined));
+  if (!launcher)
     return {
-      component,
-      status: 'drift',
-      code: 'launcher-shadowed',
-      message: `PATH selects a different executable at ${path}.`,
-      remediation: `put a user-owned bin directory first on PATH and ${repair}`,
+      ...drift,
+      code: 'launcher-missing',
+      message: 'no managed agent-system launcher found.',
     };
+
+  const { path, sha256 } = launcher;
+  if ((await launcherDigest(path).catch(() => undefined)) !== sha256)
+    return {
+      ...drift,
+      code: 'launcher-unverified',
+      message: `managed agent-system launcher is missing, changed, or unreadable at ${path}.`,
+    };
+  try {
+    await runFile(path, ['--version'], {
+      env: environment,
+      signal,
+      timeout: 5000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024,
+    });
   } catch {
     return {
-      component,
-      status: 'drift',
-      code: 'launcher-unverified',
-      message: 'could not verify the shell launcher.',
-      remediation: repair,
+      ...drift,
+      code: 'launcher-unusable',
+      path,
+      message: `could not run agent-system --version at ${path}.`,
+      remediation: `check Node and codex availability in this environment; if needed, ${repair}`,
     };
   }
+  return { component, status: 'healthy', code: 'launcher-ready', message: path, path };
 }
 
-async function installCodexLauncher(destination?: string) {
-  const current = await commandOnPath();
-  if (!destination && current && (await matchesLauncher(current))) return current;
+export async function codexLauncherLookup(
+  launcher: Awaited<ReturnType<typeof inspectCodexLauncher>>,
+  searchPath: string | undefined,
+  terminal: boolean,
+): Promise<AgentSystemLifecycleFinding[]> {
+  if (!terminal) {
+    const findings: AgentSystemLifecycleFinding[] = [
+      {
+        component: 'terminal-launcher',
+        status: 'skipped',
+        code: 'terminal-launcher-not-checked',
+        message:
+          'Terminal command lookup was not checked. Run command -v agent-system in your Terminal.',
+      },
+    ];
+    if (
+      launcher.status === 'healthy' &&
+      launcher.path &&
+      !pathDirectories(searchPath).some(
+        (directory) => resolve(directory, launcherName) === launcher.path,
+      )
+    )
+      findings.unshift({
+        component: 'shell-launcher-path',
+        status: 'skipped',
+        code: 'launcher-off-path',
+        message: `managed launcher runs at ${launcher.path} without being on the Codex process PATH.`,
+      });
+    return findings;
+  }
+
+  const component = 'terminal-launcher';
+  const path = await commandOnPath(searchPath);
+  if (!path)
+    return [
+      {
+        component,
+        status: 'warning',
+        code: 'terminal-launcher-missing',
+        message: 'the invoking environment PATH does not resolve agent-system by name.',
+        remediation:
+          'check command -v agent-system in your shell and add the launcher directory to PATH.',
+      },
+    ];
+  const installed = launcher.path && (await stat(launcher.path).catch(() => undefined));
+  const resolved = await stat(path).catch(() => undefined);
+  if (installed && resolved && installed.dev === resolved.dev && installed.ino === resolved.ino)
+    return [{ component, status: 'healthy', code: 'terminal-launcher-ready', message: path }];
+  if (!launcher.path)
+    return [
+      {
+        component,
+        status: 'skipped',
+        code: 'terminal-launcher-unverified',
+        message: `the invoking environment PATH resolves ${path}, but managed launcher health was not verified.`,
+      },
+    ];
+  return [
+    {
+      component,
+      status: 'warning',
+      code: 'launcher-shadowed',
+      message: `the invoking environment PATH resolves a different executable at ${path}.`,
+      remediation: `check command -v agent-system in your shell and put ${dirname(launcher.path)} first on PATH.`,
+    },
+  ];
+}
+
+async function installCodexLauncher(destination?: string, previous?: CodexLauncherRecord) {
+  if (!destination && previous) {
+    destination = dirname(previous.path);
+  }
+  const expectedDigest = await launcherDigest(source);
+  if (!expectedDigest) throw new Error('could not verify the packaged launcher.');
+  const current = await commandOnPath(process.env.PATH, true);
+  if (
+    !destination &&
+    current &&
+    (await launcherDigest(current).catch(() => undefined)) === expectedDigest
+  )
+    return { path: current, sha256: expectedDigest };
   let directory = destination && resolve(destination);
   if (directory && !(await suitable(directory)))
     throw new Error(
@@ -164,8 +275,12 @@ async function installCodexLauncher(destination?: string) {
         if (
           !info.isFile() ||
           info.uid !== process.getuid!() ||
-          info.size !== (await stat(prepared)).size ||
-          !(await existing.readFile()).equals(await readFile(prepared))
+          info.size > 1024 * 1024 ||
+          ![expectedDigest, previous?.path === target ? previous.sha256 : undefined].includes(
+            createHash('sha256')
+              .update(await existing.readFile())
+              .digest('hex'),
+          )
         ) {
           throw new Error(
             `destination already exists: ${target}. choose another directory with --destination.`,
@@ -180,28 +295,39 @@ async function installCodexLauncher(destination?: string) {
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
-  return target;
+  await access(target, constants.X_OK);
+  const sha256 = await launcherDigest(target);
+  if (
+    !sha256 ||
+    (sha256 !== expectedDigest && !(target === previous?.path && sha256 === previous.sha256))
+  )
+    throw new Error(`could not verify the installed launcher at ${target}.`);
+  return { path: target, sha256 };
 }
 
-/** launcher problems are recoverable after the workspace pointer has been saved. */
-export async function bindCodexLauncher(destination?: string) {
+/** launcher problems are recoverable without undoing workspace binding. */
+export async function bindCodexLauncher(destination?: string, previous?: CodexLauncherRecord) {
   try {
-    const path = await installCodexLauncher(destination);
-    const finding = await inspectCodexLauncher();
+    const record = await installCodexLauncher(destination, previous);
     return {
-      ...finding,
-      path,
-      ...(finding.status === 'healthy'
-        ? {}
-        : { remediation: `put ${dirname(path)} first on PATH.` }),
+      finding: {
+        component: 'shell-launcher',
+        status: 'healthy' as const,
+        code: 'launcher-ready',
+        message: record.path,
+        path: record.path,
+      },
+      record,
     };
   } catch (error) {
     return {
-      component: 'shell-launcher',
-      status: 'drift' as const,
-      code: 'launcher-install-failed',
-      message: error instanceof Error ? error.message : 'could not install the shell launcher.',
-      remediation: repair,
+      finding: {
+        component: 'shell-launcher',
+        status: 'drift' as const,
+        code: 'launcher-install-failed',
+        message: error instanceof Error ? error.message : 'could not install the shell launcher.',
+        remediation: repair,
+      },
     };
   }
 }

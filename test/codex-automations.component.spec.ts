@@ -17,6 +17,7 @@ import {
   mkdir,
   readFile,
   readdir,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -530,13 +531,50 @@ describe('agent/codex-automations', () => {
       ),
     );
     await reconcileCodexAutomationRetirements(pluginData, deps());
+    const priorPath = join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite');
+    await rename(priorPath, priorPath + '.backup');
+    await writeFile(priorPath, 'offline fixture', { mode: 0o600 });
+    await installCodexSetup(pluginData, undefined, deps());
     const created = await syncOne(deps(), 'replacement-native');
     assert.equal(created.nativeId, 'replacement-native');
     assert.equal((await inspect()).status, 'aligned');
+    await reconcileCodexAutomationRetirements(pluginData, deps());
+    assert.equal(
+      (await inspectCodexSetup(pluginData, undefined, { ...deps(), automationInputs: inputs() }))
+        .automations.status,
+      'aligned',
+    );
+    assert.equal(await readFile(priorPath, 'utf8'), 'offline fixture');
     assert.deepEqual(
       (await readCodexAutomations(codexHome)).map((item) => item.id),
       ['replacement-native'],
     );
+  });
+
+  it('should hand off empty bindings without depending on a former agent database', async () => {
+    await manifest('');
+    await reconcileCodexAutomationRetirements(pluginData, deps());
+    const original = await readCodexAutomationSnapshot(pluginData, deps());
+    for (const agentId of ['second', 'third']) {
+      const directory = join(root, agentId);
+      await mkdir(directory);
+      await writeFile(
+        join(directory, 'agent.yaml'),
+        `schema-version: 1\nagent: {id: ${agentId}}\nautomations: []\n`,
+      );
+      await bindCodexWorkspace(pluginData, directory);
+      if (agentId === 'third') await sqliteAgentFixture(pluginData, agentId);
+      await reconcileCodexAutomationRetirements(pluginData, deps());
+      assert.equal((await inspect()).status, 'aligned');
+    }
+    await assert.rejects(readFile(join(storage.sqliteInstallation.agentRoot, 'second.sqlite')), {
+      code: 'ENOENT',
+    });
+    await assert.rejects(
+      original.writeLedger(original.ledger),
+      rejectsCode('automation-journal-busy'),
+    );
+    assert.equal((await inspect()).status, 'aligned');
   });
 
   it('should isolate damaged payloads belonging to another codex installation', async () => {
@@ -1123,6 +1161,9 @@ describe('agent/codex-automations', () => {
       await rm(join(codexHome, 'automations', id!, 'automation.toml'));
       await acknowledgeCodexAutomation(pluginData, next.digest, undefined, dependencies);
     }
+    const previousPath = join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite');
+    await rename(previousPath, previousPath + '.backup');
+    await writeFile(previousPath, 'offline fixture', { mode: 0o600 });
     const rebound = await inspectCodexAutomations(pluginData, inputs(), dependencies);
     assert.equal(rebound.status, 'aligned');
     assert.deepEqual(rebound.actions, []);

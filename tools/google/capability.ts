@@ -1,4 +1,5 @@
 import type { AgentSystemCapability } from '../../api/capability.ts';
+import { bindInstallationStore, type RuntimeStorageOptions } from '../../agent/storage/backend.ts';
 import AgentSystemToolError from '../../api/error.ts';
 import {
   excludedToolExecutableDirectories,
@@ -17,7 +18,7 @@ import { googleCredentials } from './credentials.ts';
 import GoogleStore from './store.ts';
 import createGoogleTool from './tool.ts';
 
-export interface GoogleCapabilityDependencies {
+export interface GoogleCapabilityDependencies extends RuntimeStorageOptions {
   runCli: AgentSystemCliRunner;
   baseEnvironment: Readonly<NodeJS.ProcessEnv>;
   currentUid?: number;
@@ -37,6 +38,7 @@ export default function createGoogleCapability(
   const store = new GoogleStore(
     dependencies.privateStateRoot,
     client,
+    () => bindInstallationStore(dependencies),
     dependencies.currentUid,
     dependencies.baseEnvironment.GOG_HOME,
   );
@@ -208,7 +210,7 @@ export default function createGoogleCapability(
                 : 'google-install-failed',
               error instanceof AgentSystemToolError
                 ? error.message
-                : 'Google installation failed; private state was not activated.',
+                : 'Google installation could not finish. Check Agent System storage and GoG home permissions, then retry install.',
             );
           }
         },

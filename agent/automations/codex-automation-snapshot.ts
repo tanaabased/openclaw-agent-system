@@ -1,11 +1,18 @@
 import { isOpenClawLedger } from './automation-store.ts';
 import { realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { Value } from 'typebox/value';
-import codexStorageLocation, { codexPickupStore } from '../storage/codex-storage.ts';
+import codexStorageLocation, {
+  canonicalCodexHome,
+  codexPickupStore,
+} from '../storage/codex-storage.ts';
 import automationLedgerStorage from '../storage/automation-backend.ts';
-import { bindStorage, listAgentStores } from '../storage/backend.ts';
+import { bindStorage } from '../storage/backend.ts';
+import {
+  codexScheduleStores,
+  requireCurrentStorage,
+  verifiedEmptyScheduleOwner,
+} from '../storage/storage-lifecycle.ts';
 import {
   issuePickupAutomationId,
   issuePickupConfigurationCode,
@@ -39,6 +46,13 @@ export interface CodexAutomationDependencies {
   intake?: CodexIntakeDependencies;
 }
 
+function hasSchedules(ledger: Ledger) {
+  return (
+    !!ledger.pending ||
+    [...ledger.records, ...(ledger.retired ?? [])].some((record) => !record.retired)
+  );
+}
+
 export async function readCodexAutomationSnapshot(
   pluginData: string,
   dependencies: CodexAutomationDependencies,
@@ -46,13 +60,7 @@ export async function readCodexAutomationSnapshot(
   const inspection = await (dependencies.inspectBinding ?? inspectCodexWorkspaceBinding)(
     pluginData,
   );
-  const requestedHome = resolve(
-    dependencies.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'),
-  );
-  const codexHome = await realpath(requestedHome).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return requestedHome;
-    throw error;
-  });
+  const codexHome = await canonicalCodexHome(dependencies.codexHome);
   const root = resolve(pluginData);
   if (
     inspection.status !== 'bound' ||
@@ -67,7 +75,8 @@ export async function readCodexAutomationSnapshot(
     location,
     bound.manifest.storage?.backend,
   );
-  await installation.checkCodexScheduleCutover();
+  const shared = await requireCurrentStorage(installation);
+  const current = await requireCurrentStorage(agent);
   const retained: { ledger: Ledger; agent: typeof agent }[] = [];
   const currentScope = automationHash({
     runtime: 'codex',
@@ -75,7 +84,12 @@ export async function readCodexAutomationSnapshot(
     workspaceDir: inspection.preview.workspaceDir,
     agentId: bound.manifest.agent.id,
   });
-  for await (const owner of listAgentStores(location)) {
+  const savedOwner =
+    shared.status === 'healthy' ? await installation.readScheduleOwner(codexHome) : undefined;
+  const currentAgent = bound.manifest.agent.id;
+  for await (const owner of codexScheduleStores(location, savedOwner?.agentId, currentAgent)) {
+    if (owner.agentId === currentAgent && current.code === 'agent-storage-missing') continue;
+    if (owner.agentId !== currentAgent) await requireCurrentStorage(owner.agent);
     const headers = await owner.agent.listScheduleOwners();
     for (const { scope, savedScope, version, codexHome: home, workspace, agentId } of headers) {
       const header = {
@@ -112,8 +126,7 @@ export async function readCodexAutomationSnapshot(
         value.binding?.codexHome === codexHome &&
         (value.binding.workspace !== inspection.preview.workspaceDir ||
           value.binding.agentId !== bound.manifest.agent.id) &&
-        (value.pending ||
-          [...value.records, ...(value.retired ?? [])].some((record) => !record.retired))
+        hasSchedules(value)
       )
         retained.push({ ledger: value, agent: owner.agent });
     }
@@ -146,6 +159,7 @@ export async function readCodexAutomationSnapshot(
     throw new CodexAutomationError('automation-ownership-invalid');
   }
   const expected = structuredClone(ledger);
+  const owner = { scope: codexHome, revision: savedOwner?.revision ?? 0 };
   const pickupStore = () => codexPickupStore(pluginData, bound.manifest);
   let jobs: ResolvedAutomation[] = [];
   let policyBlocker: string | undefined;
@@ -182,7 +196,32 @@ export async function readCodexAutomationSnapshot(
     codexHome,
     scope,
     agentStorage,
-    writeLedger: (next: Ledger) => storage.write(next, expected),
+    confirmOwner: async () => {
+      if (shared.status !== 'healthy' || rebound) return;
+      const agentId = hasSchedules(ledger) ? currentAgent : verifiedEmptyScheduleOwner;
+      // Sync also fences a writer from a previous empty binding, even when both have no jobs.
+      if (agentId === verifiedEmptyScheduleOwner || savedOwner?.agentId !== agentId)
+        await installation.saveScheduleOwner({ ...owner, agentId });
+    },
+    writeLedger: async (next: Ledger) => {
+      const active = hasSchedules(next);
+      let agentId: string | null = active ? currentAgent : verifiedEmptyScheduleOwner;
+      if (rebound && (active || retained.length > 1)) {
+        // Keep incomplete discovery until the last former owner's work is verified.
+        agentId =
+          savedOwner?.agentId === verifiedEmptyScheduleOwner
+            ? currentAgent
+            : (savedOwner?.agentId ?? null);
+      } else if (rebound) {
+        const currentLedger = await automationLedgerStorage('codex', currentScope, agent).read();
+        if (
+          currentLedger !== undefined &&
+          hasSchedules(validateCodexLedger(currentLedger, currentScope, currentAgent))
+        )
+          agentId = currentAgent;
+      }
+      await agentStorage.saveAutomationLedger('codex', next, expected, { ...owner, agentId });
+    },
     ledger,
     root,
     dependencies,

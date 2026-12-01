@@ -166,10 +166,7 @@ directory. Keep the file private (`0600`). For example, to change the default
 }
 ```
 
-On upgrade, bind the workspace and run Install. Install removes the legacy
-`storage` and `onePassword` settings from this file and preserves cleanup
-settings and existing SQLite data. SQLite needs no credential. For declared
-1Password resources, enroll the bound workspace through Install. Rebinding
+For declared 1Password resources, enroll the bound workspace through Install. Rebinding
 requires the new workspace's own enrollment. You can remove the retired
 installation token from the OS credential store or revoke it in 1Password
 if it has no other users.

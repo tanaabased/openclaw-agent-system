@@ -166,7 +166,7 @@ export default class SetupLifecycleService {
           error.rawMessage,
           error.cause === undefined ? undefined : { cause: error.cause },
           error.providerDiagnostic,
-          error.stepId,
+          error.stepId ?? step.id,
           {
             outcomes: [...outcomes],
             warnings: [],

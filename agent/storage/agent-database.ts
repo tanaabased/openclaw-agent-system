@@ -20,11 +20,8 @@ import {
 } from './recovery-rows.ts';
 import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
 import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
-import { draftSchema, type ReplyDraft } from '../tasks/feedback/reply-store.ts';
-import {
-  notificationResetSchema,
-  type NotificationResetRecord,
-} from '../notification-reset-state.ts';
+import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
+import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import {
   intakeRecordRow,
@@ -46,7 +43,6 @@ import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts
 import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts';
 import { threadRecordFromRow, validThreadRecord } from '../automations/automation-threads.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
-import { isOpenClawLedger } from '../automations/automation-store.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
 import { pickupDispatchScope, type DispatchEnvelope } from './dispatch-backend.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
@@ -56,11 +52,7 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import {
-  replyPublicationKey,
-  replyPublicationReserved,
-  stageReplyPublications,
-} from './reply-publication.ts';
+import { replyPublicationKey, replyPublicationReserved } from './reply-publication.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
@@ -69,11 +61,6 @@ import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
 import { migrateSync } from 'drizzle-orm/sqlite-core';
-import {
-  validCodexScheduleOwner,
-  validateCodexLedger,
-  type Ledger,
-} from '../automations/codex-automation-ledger.ts';
 
 import ensurePrivateStateDirectories, {
   assertPrivateDirectory,
@@ -81,7 +68,8 @@ import ensurePrivateStateDirectories, {
 import packageMetadata from '../../package.json' with { type: 'json' };
 import * as agentTables from './schema.ts';
 import * as installationTables from './installation-schema.ts';
-import sqliteRecords, { migrationPayloadColumn } from './sqlite-records.ts';
+import sqliteRecords from './sqlite-records.ts';
+import { launcherTableStatement, sqliteMigrationPlan } from './sqlite-migrations.ts';
 import type { AgentRows, InstallationRows } from './workflow-records.ts';
 import {
   automationThreads,
@@ -102,14 +90,13 @@ import {
 } from './schema.ts';
 import {
   assignmentClaims,
+  codexLaunchers,
+  codexScheduleOwners,
   instances,
   managedRepositories,
   sidebarPlacements,
 } from './installation-schema.ts';
-import {
-  assignmentClaimSchema,
-  type AssignmentClaimState,
-} from '../tasks/dispatch/assignment-claim-store.ts';
+import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
 import type {
   BoundStorage,
   SidebarPlacementChange,
@@ -129,23 +116,15 @@ function checkAutomationThreads(client: DatabaseSync) {
   const db = drizzle({ client });
   const table = automationThreads;
   // Decode JSON after reading scope and key so a malformed row remains identifiable.
-  const data = sql<string>`${sql.identifier(migrationPayloadColumn(client, 'automation_threads'))}`;
-  const extracted = client
-    .prepare("SELECT 1 FROM pragma_table_info('automation_threads') WHERE name='phase'")
-    .get();
-  const rows: (
-    | { scope: string; id: string; data: string }
-    | (Omit<AgentRows['automationThreads'], 'data'> & { data: string })
-  )[] = extracted
-    ? db
-        .select({ ...getTableColumns(table), data })
-        .from(table)
-        .all()
-    : db.select({ scope: table.scope, id: table.id, data }).from(table).all();
+  const data = sql<string>`${table.data}`;
+  const rows = db
+    .select({ ...getTableColumns(table), data })
+    .from(table)
+    .all();
   for (const row of rows) {
     try {
       const payload = JSON.parse(row.data);
-      const record = 'phase' in row ? threadRecordFromRow({ ...row, data: payload }) : payload;
+      const record = threadRecordFromRow({ ...row, data: payload });
       if (validThreadRecord(record) && record.key === row.id) continue;
     } catch {
       // Preserve the failing key when decoding fails.
@@ -158,131 +137,61 @@ function checkAutomationThreads(client: DatabaseSync) {
   }
 }
 
-/** Inspect the same per-conversation collection as DirectEntryStore, on either side of batch 3. */
+/** Inspect the same per-conversation collection as DirectEntryStore. */
 function checkDirectEntries(client: DatabaseSync) {
   const { scope, kind, id } = directEntries;
-  drizzle({ client }).transaction((tx) => {
-    const rawData = sql<string>`${sql.identifier(migrationPayloadColumn(client, 'direct_entries'))}`;
-    const extracted = client
-      .prepare(
-        "SELECT 1 FROM pragma_table_info('direct_entries') WHERE name='implementation_target'",
-      )
-      .get();
-    for (const group of tx.selectDistinct({ scope, kind }).from(directEntries).all()) {
-      const key = and(eq(scope, group.scope), eq(kind, group.kind));
-      // Decode JSON after reading the key so malformed payloads retain an actionable diagnostic.
-      const rows: (
-        { id: string; data: string } | (Omit<AgentRows['directEntries'], 'data'> & { data: string })
-      )[] = extracted
-        ? tx
-            .select({ ...getTableColumns(directEntries), data: rawData })
-            .from(directEntries)
-            .where(key)
-            .orderBy(id)
-            .all()
-        : tx.select({ id, data: rawData }).from(directEntries).where(key).orderBy(id).all();
-      function invalid(rowId: string, field: string): never {
-        throw new AgentSystemLifecycleError(
-          'agent-storage',
-          group.kind + '-state-invalid',
-          `direct_entries (scope=${group.scope}, kind=${group.kind}, id=${rowId}) has invalid ${field}`,
-        );
-      }
-      const schema =
-        group.kind === 'implementation' ? implementationEntriesSchema : retirementEntriesSchema;
-      const entries = rows.map((row) => {
-        if (group.kind !== 'implementation' && group.kind !== 'native-retirement')
-          invalid(row.id, 'kind');
-        let payload;
-        try {
-          payload = JSON.parse(row.data);
-        } catch {
-          return invalid(row.id, 'JSON');
-        }
-        const identity = group.kind === 'implementation' ? 'id' : 'digest';
-        if (!('implementationTarget' in row)) {
-          if (payload?.[identity] !== row.id) invalid(row.id, identity);
-          return payload;
-        }
-        try {
-          return directValue({ ...row, data: payload });
-        } catch {
-          const retained = group.kind === 'implementation' ? 'checkout' : 'source';
-          return invalid(row.id, payload?.[retained] === undefined ? retained : 'stored columns');
-        }
-      });
-      if (!Value.Check(schema, entries)) {
-        const error = Value.Errors(schema, entries)[0]!;
-        const [, index, ...path] = error.instancePath.split('/');
-        if (error.keyword === 'required') path.push(...error.params.requiredProperties);
-        if (error.keyword === 'maxItems')
-          invalid(
-            rows[error.params.limit]!.id,
-            `entry count (maximum ${error.params.limit} per scope and kind)`,
-          );
-        invalid(rows[Number(index) || 0]!.id, path.join('.') || error.keyword);
-      }
+  const db = drizzle({ client });
+  const rawData = sql<string>`${directEntries.data}`;
+  for (const group of db.selectDistinct({ scope, kind }).from(directEntries).all()) {
+    const key = and(eq(scope, group.scope), eq(kind, group.kind));
+    // Decode JSON after reading the key so malformed payloads retain an actionable diagnostic.
+    const rows = db
+      .select({ ...getTableColumns(directEntries), data: rawData })
+      .from(directEntries)
+      .where(key)
+      .orderBy(id)
+      .all();
+    function invalid(rowId: string, field: string): never {
+      throw new AgentSystemLifecycleError(
+        'agent-storage',
+        group.kind + '-state-invalid',
+        `direct_entries (scope=${group.scope}, kind=${group.kind}, id=${rowId}) has invalid ${field}`,
+      );
     }
-  });
-}
-
-// Check the complete legacy records before splitting them. The runtime validators also cover
-// retained receipts and recovery payloads that SQLite would otherwise copy without inspecting.
-function checkRecoveryMigration(client: DatabaseSync, pending: readonly { name: string }[]) {
-  function check(
-    table: 'reply_drafts' | 'notification_resets' | 'assignment_claims',
-    code: string,
-    valid: (row: Record<string, unknown>, value: unknown) => boolean,
-  ) {
-    if (!client.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))
-      return;
-    for (const row of client.prepare(`SELECT * FROM ${table}`).iterate()) {
-      let value: unknown;
+    const schema =
+      group.kind === 'implementation' ? implementationEntriesSchema : retirementEntriesSchema;
+    const entries = rows.map((row) => {
+      if (group.kind !== 'implementation' && group.kind !== 'native-retirement')
+        invalid(row.id, 'kind');
+      let payload;
       try {
-        value = JSON.parse(String(row.value));
+        payload = JSON.parse(row.data);
       } catch {
-        value = undefined;
+        return invalid(row.id, 'JSON');
       }
-      if (!valid(row, value))
-        throw new AgentSystemLifecycleError(
-          table === 'assignment_claims' ? 'agent-system-storage' : 'agent-storage',
-          code,
-          `invalid legacy ${table} record (${[row.scope && 'scope=' + row.scope, row.id && 'id=' + row.id].filter(Boolean).join(', ')})`,
+      try {
+        return directValue({ ...row, data: payload });
+      } catch {
+        const retained = group.kind === 'implementation' ? 'checkout' : 'source';
+        return invalid(row.id, payload?.[retained] === undefined ? retained : 'stored columns');
+      }
+    });
+    if (!Value.Check(schema, entries)) {
+      const error = Value.Errors(schema, entries)[0]!;
+      const [, index, ...path] = error.instancePath.split('/');
+      if (error.keyword === 'required') path.push(...error.params.requiredProperties);
+      if (error.keyword === 'maxItems')
+        invalid(
+          rows[error.params.limit]!.id,
+          `entry count (maximum ${error.params.limit} per scope and kind)`,
         );
+      invalid(rows[Number(index) || 0]!.id, path.join('.') || error.keyword);
     }
   }
-  if (pending.some((m) => m.name.endsWith('_extract-replies-and-notification-resets'))) {
-    check(
-      'reply_drafts',
-      'reply-state-invalid',
-      (row, value) => Value.Check(draftSchema, value) && value.id === row.id,
-    );
-    check(
-      'notification_resets',
-      'notification-reset-state-invalid',
-      (row, value) => Value.Check(notificationResetSchema, value) && value.scope === row.scope,
-    );
-  }
-  if (pending.some((m) => m.name.endsWith('_extract-assignment-claims')))
-    check(
-      'assignment_claims',
-      'assignment-claim-state-invalid',
-      (row, value) =>
-        Value.Check(assignmentClaimSchema, value) && /^[a-f0-9]{64}$/.test(String(row.id)),
-    );
-}
-
-function hasMigrationHistory(client: DatabaseSync) {
-  return !!(
-    client
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__drizzle_migrations'")
-      .get() && client.prepare('SELECT 1 FROM __drizzle_migrations LIMIT 1').get()
-  );
 }
 
 const restoreScheduleSource =
   'Restore the matching agent-system.sqlite from backup before running Install.';
-const retireSchedulesMigration = '20261130020651_retire-installation-schedules';
 
 class SqliteDatabase {
   readonly path: string;
@@ -292,13 +201,12 @@ class SqliteDatabase {
     private readonly filename: string,
     private readonly component: 'agent-storage' | 'agent-system-storage',
     private readonly migrationsFolder: string,
-    private readonly prepareMigration?: (pending: string[], client: DatabaseSync) => Promise<void>,
-    private readonly transferSchedules?: (client: DatabaseSync) => Promise<void>,
+    private readonly verifyFresh?: () => Promise<void>,
   ) {
     this.path = join(root, filename);
   }
 
-  /** Normal clients open an installed database; only Install creates it. */
+  /** Routine record operations never create a database. */
   protected async use<T>(
     readOnly: boolean,
     operation: (db: ReturnType<typeof drizzle>) => T | Promise<T>,
@@ -362,100 +270,56 @@ class SqliteDatabase {
     }
   }
 
-  private pendingMigrations(client: DatabaseSync) {
-    const migrations = readMigrationFiles({ migrationsFolder: this.migrationsFolder });
-    if (!migrations.length) throw new Error('no packaged migrations in ' + this.migrationsFolder);
-    const journal = client
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '__drizzle_migrations'")
-      .get();
-    const packaged = new Map(migrations.map(({ name, hash }) => [name, hash]));
-    const applied = new Set<string>();
-    if (journal) {
-      for (const { name, hash } of client
-        .prepare('SELECT name, hash FROM __drizzle_migrations')
-        .all()) {
-        if (typeof name !== 'string' || !packaged.has(name))
-          throw new AgentSystemLifecycleError(
-            this.component,
-            this.component + '-unknown-migration',
-            'unknown applied migration ' +
-              String(name) +
-              '; use an Agent System version that includes it',
-          );
-        if (hash !== packaged.get(name))
-          throw new AgentSystemLifecycleError(
-            this.component,
-            this.component + '-checksum-mismatch',
-            'migration checksum mismatch for ' + name,
-          );
-        applied.add(name);
-      }
-    }
-    return migrations.filter((migration) => !applied.has(migration.name));
+  protected migrations() {
+    return readMigrationFiles({ migrationsFolder: this.migrationsFolder });
+  }
+
+  protected migrationPlan(client: DatabaseSync, migrations = this.migrations()) {
+    return sqliteMigrationPlan(client, migrations, this.component);
   }
 
   private checkWorkflowRecords(client: DatabaseSync) {
     if (this.component !== 'agent-storage') return;
-    const tables = new Set(
-      client
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
-        .all()
-        .map(({ name }) => name),
-    );
-    if (tables.has('automation_registrations')) {
-      const orphan = client
-        .prepare(
-          'SELECT scope, id FROM automation_registrations r ' +
-            (tables.has('automation_state')
-              ? 'WHERE NOT EXISTS (SELECT 1 FROM automation_state h WHERE h.scope = r.scope) '
-              : '') +
-            'LIMIT 1',
-        )
-        .get();
-      if (orphan)
-        throw new AgentSystemLifecycleError(
-          this.component,
-          'automation-ownership-invalid',
-          'automation registration ' +
-            orphan.id +
-            ' has no schedule owner in scope ' +
-            orphan.scope,
-        );
-    }
-    if (tables.has('automation_threads')) checkAutomationThreads(client);
-    if (tables.has('direct_entries')) checkDirectEntries(client);
+    const orphan = client
+      .prepare(
+        'SELECT scope, id FROM automation_registrations r ' +
+          'WHERE NOT EXISTS (SELECT 1 FROM automation_state h WHERE h.scope = r.scope) LIMIT 1',
+      )
+      .get();
+    if (orphan)
+      throw new AgentSystemLifecycleError(
+        this.component,
+        'automation-ownership-invalid',
+        'automation registration ' + orphan.id + ' has no schedule owner in scope ' + orphan.scope,
+      );
+    checkAutomationThreads(client);
+    checkDirectEntries(client);
     for (const family of ['intake', 'dispatch'] as const) {
       const records = family + '_records';
       const headers = family + '_state';
-      // The first migration created record tables only. They can catch up while empty.
-      if (!tables.has(records) && !tables.has(headers)) continue;
       // OpenClaw pickup prefixes the SQL key while the header retains the original scope.
       const prefix = family === 'dispatch' ? pickupDispatchScope('') : '';
-      const headerData = migrationPayloadColumn(client, headers);
-      const recordData = migrationPayloadColumn(client, records);
-      const invalid = tables.has(headers)
-        ? client
-            .prepare(
-              `
-            SELECT scope FROM ${headers}
-            WHERE CASE WHEN json_valid(${headerData}) THEN
-              json_type(${headerData}, '$.scope') IS NOT 'text'
-              OR json_extract(${headerData}, '$.scope') IS NOT CASE
-                WHEN instr(scope, :prefix) = 1 THEN substr(scope, length(:prefix) + 1)
-                ELSE scope END
-            ELSE 1 END
-            UNION ALL
-            SELECT scope FROM ${records} AS r
-            WHERE NOT EXISTS (SELECT 1 FROM ${headers} AS h WHERE h.scope = r.scope)
-               OR CASE WHEN json_valid(r.${recordData}) THEN
-                 json_type(r.${recordData}, '$.id') IS NOT 'text' OR json_extract(r.${recordData}, '$.id') IS NOT id
-                 OR (:intake AND (json_type(r.${recordData}, '$.scope') IS NOT 'text'
-                                  OR json_extract(r.${recordData}, '$.scope') IS NOT scope))
-               ELSE 1 END
-            LIMIT 1`,
-            )
-            .get({ prefix, intake: Number(family === 'intake') })
-        : client.prepare(`SELECT scope FROM ${records} LIMIT 1`).get();
+      const invalid = client
+        .prepare(
+          `
+        SELECT scope FROM ${headers}
+        WHERE CASE WHEN json_valid(data) THEN
+          json_type(data, '$.scope') IS NOT 'text'
+          OR json_extract(data, '$.scope') IS NOT CASE
+            WHEN instr(scope, :prefix) = 1 THEN substr(scope, length(:prefix) + 1)
+            ELSE scope END
+        ELSE 1 END
+        UNION ALL
+        SELECT scope FROM ${records} AS r
+        WHERE NOT EXISTS (SELECT 1 FROM ${headers} AS h WHERE h.scope = r.scope)
+           OR CASE WHEN json_valid(r.data) THEN
+             json_type(r.data, '$.id') IS NOT 'text' OR json_extract(r.data, '$.id') IS NOT id
+             OR (:intake AND (json_type(r.data, '$.scope') IS NOT 'text'
+                              OR json_extract(r.data, '$.scope') IS NOT scope))
+           ELSE 1 END
+        LIMIT 1`,
+        )
+        .get({ prefix, intake: Number(family === 'intake') });
       if (invalid) {
         const code = family + '-state-invalid';
         throw new AgentSystemLifecycleError(
@@ -467,7 +331,7 @@ class SqliteDatabase {
     }
   }
 
-  async inspect(): Promise<AgentSystemLifecycleFinding> {
+  async inspect(migrationOnly = false): Promise<AgentSystemLifecycleFinding> {
     const component = this.component;
     const remediation = 'run Agent System install';
     try {
@@ -477,6 +341,7 @@ class SqliteDatabase {
         connection = await this.connect(false, true);
       } catch (error) {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
+        await this.verifyFresh?.();
         return {
           component,
           code: component + '-missing',
@@ -487,14 +352,16 @@ class SqliteDatabase {
       }
       const client = connection.db.$client;
       try {
-        const pending = this.pendingMigrations(client);
-        this.checkWorkflowRecords(client);
-        checkRecoveryMigration(client, pending);
+        client.exec('BEGIN');
+        const { kind, pending } = this.migrationPlan(client);
+        if (kind === 'fresh') await this.verifyFresh?.();
+        else if (!migrationOnly && !pending.length) this.checkWorkflowRecords(client);
         if (pending.length)
           return {
             component,
             code: component + '-migrations-pending',
             status: 'drift',
+            storageMigration: { database: this.filename, pending: pending.map(({ name }) => name) },
             message:
               '`' +
               this.filename +
@@ -531,39 +398,46 @@ class SqliteDatabase {
     }
   }
 
-  async install(): Promise<AgentSystemLifecycleOutcome> {
+  protected async createConnection() {
     await ensurePrivateStateDirectories({
       directories: [this.root],
       currentUid: process.getuid?.(),
       label: 'agent storage',
     });
-    const { db, empty } = await this.connect(true);
+    return this.connect(true);
+  }
+
+  async install(): Promise<AgentSystemLifecycleOutcome> {
+    if (this.verifyFresh) {
+      const missing = await lstat(this.path).then(
+        () => false,
+        (error: unknown) => {
+          if (nodeErrorCode(error) !== 'ENOENT') throw error;
+          return true;
+        },
+      );
+      if (missing) await this.verifyFresh();
+    }
+    const { db, empty } = await this.createConnection();
     try {
-      const pending = this.pendingMigrations(db.$client);
-      if (pending.length) {
-        // Keep legacy writers and competing installers out until the source tables are retired.
-        db.$client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
-        const remaining = this.pendingMigrations(db.$client);
-        this.checkWorkflowRecords(db.$client);
-        checkRecoveryMigration(db.$client, remaining);
-        await this.prepareMigration?.(
-          remaining.map((m) => m.name),
-          db.$client,
-        );
-        const migrations = readMigrationFiles({ migrationsFolder: this.migrationsFolder });
-        if (this.transferSchedules && remaining.some((m) => m.name === retireSchedulesMigration)) {
-          const cut = migrations.findIndex((m) => m.name === retireSchedulesMigration);
-          migrateSync(migrations.slice(0, cut), db._.session);
-          await this.transferSchedules(db.$client);
-        }
-        if (remaining.length) migrateSync(migrations, db._.session);
-      } else this.checkWorkflowRecords(db.$client);
+      const client = db.$client;
+      const migrations = this.migrations();
+      // Read the journal and schema from one snapshot while another installer may commit.
+      const before = db.transaction(() => this.migrationPlan(client, migrations));
+      if (before.pending.length) {
+        // Keep competing installers out between rechecking history and running Drizzle.
+        client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
+      }
+      const plan = before.pending.length ? this.migrationPlan(client, migrations) : before;
+      if (plan.kind === 'fresh') await this.verifyFresh?.();
+      if (plan.pending.length) migrateSync(migrations, db._.session);
+      db.transaction(() => this.checkWorkflowRecords(client));
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,
         code: this.component + '-ready',
         status: changes ? (empty ? 'created' : 'updated') : 'unchanged',
-        message: '`' + this.filename + '` is ready',
+        message: '`' + this.filename + (changes && !empty ? '` updated' : '` is ready'),
       };
     } finally {
       db.$client.close();
@@ -575,24 +449,9 @@ type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof autom
 type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
-function readRegistrationRows(
-  tx: Transaction,
-  scope: string,
-  nativeId?: string,
-  ordered = true,
-  payloadColumn: 'value' | 'data' = 'data',
-) {
-  // A shared-installation catch-up can encounter an agent at the batch 1 schema.
-  const columns = getTableColumns(automationRegistrations);
+function readRegistrationRows(tx: Transaction, scope: string, nativeId?: string) {
   return tx
-    .select({
-      ...columns,
-      data:
-        payloadColumn === 'data'
-          ? columns.data
-          : sql`${sql.identifier(payloadColumn)}`.mapWith(columns.data),
-      position: ordered ? columns.position : sql<number>`rowid`,
-    })
+    .select()
     .from(automationRegistrations)
     .where(
       and(
@@ -600,7 +459,7 @@ function readRegistrationRows(
         nativeId === undefined ? undefined : eq(automationRegistrations.nativeId, nativeId),
       ),
     )
-    .orderBy(ordered ? columns.position : sql`rowid`)
+    .orderBy(automationRegistrations.position)
     .all();
 }
 
@@ -720,6 +579,35 @@ function saveResetResources(tx: Transaction, record: NotificationResetRecord) {
     .run();
 }
 
+// Compare the discovery snapshot before changing its owner. A concurrent write by
+// the outgoing agent must be seen before the incoming agent can finish its handoff.
+function advanceScheduleOwner(
+  client: DatabaseSync,
+  database: 'main' | 'installation',
+  owner: InstallationRows['codexScheduleOwners'],
+) {
+  assertPrivateStateLocksHeld();
+  const table = database + '.codex_schedule_owners';
+  const { scope, agentId, revision } = owner;
+  const result =
+    revision === 0
+      ? client
+          .prepare(
+            'INSERT INTO ' +
+              table +
+              ' (scope, agent_id, revision) VALUES (?, ?, 1) ON CONFLICT(scope) DO NOTHING',
+          )
+          .run(scope, agentId)
+      : client
+          .prepare(
+            'UPDATE ' +
+              table +
+              ' SET agent_id = ?, revision = revision + 1 WHERE scope = ? AND revision = ?',
+          )
+          .run(agentId, scope, revision);
+  if (result.changes !== 1) throw new CodexAutomationError('automation-journal-busy');
+}
+
 class SqliteAgentStore extends SqliteDatabase {
   constructor(
     location: SqliteInstallation,
@@ -742,6 +630,7 @@ class SqliteAgentStore extends SqliteDatabase {
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
+    owner?: InstallationRows['codexScheduleOwners'],
   ) {
     const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
     const { records: before, ...expectedHeader } = expected;
@@ -749,10 +638,12 @@ class SqliteAgentStore extends SqliteDatabase {
     const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
     if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
       throw new ErrorType('automation-ownership-invalid');
-    return this.use(false, (db) =>
+    return this.use(false, async (db) => {
+      if (owner) await this.shared.attach(db.$client);
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
+          if (owner) advanceScheduleOwner(db.$client, 'installation', owner);
           const current = readScheduleHeader(tx, scope);
           const stored = readRegistrationRows(tx, scope);
           const saved = stored.map(registrationRecord);
@@ -797,8 +688,8 @@ class SqliteAgentStore extends SqliteDatabase {
             .run();
         },
         { behavior: 'immediate' },
-      ),
-    );
+      );
+    });
   }
 
   listScheduleOwners() {
@@ -822,143 +713,30 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  async importSchedule(source: ReturnType<typeof drizzle>, scope: string, agentId: string) {
-    const header = source
-      .select()
-      .from(automationState)
-      .where(eq(automationState.scope, scope))
-      .get();
-    if (!header) throw new Error('missing schedule header in ' + scope);
-    const records = source.transaction((tx) => readRegistrationRows(tx, scope));
-    const expected = { ...scheduleHeader(header), records: records.map(registrationRecord) };
-    if (!expected.binding || !validCodexScheduleOwner(expected, scope, agentId))
-      throw new Error('invalid Codex schedule owner for ' + scope);
-    validateCodexLedger(expected, scope, agentId);
-    await this.use(false, (db) =>
-      db.transaction(
-        (tx) => {
-          const current = readScheduleHeader(tx, scope);
-          if (current && (!current.binding || !validCodexScheduleOwner(current, scope, agentId)))
-            throw new Error('conflicting destination schedule owner for ' + scope);
-          if (
-            !current &&
-            tx
-              .select({ id: automationRegistrations.id })
-              .from(automationRegistrations)
-              .where(eq(automationRegistrations.scope, scope))
-              .limit(1)
-              .get()
-          )
-            throw new Error('destination registrations have no schedule owner for ' + scope);
-          tx.delete(automationRegistrations).where(eq(automationRegistrations.scope, scope)).run();
-          for (const row of records) tx.insert(automationRegistrations).values(row).run();
-          tx.insert(automationState)
-            .values(header)
-            .onConflictDoUpdate({ target: automationState.scope, set: header })
-            .run();
-          const actual = readScheduleLedger(tx, scope);
-          if (!isDeepStrictEqual(actual, expected))
-            throw new Error('schedule transfer verification failed for ' + scope);
-        },
-        { behavior: 'immediate' },
-      ),
-    );
-  }
-
   workflowLockPath(family: AgentLockFamily, scope: string) {
     return agentWorkflowLockPath(this.path, family, scope);
-  }
-
-  async stageReplyMigration(shared: DatabaseSync) {
-    return this.use(true, (db) => stageReplyPublications(shared, db.$client));
   }
 
   async requireNoCodexScheduleOwner() {
     await this.use(true, (db) => {
       const client = db.$client;
-      const columns = client
-        .prepare("SELECT name FROM pragma_table_info('automation_state')")
-        .all();
-      if (!columns.length) return;
-      const binding = columns.some((c) => c.name === 'agent_id')
-        ? 'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL'
-        : 'json_type(' +
-          migrationPayloadColumn(client, 'automation_state') +
-          ", '$.binding') IS NOT NULL";
-      const owner = client
-        .prepare('SELECT scope FROM automation_state WHERE ' + binding + ' LIMIT 1')
-        .get();
+      client.exec('BEGIN');
+      const plan = this.migrationPlan(client);
+      const owner =
+        plan.kind !== 'fresh' &&
+        client
+          .prepare(
+            'SELECT 1 FROM automation_state WHERE ' +
+              'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL LIMIT 1',
+          )
+          .get();
       if (owner)
-        throw new CodexAutomationError(
+        throw new AgentSystemLifecycleError(
+          'agent-system-storage',
           'automation-storage-source-missing',
-          `Cannot verify schedule ownership for ${owner.scope} in ${this.path}. ${restoreScheduleSource}`,
+          'Cannot verify schedule ownership in ' + this.path + '. ' + restoreScheduleSource,
         );
     });
-  }
-
-  async stageCodexSchedules(shared: DatabaseSync, agentId: string) {
-    return this.use(true, (db) =>
-      db.transaction((tx) => {
-        if (
-          !tx.get(
-            sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'automation_state'`,
-          )
-        )
-          return;
-        const header = shared.prepare('INSERT INTO prior_automation_state VALUES (?, ?)');
-        const registration = shared.prepare(
-          'INSERT INTO prior_automation_registrations VALUES (?, ?, ?)',
-        );
-        // Other agent files may still be at the pre-extraction schema during catch-up.
-        const extracted = tx.get(
-          sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='native_id'`,
-        );
-        const payloadColumn = migrationPayloadColumn(db.$client, 'automation_registrations');
-        const headers = db.$client
-          .prepare("SELECT 1 FROM pragma_table_info('automation_state') WHERE name='agent_id'")
-          .get()
-          ? tx
-              .select()
-              .from(automationState)
-              .all()
-              .map((row) => ({ scope: row.scope, data: scheduleHeader(row) }))
-          : tx
-              .select({
-                scope: automationState.scope,
-                data: sql<string>`${sql.identifier(migrationPayloadColumn(db.$client, 'automation_state'))}`,
-              })
-              .from(automationState)
-              .all()
-              .map((row) => ({
-                scope: row.scope,
-                data: JSON.parse(row.data) as Omit<Ledger, 'records'>,
-              }));
-        const ordered = !!tx.get(
-          sql`SELECT 1 FROM pragma_table_info('automation_registrations') WHERE name='position'`,
-        );
-        for (const { scope, data } of headers) {
-          const rows = extracted
-            ? readRegistrationRows(tx, scope, undefined, ordered, payloadColumn).map((row) => ({
-                id: row.id,
-                record: registrationRecord(row),
-              }))
-            : tx
-                .all<{ id: string; value: string }>(
-                  sql`SELECT id,value FROM automation_registrations WHERE scope=${scope} ORDER BY rowid`,
-                )
-                .map((row) => ({ id: row.id, record: JSON.parse(row.value) }));
-          if (
-            !data.binding &&
-            isOpenClawLedger({ ...data, records: rows.map((row) => row.record) })
-          )
-            continue;
-          if (data.binding?.agentId !== agentId)
-            throw new CodexAutomationError('automation-ownership-invalid');
-          header.run(scope, JSON.stringify(data));
-          for (const { id, record } of rows) registration.run(scope, id, JSON.stringify(record));
-        }
-      }),
-    );
   }
 
   hasReplyPublication(draft: Pick<ReplyDraft, 'authorNodeId' | 'publication'>) {
@@ -1130,7 +908,7 @@ class SqliteAgentStore extends SqliteDatabase {
         : [];
     });
     return this.use(false, async (db) => {
-      if (publications.length) await this.shared.attachForReply(db.$client);
+      if (publications.length) await this.shared.attach(db.$client);
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
@@ -1405,18 +1183,13 @@ class SqliteAgentStore extends SqliteDatabase {
 }
 
 class SqliteInstallationStore extends SqliteDatabase {
-  constructor(
-    private readonly location: SqliteInstallation,
-    prepare: (pending: string[], client: DatabaseSync) => Promise<void>,
-    transfer: (client: DatabaseSync) => Promise<void>,
-  ) {
+  constructor(location: SqliteInstallation) {
     super(
       location.installationRoot,
       'agent-system.sqlite',
       'agent-system-storage',
       join(location.schemaRoot, 'installation-migrations'),
-      prepare,
-      transfer,
+      location.verifyCodexScheduleSource ? () => requireNoCodexScheduleOwners(location) : undefined,
     );
   }
 
@@ -1427,60 +1200,84 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  async scheduleCutoverPending() {
-    const state = await this.use(true, (db) => {
-      if (!hasMigrationHistory(db.$client)) return 'missing';
-      return db.$client
-        .prepare('SELECT 1 FROM __drizzle_migrations WHERE name=?')
-        .get(retireSchedulesMigration)
-        ? 'complete'
-        : 'pending';
-    }).catch((error: unknown) => {
-      if (nodeErrorCode(error) !== 'ENOENT') throw error;
-      return 'missing';
-    });
-    if (state === 'missing') await requireNoCodexScheduleOwners(this.location);
-    return state === 'pending';
-  }
-
-  override async inspect(): Promise<AgentSystemLifecycleFinding> {
-    const finding = await super.inspect();
-    if (this.location.migrateCodexSchedules && finding.status === 'drift') {
-      try {
-        await this.scheduleCutoverPending();
-      } catch (error) {
+  async readScheduleOwner(scope: string) {
+    try {
+      return await this.use(true, (db) => {
+        // Install can look up the previous agent before this migration is applied.
         if (
-          !(error instanceof CodexAutomationError) ||
-          error.code !== 'automation-storage-source-missing'
+          !db.$client
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_schedule_owners'",
+            )
+            .get()
         )
-          throw error;
-        return {
-          component: finding.component,
-          status: 'blocked',
-          code: error.code,
-          message: error.message,
-          remediation: restoreScheduleSource,
-        };
-      }
+          return;
+        return db
+          .select()
+          .from(codexScheduleOwners)
+          .where(eq(codexScheduleOwners.scope, scope))
+          .get();
+      });
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
     }
-    return finding;
   }
 
-  override async install() {
-    // Check before creating the file so a missing source stays recoverable in place.
-    if (this.location.migrateCodexSchedules) await this.scheduleCutoverPending();
-    return super.install();
+  saveScheduleOwner(owner: InstallationRows['codexScheduleOwners']) {
+    return this.use(false, (db) => advanceScheduleOwner(db.$client, 'main', owner));
   }
 
-  async checkCodexScheduleCutover() {
-    if (await this.scheduleCutoverPending())
-      throw new CodexAutomationError(
-        'automation-storage-migration-pending',
-        'Codex schedule ownership migration pending; run Agent System install',
+  async readCodexLauncher() {
+    const migrations = this.migrations();
+    try {
+      return await this.use(true, (db) =>
+        db.transaction((tx) => {
+          this.migrationPlan(db.$client, migrations);
+          // Binding can run before Install creates the launcher table.
+          const exists = db.$client
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'",
+            )
+            .get();
+          if (!exists) return;
+          return tx
+            .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
+            .from(codexLaunchers)
+            .where(eq(codexLaunchers.id, 'launcher'))
+            .get();
+        }),
       );
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+    }
   }
 
-  async attachForReply(client: DatabaseSync) {
+  async saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>) {
+    assertPrivateStateLocksHeld();
+    const migrations = this.migrations();
+    const baseline = migrations[0];
+    if (!baseline) throw new Error('no packaged SQLite migrations');
+    const ddl = launcherTableStatement(baseline);
+    const { db } = await this.createConnection();
+    try {
+      db.transaction(
+        (tx) => {
+          this.migrationPlan(db.$client, migrations);
+          // Binding can precede Install. Prepare only this table, without advancing migration history.
+          db.$client.exec(ddl);
+          tx.insert(codexLaunchers)
+            .values({ id: 'launcher', ...record })
+            .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
+            .run();
+        },
+        { behavior: 'immediate' },
+      );
+    } finally {
+      db.$client.close();
+    }
+  }
+
+  async attach(client: DatabaseSync) {
     await this.checkDirectory();
     const url = pathToFileURL(this.path);
     url.searchParams.set('mode', 'rw');
@@ -1621,78 +1418,7 @@ async function requireNoCodexScheduleOwners(location: SqliteInstallation) {
 }
 
 export function bindSqliteInstallation(installation: SqliteInstallation) {
-  return new SqliteInstallationStore(
-    installation,
-    async (pending, client) => {
-      // Recheck on the locked connection in case the file changed after preflight.
-      if (installation.migrateCodexSchedules && !hasMigrationHistory(client))
-        await requireNoCodexScheduleOwners(installation);
-      if (pending.includes('20261125030731_reserve-reply-publications')) {
-        client.exec(
-          'CREATE TEMP TABLE prior_reply_publications (publisher TEXT, target TEXT, PRIMARY KEY (publisher, target))',
-        );
-        for await (const { agent } of sqliteAgentDatabases(installation))
-          await agent.stageReplyMigration(client);
-      }
-      if (pending.some((name) => name.endsWith('_codex_schedule_ownership'))) {
-        client.exec(
-          'CREATE TEMP TABLE prior_automation_state(scope TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TEMP TABLE prior_automation_registrations(scope TEXT, id TEXT, value TEXT NOT NULL, PRIMARY KEY(scope,id))',
-        );
-        if (installation.migrateCodexSchedules)
-          for await (const { agent, agentId } of sqliteAgentDatabases(installation))
-            await agent.stageCodexSchedules(client, agentId);
-      }
-    },
-    async (client) => {
-      // The installation connection holds its exclusive lock through the final Drizzle commit.
-      // Checkpoint copies can be repeated: the source stays intact if any owner fails.
-      client.exec('CREATE TEMP TABLE verified_schedule_scopes (scope TEXT PRIMARY KEY)');
-      const verified = client.prepare('INSERT INTO verified_schedule_scopes VALUES (?)');
-      const source = drizzle({ client });
-      const orphan = client
-        .prepare(
-          'SELECT scope FROM automation_registrations WHERE scope NOT IN (SELECT scope FROM automation_state) LIMIT 1',
-        )
-        .get();
-      if (orphan) throw new Error('missing installation schedule owner for ' + orphan.scope);
-      const owners = source.select().from(automationState).all();
-      const scopes = new Map<string, string>();
-      for (const row of owners) {
-        const { scope, agentId } = row;
-        if (
-          !installation.migrateCodexSchedules ||
-          !agentId ||
-          !/^[a-z0-9][a-z0-9-]*$/.test(agentId) ||
-          !validCodexScheduleOwner(scheduleHeader(row), scope, agentId)
-        )
-          throw new Error('unexpected installation schedule owner for ' + scope);
-        scopes.set(scope, agentId);
-      }
-      const shared = bindSqliteInstallation(installation);
-      const agents = new Map<string, SqliteAgentStore>();
-      for await (const { agentId, agent } of sqliteAgentDatabases(installation, shared))
-        agents.set(agentId, agent);
-      for (const agentId of scopes.values())
-        if (!agents.has(agentId))
-          agents.set(agentId, new SqliteAgentStore(installation, agentId, shared));
-      for (const [agentId, agent] of agents) {
-        await agent.install();
-        if (installation.migrateCodexSchedules) {
-          for (const owner of await agent.listScheduleOwners()) {
-            if (owner.agentId !== null && scopes.get(owner.scope) !== agentId)
-              throw new Error(
-                'agent schedule has no matching installation owner for ' + owner.scope,
-              );
-          }
-          for (const [scope, id] of scopes)
-            if (id === agentId) {
-              await agent.importSchedule(source, scope, id);
-              verified.run(scope);
-            }
-        }
-      }
-    },
-  );
+  return new SqliteInstallationStore(installation);
 }
 
 export function bindSqliteStorage(

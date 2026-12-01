@@ -63,6 +63,7 @@ export type AgentSystemLifecycleFindingStatus =
 export interface AgentSystemLifecycleFinding extends AgentSystemLifecycleAutomationFacts {
   providerDiagnostic?: ProviderDiagnostic;
   sessionDispatchDiagnostic?: SessionDispatchDiagnostic;
+  storageMigration?: { database: string; pending: string[] };
   code: string;
   component: string;
   stepId?: string;
@@ -125,6 +126,26 @@ export class AgentSystemLifecycleError extends Error {
     );
     this.sessionDispatchDiagnostic = safe;
     this.rawMessage = message;
+  }
+
+  withInstallProgress(
+    completed: AgentSystemLifecycleReconcileResult,
+    remaining: AgentSystemLifecycleWorkItem[],
+  ) {
+    return new AgentSystemLifecycleError(
+      this.component,
+      this.code,
+      this.rawMessage,
+      this.cause === undefined ? undefined : { cause: this.cause },
+      this.providerDiagnostic,
+      this.stepId,
+      {
+        outcomes: [...completed.outcomes, ...(this.progress?.outcomes ?? [])],
+        warnings: [...completed.warnings, ...(this.progress?.warnings ?? [])],
+        unattempted: [...(this.progress?.unattempted ?? []), ...remaining],
+      },
+      this.sessionDispatchDiagnostic,
+    );
   }
 }
 
@@ -225,9 +246,22 @@ export default class AgentSystemLifecycleRegistry {
 
   async inspect(
     context: AgentSystemLifecycleExecutionContext,
+    stopOnStorageMigration = false,
   ): Promise<AgentSystemLifecycleFinding[]> {
     const findings: AgentSystemLifecycleFinding[] = [];
-    for (const contribution of this.#ordered(context)) {
+    const ordered = this.#ordered(context);
+    const isStorage = ({ id }: OrderedContribution) =>
+      id === 'agent-storage' || id === 'agent-system-storage';
+    const inspectionOrder = stopOnStorageMigration
+      ? [...ordered.filter(isStorage), ...ordered.filter((entry) => !isStorage(entry))]
+      : ordered;
+    for (const contribution of inspectionOrder) {
+      if (
+        stopOnStorageMigration &&
+        !isStorage(contribution) &&
+        findings.some(({ storageMigration }) => storageMigration !== undefined)
+      )
+        return findings.filter(({ status }) => status !== 'healthy');
       context.signal?.throwIfAborted();
       await context.assertCurrent?.();
       let result;
@@ -273,26 +307,9 @@ export default class AgentSystemLifecycleRegistry {
                 `The ${contribution.id} lifecycle state could not be reconciled.`,
                 { cause: error },
               );
-        throw new AgentSystemLifecycleError(
-          failure.component,
-          failure.code,
-          failure.rawMessage,
-          failure.cause === undefined ? undefined : { cause: failure.cause },
-          failure.providerDiagnostic,
-          failure.stepId,
-          {
-            outcomes: [...outcomes, ...(failure.progress?.outcomes ?? [])],
-            warnings: [...warnings, ...(failure.progress?.warnings ?? [])],
-            unattempted: [
-              ...(contribution.id === 'setup' && !failure.progress
-                ? pendingWork([contribution])
-                : []),
-              ...(failure.progress?.unattempted ?? []),
-              ...pendingWork(ordered.slice(index + 1)),
-            ],
-          },
-          failure.sessionDispatchDiagnostic,
-        );
+        const remaining = ordered.slice(index + 1);
+        if (contribution.id === 'setup' && !failure.progress) remaining.unshift(contribution);
+        throw failure.withInstallProgress({ outcomes, warnings }, pendingWork(remaining));
       }
       if (!result) continue;
       outcomes.push(

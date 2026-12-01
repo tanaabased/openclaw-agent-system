@@ -48,13 +48,16 @@ cp "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml" "$root/rebound.
 ## Testing
 
 ```bash
-# should install a shell launcher and discover the profile binding from another directory
+# should verify a custom launcher before adding its directory to terminal path
 root="$TMPDIR/agent-system-codex-install"
 mkdir -p "$root/user-bin"
-export PATH="$root/user-bin:$PATH"
 cd "$TMPDIR"
-node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --json | jq -e '.launcher.code == "launcher-ready"'
-agent-system binding inspect --json | jq -e '.preview.manifest.agentId == "codex-example"'
+node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$root/user-bin" --json | jq -e '.launcher.code == "launcher-ready"'
+binding_file=$("$root/user-bin/agent-system" binding inspect --json | jq -er 'select(.preview.manifest.agentId == "codex-example") | .path')
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked") and any(.findings[]; .code == "agent-system-storage-migrations-pending")'
+export PATH="$root/user-bin:$PATH"
+test "$(command -v agent-system)" = "$root/user-bin/agent-system"
 NO_COLOR=1 agent-system --help | grep -F 'agent: codex-example'
 agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
 
@@ -187,6 +190,37 @@ NODE
 jq -nc --arg id "$original" '{expectedInstanceId:$id}' | node "$runtime" instance rotate --plugin-data "$plugin_data" | jq -e --arg id "$original" '.status == "rotated" and .instanceId != $id and .displayName == "ci-laptop"'
 node "$runtime" setup inspect --plugin-data "$plugin_data" | jq -e 'any(.findings[]; .code == "instance-identity-ready") and any(.findings[]; .code == "agent-storage-ready") and any(.findings[]; .code == "agent-system-storage-ready")'
 
+# should show recovery guidance for an unrecognized journal in a staged restore
+root="$TMPDIR/agent-system-codex-install"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+restored="$root/storage-restore"
+cp -R "$root/plugin-data" "$restored"
+database="$restored/instance/agent-system.sqlite"
+node --input-type=module - "$database" <<'NODE'
+import { DatabaseSync } from 'node:sqlite';
+const db = new DatabaseSync(process.argv[2]);
+db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
+db.close();
+NODE
+settings="$restored/instance/config.json"
+printf '%s\n' '{"cleanup":{"graceMinutes":17},"storage":{"backend":"sqlite"}}' > "$settings"
+chmod 600 "$settings"
+cp "$settings" "$root/restore-settings.expected"
+before=$(cksum "$database")
+node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$restored" | jq -e '.status == "inspected" and any(.findings[]; .code == "agent-system-storage-unknown-migration" and (.message | contains("UPGRADING.md#sqlite-v1")))'
+marker="$GITHUB_WORKSPACE/examples/codex-install/workspace/.codex-only"
+rm "$marker"
+if report=$(node "$plugin_root/dist/codex/codex-runtime.js" setup install --plugin-data "$restored" 2>&1); then exit 1; fi
+jq -e '.code == "agent-system-storage-unknown-migration"' <<<"$report"
+test ! -e "$marker"
+destination="$root/restore-bin"
+mkdir "$destination"
+PATH="$destination:$PATH" node "$plugin_root/dist/codex/codex-runtime.js" binding bind --plugin-data "$restored" --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$destination" \
+  | jq -e '.status == "bound" and .launcher.code == "launcher-install-failed" and (.launcher.message | contains("unknown applied migration"))'
+test ! -e "$destination/agent-system"
+test "$(cksum "$database")" = "$before"
+cmp "$settings" "$root/restore-settings.expected"
+
 # should report a blocked setup check when an exited parent leaves inherited pipes open
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
@@ -194,6 +228,29 @@ runtime="$plugin_root/dist/codex/codex-runtime.js"
 node "$runtime" binding bind --plugin-data "$root/timeout-data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/timeout" --confirm
 node "$runtime" setup inspect --plugin-data "$root/timeout-data" \
   | jq -e '.status == "inspected" and [.findings[] | select(.component == "setup") | .code] == ["setup-blocked"]'
+if report=$(node "$runtime" operator --plugin-data "$root/timeout-data" install --yes --json 2>"$root/timeout-install.stderr"); then exit 1; fi
+jq -e '.blocked.code == "setup-check-blocked" and .earlierChangesRemainApplied and ([.outcomes[] | select(.status == "created") | .component] == ["agent-storage", "agent-system-storage"])' <<<"$report"
+
+# should identify the completed step when the manifest changes during install
+root="$TMPDIR/agent-system-codex-install"
+runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+workspace="$root/changing-workspace"
+data="$root/changing-data"
+mkdir "$workspace"
+cp "$GITHUB_WORKSPACE/examples/codex-install/changing/agent.yaml" "$workspace/agent.yaml"
+node "$runtime" binding bind --plugin-data "$data" --workspace "$workspace" --confirm | jq -e '.status == "bound"'
+if report=$(node "$runtime" operator --plugin-data "$data" install --yes --json 2>"$root/changing.stderr"); then exit 1; fi
+jq -e '.blocked.code == "codex-setup-stale" and .earlierChangesRemainApplied and any(.outcomes[]; .stepId == "first" and .status == "updated")' <<<"$report"
+test ! -e "$workspace/.second"
+
+# should report independent doctor findings when the declared launcher directory is occupied
+root="$TMPDIR/agent-system-codex-install"
+runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+data="$root/timeout-data"
+printf 'occupied' > "$data/declared-bin"
+if report=$(node "$runtime" operator --plugin-data "$data" doctor --json 2>"$root/occupied.stderr"); then exit 1; fi
+jq -e 'any(.findings[]; .component == "declared-tools" and .status == "blocked") and any(.findings[]; .code == "agent-storage-ready")' <<<"$report"
+test "$(cat "$data/declared-bin")" = occupied
 
 # should load the bound workspace through a packaged hook path containing spaces
 root="$TMPDIR/agent-system-codex-install"

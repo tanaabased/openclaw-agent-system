@@ -571,7 +571,7 @@ export function presentOpenClawDelivery(
   const blocks = [
     ...responseBlocks('delivery', card, `pr:${url}`),
     ...responseBlocks('delivery-reply', announcement, `announcement:${managedTargetUrl(intake)}`),
-    ...responseBlocks('delivery', notice?.message ?? '', `pr-notice:${url}`),
+    { section: 'delivery' as const, markdown: notice?.message ?? '', source: `pr-notice:${url}` },
   ];
   const presentation = [card, announcement, notice?.message].filter(Boolean).join('\n\n');
   return {

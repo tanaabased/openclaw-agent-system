@@ -1,4 +1,8 @@
+import { join } from 'node:path';
+
 import { bindCodexLauncher } from './codex-shell-launcher.ts';
+import { codexLauncherStore, codexStoragePaths } from '../storage/codex-storage.ts';
+import withWorkflowLock from '../storage/workflow-lock.ts';
 import {
   bindCodexWorkspace,
   inspectCodexWorkspaceBinding,
@@ -79,15 +83,44 @@ export async function codexBindingCommand(action: string, options: BindingOption
   if (action === 'bind') {
     if (!options.workspace) throw new Error('--workspace is required');
     if (!options.confirm) throw new Error('binding changes require --confirm');
-    const result = await bindCodexWorkspace(options.pluginData, options.workspace, {
+    const pluginData = options.pluginData;
+    const result = await bindCodexWorkspace(pluginData, options.workspace, {
       allowInactive: options.allowInactive,
     });
+    let launcher;
+    if (result.status === 'bound' && (options.launcher || options.destination)) {
+      const preview = result.preview;
+      const manifest =
+        preview.status === 'ready' && preview.manifest.status === 'loaded'
+          ? preview.manifest.manifest
+          : undefined;
+      try {
+        launcher = await withWorkflowLock(
+          join(codexStoragePaths(pluginData).installationRoot, 'codex-launcher'),
+          'Codex shell launcher',
+          async () => {
+            const store = await codexLauncherStore(pluginData, manifest);
+            const previous = await store.readCodexLauncher();
+            const { finding, record } = await bindCodexLauncher(options.destination, previous);
+            if (record) await store.saveCodexLauncher(record);
+            return finding;
+          },
+        );
+      } catch (error) {
+        launcher = {
+          component: 'shell-launcher',
+          status: 'drift' as const,
+          code: 'launcher-install-failed',
+          message:
+            error instanceof Error ? error.message : 'could not save Codex launcher metadata.',
+          remediation: 'check Agent System installation storage, then rerun Codex Binding.',
+        };
+      }
+    }
     return {
       ...result,
       preview: summarizePreview(result.preview),
-      ...(result.status === 'bound' && (options.launcher || options.destination)
-        ? { launcher: await bindCodexLauncher(options.destination) }
-        : {}),
+      ...(launcher && { launcher }),
     };
   }
   if (action === 'unbind') {

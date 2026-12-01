@@ -1,7 +1,8 @@
 import CodexDispatchStore from '../dispatch/codex-dispatch-state.ts';
 import { sqliteDispatchPersistence } from '../../storage/dispatch-backend.ts';
 import codexStorageLocation from '../../storage/codex-storage.ts';
-import { bindAgentStore, bindIntakeStore } from '../../storage/backend.ts';
+import { requireCurrentStorage } from '../../storage/storage-lifecycle.ts';
+import { bindStorage, bindIntakeStore } from '../../storage/backend.ts';
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -32,11 +33,13 @@ export async function selectCodexTaskContext(
     deps.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'),
   );
   const namespace = await realpath(requestedHome).catch(() => requestedHome);
-  const agent = await bindAgentStore(
+  const { agent, installation } = await bindStorage(
     loaded.manifest.agent.id,
     codexStorageLocation(pluginData, loaded.manifest),
     loaded.manifest.storage?.backend,
   );
+  await requireCurrentStorage(agent);
+  await requireCurrentStorage(installation);
   const store = bindIntakeStore(
     intakeLocation({
       runtime: 'codex',

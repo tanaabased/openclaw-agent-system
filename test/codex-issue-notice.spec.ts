@@ -45,7 +45,7 @@ describe('agent/codex-issue-notice', () => {
       changed: true,
     });
     assert.equal(update.severity, 'warning');
-    assert.ok(update.message.startsWith('> ## ✨ UPDATE AVAILABLE'));
+    assert.ok(update.message.startsWith('> ## ✨ UPDATE REQUIRED'));
     assert.match(update.summary, /New intake is paused/);
     assert.match(update.summary, /Existing chats and work are retained/);
     assert.match(update.next, /Install.*update.*resume intake/);

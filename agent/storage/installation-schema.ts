@@ -5,6 +5,7 @@ import type {
   AssignmentClaimState,
 } from '../tasks/dispatch/assignment-claim-store.ts';
 import type { SidebarState } from '../codex-sidebar-journal.ts';
+import type { GoogleActivationReceipt } from '../../tools/google/store.ts';
 
 export const instances = sqliteTable(
   'instances',
@@ -56,6 +57,12 @@ export const managedRepositories = sqliteTable(
   (t) => [primaryKey({ columns: [t.root, t.id] })],
 );
 
+export const codexLaunchers = sqliteTable('codex_launchers', {
+  id: text().primaryKey(),
+  path: text().notNull(),
+  sha256: text().notNull(),
+});
+
 // One logical GitHub comment for this publishing account, across all local agents.
 export const replyPublications = sqliteTable(
   'reply_publications',
@@ -65,3 +72,16 @@ export const replyPublications = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.publisher, table.target] })],
 );
+
+// Each GoG home can have only one active agent within an installation.
+export const googleActivations = sqliteTable('google_activations', {
+  home: text().primaryKey(),
+  value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
+});
+
+// Standalone Codex reconciles one agent's schedules per native profile.
+export const codexScheduleOwners = sqliteTable('codex_schedule_owners', {
+  scope: text().primaryKey(),
+  agentId: text('agent_id'),
+  revision: integer().notNull(),
+});

@@ -20,9 +20,9 @@ If the tool is unavailable because its grant is missing, run Install once from a
 tool configuration; callers cannot select another agent or workspace.
 
 Use the [Doctor skill](../../skills/doctor/SKILL.md) to select the runtime,
-including standalone Codex. Scheduler inspection requires
-[operator CLI Doctor](../../CLI.md#openclaw-agent-system-doctor); the native tool
-reports `automation-requires-operator-sync`.
+including standalone Codex. Chat Doctor reads only its active agent’s saved schedules
+without changing or running jobs. If scheduler state cannot be read, Doctor reports
+“Schedules not checked” and explains why.
 
 ## `agent_system_doctor`
 

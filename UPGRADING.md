@@ -7,6 +7,25 @@ check the [host versions](#minimum-version-changes), migrate any
 [GitHub repository rules](#github-workflow-configuration), and review your
 [automation model defaults](#automation-model-defaults).
 
+If you set the retired OpenClaw comment limit, run
+`openclaw config unset plugins.entries.agent-system.config.githubNotifications` before upgrading.
+
+## SQLite v1
+
+For a pilot installation or backup, restore copies of the installation database
+and every per-agent database into an isolated staging environment. Follow the source
+installation instructions at each pinned revision and run Agent System Install
+against the staged databases for every affected workspace in this order:
+
+1. [`sqlite-pilot-final` (`788ced16`)](https://github.com/tanaabased/openclaw-agent-system/tree/788ced16cd29c2415a682bf4e78079ff8fe0d3c0)
+   applies any remaining pilot migrations.
+2. [SQLite v1 bridge (`e0c53d8d`)](https://github.com/tanaabased/openclaw-agent-system/tree/e0c53d8d8747919a93652b2c4ab329ce91d29b00)
+   converts the final pilot databases to v1.
+
+Verify the staged databases with Doctor and an unchanged repeat Install before
+using the converted copies with the current version. Installations already on
+SQLite v1 can upgrade directly.
+
 ## Automation model defaults
 
 Prompt automations now inherit `models.default` when configured. Review effective

@@ -8,29 +8,50 @@ import type { RegistrationLedger } from './automation-backend.ts';
 import type { DispatchEnvelope } from './dispatch-backend.ts';
 import type { SidebarChange, SidebarState } from '../codex-sidebar-journal.ts';
 import type { AgentRows, InstallationRows, WorkflowRecords } from './workflow-records.ts';
-import type {
-  AgentSystemLifecycleContext,
-  AgentSystemLifecycleFinding,
-  AgentSystemLifecycleOutcome,
+import {
+  AgentSystemLifecycleError,
+  type AgentSystemLifecycleContext,
+  type AgentSystemLifecycleFinding,
+  type AgentSystemLifecycleOutcome,
 } from '../../core/lifecycle-registry.ts';
 import type { IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { RepositoryRecord } from '../../tools/git/repository-service.ts';
 import type { StorageBackend } from '../../manifest/storage-schema.ts';
 import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
-import { bindAgentStore, bindInstallationStore, defaultStorageBackend } from './backend.ts';
+import {
+  bindAgentStore,
+  bindInstallationStore,
+  defaultStorageBackend,
+  listAgentStores,
+} from './backend.ts';
 
 export interface SqliteInstallation {
   agentRoot: string;
   installationRoot: string;
   schemaRoot: string;
-  migrateCodexSchedules?: boolean;
+  verifyCodexScheduleSource?: boolean;
   readInstallationBackend?(): Promise<StorageBackend | undefined>;
   readAgentBackend?(agentId: string): Promise<StorageBackend | undefined>;
 }
 
+export function pendingStorageMigration(finding: AgentSystemLifecycleFinding): boolean {
+  return finding.storageMigration !== undefined;
+}
+
+export function storageMigrationNotice(code?: string) {
+  return /^(agent-storage|agent-system-storage)-migrations-pending$/u.test(code ?? '');
+}
+
 export interface StorageSchema {
-  inspect(): Promise<AgentSystemLifecycleFinding>;
+  inspect(migrationOnly?: boolean): Promise<AgentSystemLifecycleFinding>;
   install(): Promise<AgentSystemLifecycleOutcome>;
+}
+
+export async function requireCurrentStorage(store: StorageSchema) {
+  const finding = await store.inspect(true);
+  if (pendingStorageMigration(finding) || finding.status === 'blocked')
+    throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
+  return finding;
 }
 
 export interface StorageDatabase extends StorageSchema {
@@ -78,6 +99,7 @@ interface ScheduleLedgerStorage {
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
+    owner?: InstallationRows['codexScheduleOwners'],
   ): Promise<void>;
 }
 
@@ -130,6 +152,12 @@ export interface BoundStorage {
     };
   installation: StorageDatabase &
     WorkflowRecords<InstallationRows> & {
+      readScheduleOwner(
+        scope: string,
+      ): Promise<InstallationRows['codexScheduleOwners'] | undefined>;
+      saveScheduleOwner(owner: InstallationRows['codexScheduleOwners']): Promise<void>;
+      readCodexLauncher(): Promise<Omit<InstallationRows['codexLaunchers'], 'id'> | undefined>;
+      saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>): Promise<void>;
       saveAssignmentClaims(
         state: AssignmentClaimState,
         previous?: AssignmentClaimState,
@@ -138,11 +166,27 @@ export interface BoundStorage {
         scope: string,
         change: SidebarPlacementChange,
       ): Promise<SidebarChange['result']>;
-      scheduleCutoverPending(): Promise<boolean>;
-      checkCodexScheduleCutover(): Promise<void>;
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;
     };
+}
+
+// NULL (or no row) requires discovery. An empty string cannot name an agent database.
+export const verifiedEmptyScheduleOwner = '';
+
+/** An installation without a verified owner can still have preexisting registrations. */
+export async function* codexScheduleStores(
+  location: SqliteInstallation,
+  saved: string | null | undefined,
+  current: string,
+) {
+  if (saved == null) {
+    yield* listAgentStores(location);
+    return;
+  }
+  if (saved !== verifiedEmptyScheduleOwner && saved !== current)
+    yield { agentId: saved, agent: await bindAgentStore(saved, location) };
+  yield { agentId: current, agent: await bindAgentStore(current, location) };
 }
 
 /** Register one migration target per physical database or shared schema. */
@@ -167,14 +211,47 @@ export function storageSchemaLifecycle(
 export function storageLifecycles(
   location: SqliteInstallation,
   initialize?: (backend: StorageBackend) => Promise<StorageBackend>,
+  codexHome?: string,
 ) {
   const installation = storageSchemaLifecycle('agent-system-storage', () =>
     bindInstallationStore({ sqliteInstallation: location }),
   );
+  const agent = storageSchemaLifecycle('agent-storage', ({ manifest }) =>
+    bindAgentStore(manifest.agent.id, location, manifest.storage?.backend),
+  );
   return [
-    storageSchemaLifecycle('agent-storage', ({ manifest }) =>
-      bindAgentStore(manifest.agent.id, location, manifest.storage?.backend),
-    ),
+    {
+      ...agent,
+      async reconcile(context: AgentSystemLifecycleContext) {
+        // Check the shared database before applying any agent migrations.
+        const shared = await bindInstallationStore({ sqliteInstallation: location });
+        const finding = await shared.inspect(true);
+        if (finding.status === 'blocked')
+          throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
+        const pending: StorageSchema[] = [];
+        if (codexHome) {
+          const saved = await shared.readScheduleOwner(codexHome);
+          for await (const owner of codexScheduleStores(
+            location,
+            saved?.agentId,
+            context.manifest.agent.id,
+          )) {
+            if (owner.agentId === context.manifest.agent.id) continue;
+            const inspection = await owner.agent.inspect(true);
+            if (inspection.status === 'blocked')
+              throw new AgentSystemLifecycleError(
+                inspection.component,
+                inspection.code,
+                inspection.message,
+              );
+            if (pendingStorageMigration(inspection)) pending.push(owner.agent);
+          }
+        }
+        const result = await agent.reconcile(context);
+        for (const owner of pending) result.outcomes.push(await owner.install());
+        return result;
+      },
+    },
     {
       ...installation,
       async reconcile(context: AgentSystemLifecycleContext) {

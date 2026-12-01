@@ -868,6 +868,7 @@ export async function reconcileCodexAutomationRetirements(
   dependencies: CodexAutomationDependencies = {},
 ): Promise<void> {
   const initial = await snapshot(pluginData, dependencies);
+  await initial.confirmOwner();
   const declared = (selected: typeof initial) =>
     new Set(selected.jobs.filter((job) => job.runtimes.includes('codex')).map(({ id }) => id));
   if (

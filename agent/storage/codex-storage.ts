@@ -1,4 +1,6 @@
-import { bindInstallationStore } from './backend.ts';
+import { bindInstallationStore, defaultStorageBackend } from './backend.ts';
+import { realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import CodexSidebarJournal from '../codex-sidebar-journal.ts';
@@ -7,9 +9,19 @@ import type { SqliteInstallation } from './storage-lifecycle.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import { readBoundCodexWorkspace } from '../identity/codex-workspace-binding.ts';
 
+export async function canonicalCodexHome(
+  home = process.env.CODEX_HOME ?? join(homedir(), '.codex'),
+) {
+  const path = resolve(home);
+  return realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return path;
+    throw error;
+  });
+}
+
 export function codexStoragePaths(pluginData: string) {
   return {
-    migrateCodexSchedules: true,
+    verifyCodexScheduleSource: true,
     agentRoot: join(pluginData, 'agent-system-storage'),
     installationRoot: resolve(pluginData, 'instance'),
     schemaRoot: fileURLToPath(new URL('../../agent/storage/', import.meta.url)),
@@ -27,6 +39,13 @@ export default function codexStorageLocation(
     readInstallationBackend: backend,
     readAgentBackend: backend,
   };
+}
+
+export function codexLauncherStore(pluginData: string, manifest?: AgentManifest) {
+  return bindInstallationStore(
+    { sqliteInstallation: codexStorageLocation(pluginData, manifest) },
+    manifest?.storage?.backend ?? defaultStorageBackend,
+  );
 }
 
 export async function codexSidebarJournal(pluginData: string, profile: string, name: string) {

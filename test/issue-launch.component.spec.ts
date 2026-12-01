@@ -94,24 +94,21 @@ describe('agent/issue-launch', () => {
     it(`should resolve ${runtime} launch attempts from native custody without copied selectors`, async () => {
       context.binding.runtime = runtime;
       await launch();
-      const extra = await launch(undefined, { fresh: true });
+      const extra = await launch();
       assert.ok('id' in extra && 'digest' in extra);
-      for (const override of [{ id: extra.id }, { digest: extra.digest }])
+      for (const override of [{ id: extra.id }, { digest: extra.digest }, { fresh: true }])
         await assert.rejects(
           launch(undefined, override as Partial<LaunchRequest>),
           /launch-request-invalid/,
         );
       context.inputId = 'resumed-input';
-      const resumed = await launch(undefined, { operation: 'prepare', fresh: true });
+      const resumed = await launch(undefined, { operation: 'prepare' });
       assert.ok('id' in resumed);
       assert.equal(resumed.id, extra.id);
-      await launch(undefined, { fresh: true });
+      await launch();
       context.inputId = 'ambiguous-followup';
       const before = await journal.read();
-      await assert.rejects(
-        launch(undefined, { operation: 'prepare', fresh: true }),
-        /launch-owner-ambiguous/,
-      );
+      await assert.rejects(launch(undefined, { operation: 'prepare' }), /launch-owner-ambiguous/);
       assert.deepEqual(await journal.read(), before);
     });
 
@@ -316,7 +313,7 @@ describe('agent/issue-launch', () => {
     assert.ok('id' in fresh);
     assert.notEqual(fresh.id, primary.id);
     assert.equal(fresh.status, 'routing-required');
-    const retry = await launch(undefined, { fresh: true });
+    const retry = await launch();
     assert.ok('id' in retry);
     assert.equal(retry.id, fresh.id);
     const reused = await launch();
@@ -340,7 +337,7 @@ describe('agent/issue-launch', () => {
       primary.id,
     );
     context.inputId = 'another-explicit-launch';
-    const another = await launch(undefined, { fresh: true });
+    const another = await launch();
     assert.ok('id' in another);
     assert.notEqual(another.id, fresh.id);
     assert.equal((await journal.read()).records.length, 3);

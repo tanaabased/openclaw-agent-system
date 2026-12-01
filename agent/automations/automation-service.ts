@@ -29,6 +29,7 @@ import {
   type AutomationHistoryOptions,
   type AutomationGateway,
   type NativeAutomation,
+  type ObservedAutomation,
 } from './automation-gateway.ts';
 import { AutomationError } from './automation-errors.ts';
 import { automationReconciliationState, commandConfigurationMatches } from './automation-drift.ts';
@@ -86,6 +87,7 @@ export interface AutomationServiceDependencies {
   timezone?: string;
   now?: () => number;
   request?: AutomationGateway;
+  readSchedules?: () => Promise<{ enabled: boolean; jobs: ObservedAutomation[] } | undefined>;
   manifestService: Pick<AgentManifestService, 'loadForAgentId'>;
 }
 
@@ -633,9 +635,23 @@ export default class AutomationService {
                   : 'Run operator install after resolving the reported condition; no job was executed.',
           }),
     });
-    if (!this.dependencies.request)
-      return [finding('operator', 'manual', 'automation-requires-operator-sync')];
-    const observed = snapshot?.observed ?? (await listNativeAutomations(this.dependencies.request));
+    const { request, readSchedules } = this.dependencies;
+    const schedules = request ? undefined : await readSchedules?.().catch(() => null);
+    if (!request && !schedules)
+      return [
+        {
+          component: 'automations',
+          stepId: 'scheduler',
+          status: 'warning',
+          code: 'automation-schedules-not-checked',
+          message:
+            schedules === null
+              ? 'Schedules not checked: scheduler read failed.'
+              : 'Schedules not checked: scheduler read access is unavailable.',
+        },
+      ];
+    const observed =
+      schedules?.jobs ?? snapshot?.observed ?? (await listNativeAutomations(request!));
     const namedFindings = (items: AgentSystemLifecycleFinding[]) =>
       items.map((item) => {
         const id = item.stepId;
@@ -658,14 +674,14 @@ export default class AutomationService {
         };
       });
     const findings: AgentSystemLifecycleFinding[] = [];
-    const unavailableModels = await automationModelAuth(
-      this.dependencies.request,
-      context.agentId,
-      declarations,
-    );
-    const incompleteThreads = (await this.threads(context, store).read()).records.filter(
-      (record) => record.phase !== 'ready' || record.settingsUpdate,
-    );
+    const unavailableModels = request
+      ? await automationModelAuth(request, context.agentId, declarations)
+      : new Map<string, never>();
+    const incompleteThreads = request
+      ? (await this.threads(context, store).read()).records.filter(
+          (record) => record.phase !== 'ready' || record.settingsUpdate,
+        )
+      : [];
     const skipped = new Set(
       declarations
         .filter(
@@ -679,15 +695,18 @@ export default class AutomationService {
         )
         .map(({ id }) => id),
     );
-    const status = await this.dependencies.request('cron.status', {});
+    const status = schedules
+      ? { enabled: schedules.enabled, jobs: schedules.jobs.length }
+      : await request!('cron.status', {});
     if (status.enabled === false)
       findings.push(finding('scheduler', 'blocked', 'automation-scheduler-disabled'));
     else if (status.enabled !== true)
       findings.push(finding('scheduler', 'blocked', 'automation-scheduler-status-unavailable'));
     try {
-      context.threads = await this.threads(context, store).resolve(
-        declarations.filter(({ id }) => !skipped.has(id)),
-      );
+      if (request)
+        context.threads = await this.threads(context, store).resolve(
+          declarations.filter(({ id }) => !skipped.has(id)),
+        );
     } catch (error) {
       return namedFindings([
         ...findings,
@@ -828,7 +847,7 @@ export default class AutomationService {
         const native = this.owned(record, observed, context.agentId);
         if (!native && !record.pending && record.nativeId) {
           const authoritative =
-            isOperatorAutomationGateway(this.dependencies.request) &&
+            (schedules !== undefined || isOperatorAutomationGateway(request!)) &&
             Number.isSafeInteger(status.jobs) &&
             status.jobs === observed.length;
           const code = authoritative
@@ -878,11 +897,11 @@ export default class AutomationService {
     return namedFindings(findings);
   }
 
-  owned(
+  owned<Job extends ObservedAutomation>(
     record: AutomationRecord,
-    jobs: NativeAutomation[],
+    jobs: Job[],
     agentId: string,
-  ): NativeAutomation | undefined {
+  ): Job | undefined {
     const matches = jobs.filter(
       (job) => job.declarationKey === record.marker || job.id === record.nativeId,
     );

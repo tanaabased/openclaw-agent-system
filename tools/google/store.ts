@@ -8,9 +8,11 @@ import {
   withPrivateStateLock,
   assertPrivateStateLocksHeld,
 } from '../../core/private-state-lock-context.ts';
+import type { BoundStorage } from '../../agent/storage/storage-lifecycle.ts';
 import AgentSystemToolError from '../../api/error.ts';
-import ensurePrivateStateDirectories from '../../core/ensure-private-state-directories.ts';
-import PrivateStateFile from '../../core/private-state-file.ts';
+import ensurePrivateStateDirectories, {
+  assertPrivateDirectory,
+} from '../../core/ensure-private-state-directories.ts';
 import acquirePrivateStateFileLock, {
   privateStateFileLockBusyErrorCode,
 } from '../../core/private-state-file-lock.ts';
@@ -19,24 +21,27 @@ import nodeErrorCode from '../../utils/node-error-code.ts';
 import { assertGoogleResult, type default as GoogleClient } from './client.ts';
 import type { GoogleCredentials } from './credentials.ts';
 
-interface GoogleReceipt {
-  agentId?: string;
+export interface GoogleActivationReceipt {
+  agentId: string;
   generation: string;
   account: string;
   fingerprint: string;
   contents: string;
 }
 
+type ReceiptStorage = Pick<BoundStorage['installation'], 'read' | 'write'>;
+
 /** Own immutable credential generations; child processes work on disposable copies. */
 export default class GoogleStore {
   constructor(
     private readonly rootDir: string | undefined,
     private readonly client: GoogleClient,
+    private readonly receipts: () => Promise<ReceiptStorage>,
     private readonly currentUid = process.getuid?.(),
     private readonly hostHome?: string,
   ) {}
 
-  #paths(agentId: string, configuredHome?: string) {
+  private locationPaths(agentId: string, configuredHome?: string) {
     const home = this.hostHome ?? configuredHome;
     if ((!this.rootDir && home === undefined) || !/^[a-z0-9][a-z0-9-]*$/u.test(agentId))
       throw new AgentSystemToolError(
@@ -58,50 +63,55 @@ export default class GoogleStore {
             join(root, agentId, 'tools', 'gog'),
           ]
         : [resolve(home)];
-    const directory = directories.at(-1)!;
-    return {
-      directory,
-      directories,
-      overridden: home !== undefined,
-      receipt: new PrivateStateFile({
-        directories,
-        path: join(directory, 'current.json'),
-        label: 'Google installation receipt',
-        maximumBytes: 4096,
-        currentUid: this.currentUid,
-      }),
-    };
+    return { directory: directories.at(-1)!, directories };
   }
 
-  async #receipt(agentId: string, configuredHome?: string): Promise<GoogleReceipt | undefined> {
-    const paths = this.#paths(agentId, configuredHome);
-    const source = await paths.receipt.read();
-    if (!source) return undefined;
+  async #existingHome(paths: ReturnType<GoogleStore['locationPaths']>) {
     try {
-      const value = JSON.parse(source);
-      if (
-        !/^[0-9a-f-]{36}$/u.test(value.generation) ||
-        typeof value.account !== 'string' ||
-        !/^[a-f0-9]{64}$/u.test(value.fingerprint) ||
-        !/^[a-f0-9]{64}$/u.test(value.contents)
-      )
-        throw new Error();
-      if (
-        (value.agentId !== undefined && value.agentId !== agentId) ||
-        (paths.overridden && value.agentId === undefined)
-      )
-        throw new AgentSystemToolError(
-          'tool_identity_mismatch',
-          'This Google home is not owned by the active agent. Select a separate GOG_HOME.',
-        );
-      return value;
+      for (const directory of paths.directories) {
+        assertPrivateDirectory(await lstat(directory), {
+          label: 'Google state',
+          currentUid: this.currentUid,
+        });
+      }
+      return await realpath(paths.directory);
     } catch (error) {
-      if (error instanceof AgentSystemToolError) throw error;
+      if (nodeErrorCode(error) === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
+
+  async #activation(storage: ReceiptStorage, home: string, agentId: string) {
+    const { googleActivations } = await storage.read({ googleActivations: { home } });
+    const row = googleActivations[0];
+    if (!row) return;
+    const receipt = row.value;
+    if (
+      !receipt ||
+      typeof receipt.generation !== 'string' ||
+      !/^[0-9a-f-]{36}$/u.test(receipt.generation) ||
+      typeof receipt.account !== 'string' ||
+      typeof receipt.fingerprint !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(receipt.fingerprint) ||
+      typeof receipt.contents !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(receipt.contents)
+    )
       throw new AgentSystemToolError(
         'configuration_unavailable',
         'Google installation receipt is invalid. Run install.',
       );
-    }
+    if (receipt.agentId !== agentId)
+      throw new AgentSystemToolError(
+        'tool_identity_mismatch',
+        'This Google home is not owned by the active agent. Select a separate GOG_HOME.',
+      );
+    return receipt;
+  }
+
+  async #activeHome(agentId: string, configuredHome?: string) {
+    const home = await this.#existingHome(this.locationPaths(agentId, configuredHome));
+    if (!home) return undefined;
+    return { home, receipt: await this.#activation(await this.receipts(), home, agentId) };
   }
 
   async assertLocation(
@@ -109,7 +119,7 @@ export default class GoogleStore {
     configuredHome: string | undefined,
     workspaces: readonly string[],
   ) {
-    const paths = this.#paths(agentId, configuredHome);
+    const paths = this.locationPaths(agentId, configuredHome);
     // resolve existing parents too, so a symlink cannot hide a home inside a workspace.
     const canonical = async (path: string): Promise<string> => {
       try {
@@ -130,7 +140,7 @@ export default class GoogleStore {
   }
 
   location(agentId: string, configuredHome?: string) {
-    return this.#paths(agentId, configuredHome).directory;
+    return this.locationPaths(agentId, configuredHome).directory;
   }
 
   environment(home: string, password: string): Record<string, string> {
@@ -197,10 +207,19 @@ export default class GoogleStore {
     material: GoogleCredentials,
     configuredHome?: string,
   ): Promise<'missing' | 'drift' | 'ready'> {
-    const receipt = await this.#receipt(agentId, configuredHome);
-    if (!receipt) return 'missing';
+    const active = await this.#activeHome(agentId, configuredHome);
+    if (!active?.receipt) return 'missing';
+    return this.#inspectGeneration(active.home, active.receipt, account, material);
+  }
+
+  async #inspectGeneration(
+    home: string,
+    receipt: GoogleActivationReceipt,
+    account: string,
+    material: GoogleCredentials,
+  ): Promise<'drift' | 'ready'> {
     if (receipt.account !== account || receipt.fingerprint !== material.fingerprint) return 'drift';
-    const generation = join(this.#paths(agentId, configuredHome).directory, receipt.generation);
+    const generation = join(home, receipt.generation);
     const stat = await lstat(generation);
     if (!stat.isDirectory() || stat.isSymbolicLink() || stat.mode & 0o077)
       throw new Error('Google generation is unsafe.');
@@ -217,24 +236,43 @@ export default class GoogleStore {
     configuredHome?: string,
   ) {
     await this.assertLocation(agentId, configuredHome, workspaceDir ? [workspaceDir] : []);
-    if ((await this.inspect(agentId, account, material, configuredHome)) !== 'ready')
+    const active = await this.#activeHome(agentId, configuredHome);
+    if (
+      !active?.receipt ||
+      active.receipt.account !== account ||
+      active.receipt.fingerprint !== material.fingerprint
+    )
       throw new AgentSystemToolError(
         'configuration_unavailable',
         'Google credentials require openclaw agent-system install.',
       );
-    const receipt = (await this.#receipt(agentId, configuredHome))!;
+    return this.#lease(
+      active.home,
+      active.receipt,
+      material,
+      workspaceDir,
+      excludedDirectories,
+      signal,
+    );
+  }
+
+  async #lease(
+    directory: string,
+    receipt: GoogleActivationReceipt,
+    material: GoogleCredentials,
+    workspaceDir?: string,
+    excludedDirectories: readonly string[] = [],
+    signal?: AbortSignal,
+  ) {
     const home = await mkdtemp(join(tmpdir(), 'agent-system-google-'));
     try {
-      const contents = await this.#copy(
-        join(this.#paths(agentId, configuredHome).directory, receipt.generation),
-        home,
-      );
+      const contents = await this.#copy(join(directory, receipt.generation), home);
       if (contents !== receipt.contents)
         throw new Error('Google state changed while being copied.');
       if (workspaceDir)
         await this.client
           .withScope(excludedDirectories, signal)
-          .checkVersion(this.environment(home, material.password), workspaceDir, account);
+          .checkVersion(this.environment(home, material.password), workspaceDir, receipt.account);
       return {
         environment: this.environment(home, material.password),
         sensitiveValues: material.sensitiveValues,
@@ -258,13 +296,14 @@ export default class GoogleStore {
   ): Promise<'created' | 'updated' | 'unchanged'> {
     await this.assertLocation(agentId, configuredHome, workspaceDir ? [workspaceDir] : []);
     const client = this.client.withScope(excludedDirectories);
-    const paths = this.#paths(agentId, configuredHome);
+    const paths = this.locationPaths(agentId, configuredHome);
     await ensurePrivateStateDirectories({
       directories: paths.directories,
       label: 'Google state',
       currentUid: this.currentUid,
     });
-    const lock = await acquirePrivateStateFileLock(paths.directory, {
+    const directory = await realpath(paths.directory);
+    const lock = await acquirePrivateStateFileLock(directory, {
       staleMs: 120000,
       retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
     }).catch((error) => {
@@ -276,18 +315,13 @@ export default class GoogleStore {
     });
     try {
       return await withPrivateStateLock(lock, async () => {
-        const previous = await this.#receipt(agentId, configuredHome);
-        const status = await this.inspect(agentId, account, material, configuredHome);
-        if (status === 'ready') {
-          const lease = await this.acquire(
-            agentId,
-            account,
-            material,
-            undefined,
-            [],
-            undefined,
-            configuredHome,
-          );
+        const storage = await this.receipts();
+        const previous = await this.#activation(storage, directory, agentId);
+        if (
+          previous &&
+          (await this.#inspectGeneration(directory, previous, account, material)) === 'ready'
+        ) {
+          const lease = await this.#lease(directory, previous, material);
           try {
             await client.verify(lease.environment, workspaceDir, account);
           } finally {
@@ -296,7 +330,7 @@ export default class GoogleStore {
           return 'unchanged';
         }
         const generation = randomUUID();
-        const home = join(paths.directory, generation);
+        const home = join(directory, generation);
         await mkdir(home, { mode: 0o700 });
         let installed = false;
         try {
@@ -329,20 +363,27 @@ export default class GoogleStore {
           );
           await client.verify(environment, workspaceDir, account);
           const contents = await this.#copy(home);
-          await paths.receipt.write(
-            JSON.stringify({
-              agentId,
-              generation,
-              account,
-              fingerprint: material.fingerprint,
-              contents,
-            }),
-          );
+          await storage.write([
+            {
+              table: 'googleActivations',
+              action: previous ? 'save' : 'insert',
+              row: {
+                home: directory,
+                value: {
+                  agentId,
+                  generation,
+                  account,
+                  fingerprint: material.fingerprint,
+                  contents,
+                },
+              },
+            },
+          ]);
           installed = true;
           assertPrivateStateLocksHeld();
           if (previous)
-            await rm(join(paths.directory, previous.generation), { recursive: true, force: true });
-          return status === 'missing' ? 'created' : 'updated';
+            await rm(join(directory, previous.generation), { recursive: true, force: true });
+          return previous ? 'updated' : 'created';
         } finally {
           if (!installed) await rm(home, { recursive: true, force: true });
         }

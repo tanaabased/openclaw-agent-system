@@ -13,10 +13,6 @@ describe('index', () => {
     assert.equal(plugin.name, 'Agent System');
     assert.equal(typeof plugin.register, 'function');
     assert.equal(plugin.configSchema.jsonSchema?.additionalProperties, false);
-    assert.equal(
-      Object.keys(plugin.configSchema.jsonSchema?.properties ?? {}).includes('githubNotifications'),
-      true,
-    );
     assert.ok(Object.keys(plugin.configSchema.jsonSchema?.properties ?? {}).includes('opCache'));
   });
 

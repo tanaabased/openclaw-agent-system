@@ -78,7 +78,11 @@ const fixtures: Fixture[] = [
           return (
             result.agentId === 'runtime-codex' &&
             result.status === 'healthy' &&
-            Array.isArray(result.findings)
+            Array.isArray(result.findings) &&
+            result.findings.some(
+              (finding: { stepId?: string; code?: string }) =>
+                finding.stepId === 'maintenance' && finding.code === 'automation-healthy',
+            )
           );
         } catch {
           return false;

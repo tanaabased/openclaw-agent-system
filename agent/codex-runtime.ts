@@ -681,6 +681,7 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
     if (action === 'threads-sync' || action === 'prepare') {
       const prepared = await codexNativeRuntimeResult(pluginData, 'automations', [
         'plan',
+        'sync',
         'inspect',
       ]);
       if (typeof prepared.digest !== 'string') throw new Error('automation-native-plan-required');
@@ -700,6 +701,7 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
       const prepared = await codexNativeRuntimeResult(pluginData, 'automations', [
         'prepare',
         'plan',
+        'sync',
         'inspect',
       ]);
       const digest = prepared.status === 'prepared' ? prepared.digest : prepared.pendingDigest;
@@ -733,6 +735,7 @@ runCodexRuntime().catch((error: unknown) => {
         ? {
             component: error.component,
             code: error.code,
+            ...(process.argv[2] === 'setup' ? error.progress : undefined),
             ...(error.stepId === undefined ? {} : { stepId: error.stepId }),
           }
         : error instanceof CodexSetupError
@@ -750,7 +753,7 @@ runCodexRuntime().catch((error: unknown) => {
   const pickup = error instanceof IssuePickupFailure ? error : undefined;
   const notice =
     !pickup &&
-    ['intake', 'dispatch', 'continuation', 'delivery', 'model-routing'].includes(
+    ['intake', 'dispatch', 'review', 'continuation', 'delivery', 'model-routing'].includes(
       process.argv[2] ?? '',
     )
       ? codexIssueNotice({

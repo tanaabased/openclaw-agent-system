@@ -13,6 +13,7 @@ import GoogleClient, {
   googleFailureStatus,
 } from '../tools/google/client.ts';
 import GoogleStore from '../tools/google/store.ts';
+import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import createGoogleTool from '../tools/google/tool.ts';
 import {
   fakeGoogle,
@@ -48,9 +49,11 @@ describe('google managed runtime', () => {
     const events: string[] = [];
     const logs: string[] = [];
     const runner = fakeGoogle(requests);
+    const { installation } = await sqliteAgentFixture(join(root, 'storage'), 'one');
     const store = new GoogleStore(
       join(root, 'private'),
       new GoogleClient(runner, { PATH: '/usr/bin' }),
+      async () => installation,
     );
     await store.reconcile('one', googleConfiguration.account, material(), workspace);
     requests.length = 0;

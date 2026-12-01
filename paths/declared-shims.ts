@@ -2,6 +2,12 @@ import { lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import writeAtomic from './write-atomic.ts';
 
+export class DeclaredShimDirectoryError extends Error {
+  constructor(directory: string) {
+    super(`expected a directory at ${directory} for declared launchers.`);
+  }
+}
+
 export default async function declaredShims(
   directory: string,
   launcher: string,
@@ -18,8 +24,7 @@ export default async function declaredShims(
     if (!ids.length || !repair) return ids.length > 0;
     await mkdir(directory, { recursive: true, mode: 0o700 });
     changed = true;
-  } else if (!stat.isDirectory())
-    throw new Error('Declared launcher directory is not a directory.');
+  } else if (!stat.isDirectory()) throw new DeclaredShimDirectoryError(directory);
   const expected = new Set(ids);
   const command = quoteShimWord(launcher);
   const prefix = codexHome ? 'CODEX_HOME=' + quoteShimWord(codexHome) + ' ' : '';

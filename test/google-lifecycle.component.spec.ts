@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { AgentSystemCliRunRequest } from '../api/types.ts';
 import type { AgentManifest } from '../manifest/types.ts';
 import createGoogleCapability from '../tools/google/capability.ts';
+import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { fakeGoogle, googleConfiguration, googleValues } from './google-test-fixture.ts';
 
 describe('google lifecycle', () => {
@@ -30,7 +31,12 @@ describe('google lifecycle', () => {
     const values: Record<string, string> = { ...googleValues };
     let resolutions = 0;
     const requests: AgentSystemCliRunRequest[] = [];
+    const { installation, sqliteInstallation } = await sqliteAgentFixture(
+      join(root, 'storage'),
+      'one',
+    );
     const capability = createGoogleCapability({
+      sqliteInstallation,
       baseEnvironment: { PATH: hostBin },
       excludedExecutableDirectories: excluded ? [hostBin] : [],
       privateStateRoot: join(root, 'private'),
@@ -52,6 +58,7 @@ describe('google lifecycle', () => {
       },
     });
     return {
+      installation,
       contribution: capability.lifecycleContributions[0]!,
       context: { workspaceDir, manifest },
       requests,
@@ -67,14 +74,14 @@ describe('google lifecycle', () => {
     assert.equal((await f.contribution.inspect!(f.context))[0]?.status, 'drift');
     assert.equal(f.requests.length, 0);
     assert.equal((await f.contribution.reconcile!(f.context)).outcomes[0]?.status, 'created');
-    const receiptPath = join(root, 'private', 'one', 'tools', 'gog', 'current.json');
-    const before = await readFile(receiptPath, 'utf8');
+    const before = await f.installation.read({ googleActivations: {} });
+    assert.equal(before.googleActivations.length, 1);
     f.requests.length = 0;
     const findings = await f.contribution.inspect!(f.context);
     assert.equal(findings[0]?.code, 'google-live-identity-ready');
     assert.ok(f.requests.some((request) => request.argv.includes('oauth2.userinfo.get')));
     assert.ok(!f.requests.some((request) => request.argv.includes('auth')));
-    assert.equal(await readFile(receiptPath, 'utf8'), before);
+    assert.deepEqual(await f.installation.read({ googleActivations: {} }), before);
   });
   it('should report a missing account passively and resolve an inherited email and declared home', async () => {
     const f = await fixture();
@@ -88,7 +95,10 @@ describe('google lifecycle', () => {
     const home = join(root, 'declared-gog');
     f.values.GOG_HOME = home;
     assert.equal((await f.contribution.reconcile!(f.context)).outcomes[0]?.status, 'created');
-    assert.equal(JSON.parse(await readFile(join(home, 'current.json'), 'utf8')).agentId, 'one');
+    const { googleActivations } = await f.installation.read({
+      googleActivations: { home: await realpath(home) },
+    });
+    assert.equal(googleActivations[0]?.value.agentId, 'one');
     assert.equal((await f.contribution.inspect!(f.context))[0]?.code, 'google-live-identity-ready');
   });
   it('should reject excluded executables before resolving secrets or importing state', async () => {

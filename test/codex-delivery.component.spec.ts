@@ -29,6 +29,7 @@ import type CodexDispatchStore from '../agent/tasks/dispatch/codex-dispatch-stat
 import { runCodexIntake } from '../agent/codex-intake.ts';
 import { selectCodexTaskContext } from '../agent/tasks/context/codex-task-context.ts';
 import { bindCodexWorkspace } from '../agent/identity/codex-workspace-binding.ts';
+import { taskResponse } from '../agent/tasks/response/task-response.ts';
 
 const id = 'd'.repeat(64);
 const firstHead = 'a'.repeat(40);
@@ -1414,8 +1415,11 @@ describe('agent/codex-delivery', () => {
       ],
     );
     assert.ok(!gitCalls.some((argv) => argv[0] === 'commit'));
-    assert.equal((await request('present')).status, 'linked');
-    assert.equal((await request('reconcile')).status, 'ready');
+    const beforeAttachment = await request('present');
+    assert.equal(beforeAttachment.status, 'linked');
+    assert.match(String(beforeAttachment.presentation), /delivery-attachment-pending/u);
+    const pendingAttachment = await request('reconcile');
+    assert.equal(pendingAttachment.status, 'ready');
     attached = true;
     const linked = await request('link');
     assert.equal(linked.status, 'linked');
@@ -1423,6 +1427,13 @@ describe('agent/codex-delivery', () => {
     const presented = await request('present');
     assert.equal(presented.status, 'linked');
     assert.deepEqual(presented.notices, []);
+    const summary = await taskResponse('codex', [], async function* () {
+      yield beforeAttachment;
+      yield pendingAttachment;
+      yield presented;
+    });
+    assert.match(summary.presentation, /PULL REQUEST/u);
+    assert.doesNotMatch(summary.presentation, /delivery-attachment-pending/u);
     assert.match(String(presented.instruction), /complete presentation Markdown.*final reply/u);
     assert.match(String(presented.instruction), /including the PR card and all notices/u);
     assert.match(String(presented.instruction), /card generation, not visible delivery/u);
