@@ -1,5 +1,5 @@
 import type { RuntimeStorageOptions } from '../../agent/storage/backend.ts';
-import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import {
@@ -9,10 +9,12 @@ import {
 } from '../../core/private-state-lock-context.ts';
 import type acquirePrivateStateFileLock from '../../core/private-state-file-lock.ts';
 import isPathContained from '../../utils/is-path-contained.ts';
-import nodeErrorCode from '../../utils/node-error-code.ts';
 import GitCommandError from './command-error.ts';
 import GitWorktreeConflict from './worktree-conflict.ts';
-import GitRepositoryService, { type ResolvedRepository } from './repository-service.ts';
+import GitRepositoryService, {
+  repositoryPathKind,
+  type ResolvedRepository,
+} from './repository-service.ts';
 import type { GitWorktreeConfiguration } from './config-schema.ts';
 import type GitWorktreeLayoutService from './worktree-layout-service.ts';
 import type { GitWorktreeLayout } from './worktree-layout.ts';
@@ -79,17 +81,6 @@ interface RegisteredWorktree {
 
 function getOwn<T>(record: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(record, key) ? record[key] : undefined;
-}
-
-async function pathKind(path: string): Promise<'absent' | 'directory' | 'unsafe'> {
-  try {
-    const stats = await lstat(path);
-    if (!stats.isDirectory() || stats.isSymbolicLink()) return 'unsafe';
-    return (await realpath(path)) === path ? 'directory' : 'unsafe';
-  } catch (error) {
-    if (nodeErrorCode(error) === 'ENOENT') return 'absent';
-    throw error;
-  }
 }
 
 function validateIdentifier(value: string, label: string): void {
@@ -247,7 +238,7 @@ export default class GitWorktreeService {
       }
       return this.#result(input.repositoryId, input.workId, existing, 'existing');
     }
-    if ((await pathKind(path)) !== 'absent') {
+    if ((await repositoryPathKind(path)) !== 'absent') {
       throw new GitWorktreeConflict(
         'path-occupied',
         'The deterministic Git worktree path is already occupied.',
@@ -386,7 +377,7 @@ export default class GitWorktreeService {
           (worktree) => worktree.path === path,
         )
       : undefined;
-    const kind = await pathKind(path);
+    const kind = await repositoryPathKind(path);
     if (!existing || !repository)
       return { ...base, status: kind === 'absent' ? 'missing' : 'unsafe' };
     if (
@@ -499,7 +490,7 @@ export default class GitWorktreeService {
         layout.repositoryRoot,
         gitWorktreeRepositoryDirectoryName(selectedId),
       );
-      if ((await pathKind(managedPath)) === 'absent') return [];
+      if ((await repositoryPathKind(managedPath)) === 'absent') return [];
       return [await this.#repositoryService.resolve(context, layout, selectedId)];
     }
     const local = Object.entries(layout.localRepositories).map(([repositoryId, path]) => ({

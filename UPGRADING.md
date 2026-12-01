@@ -7,24 +7,24 @@ check the [host versions](#minimum-version-changes), migrate any
 [GitHub repository rules](#github-workflow-configuration), and review your
 [automation model defaults](#automation-model-defaults).
 
+If you set the retired OpenClaw comment limit, run
+`openclaw config unset plugins.entries.agent-system.config.githubNotifications` before upgrading.
+
 ## SQLite v1
 
-Before upgrading from a pilot build, back up both the installation database and
-the per-agent databases. If Install reports an older pilot schema, follow the
-[source installation instructions](./DEVELOPMENT.md#install-from-source) from the
-[`sqlite-pilot-final` tag](https://github.com/tanaabased/openclaw-agent-system/tree/sqlite-pilot-final).
-Run Install for every affected workspace with that build, then retry with v1.
-Keep the final pilot backup until v1 passes Doctor and a repeat Install reports
-the databases unchanged.
+For a pilot installation or backup, restore copies of the installation database
+and every per-agent database into an isolated staging environment. Follow the source
+installation instructions at each pinned revision and run Agent System Install
+against the staged databases for every affected workspace in this order:
 
-## GoG activation receipts
+1. [`sqlite-pilot-final` (`788ced16`)](https://github.com/tanaabased/openclaw-agent-system/tree/788ced16cd29c2415a682bf4e78079ff8fe0d3c0)
+   applies any remaining pilot migrations.
+2. [SQLite v1 bridge (`e0c53d8d`)](https://github.com/tanaabased/openclaw-agent-system/tree/e0c53d8d8747919a93652b2c4ab329ce91d29b00)
+   converts the final pilot databases to v1.
 
-After upgrading, run `openclaw agent-system install` for each GoG-enabled agent before
-using managed GoG commands. Install verifies matching credential generations and
-moves their activation receipts from `current.json` into Agent System storage.
-OAuth files, keyrings, and GoG configuration stay in their existing homes. Existing
-working credentials need no new OAuth consent. If import fails before commit, keep
-`current.json` and its credential generation in place, then retry Install.
+Verify the staged databases with Doctor and an unchanged repeat Install before
+using the converted copies with the current version. Installations already on
+SQLite v1 can upgrade directly.
 
 ## Automation model defaults
 

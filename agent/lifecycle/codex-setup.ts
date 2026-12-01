@@ -1,8 +1,13 @@
 import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declared-shims.ts';
 import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
+import codexHostAccess from '../codex-host-access.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
-import codexStorageLocation, { codexLauncherStore } from '../storage/codex-storage.ts';
-import { upgradeCodexConfiguration } from '../codex-configuration.ts';
+import codexStorageLocation, {
+  canonicalCodexHome,
+  codexLauncherStore,
+} from '../storage/codex-storage.ts';
+import { parseStorageConfig } from '../../manifest/storage-schema.ts';
+import { readCodexConfiguration } from '../codex-configuration.ts';
 import { pendingStorageMigration, storageLifecycles } from '../storage/storage-lifecycle.ts';
 import { delimiter } from 'node:path';
 import { codexInstanceStore } from '../tasks/dispatch/codex-assignment-claims.ts';
@@ -203,16 +208,26 @@ async function runtime(
     runtime: 'codex' as const,
     ...(signal === undefined ? {} : { signal }),
     async assertCurrent() {
-      const current = await codexBindingSnapshot(pluginData, inspectBinding);
+      const current = await codexBindingSnapshot(pluginData, inspectBinding).catch(
+        (error: unknown) => {
+          if (!(error instanceof CodexSetupError)) throw error;
+          throw new AgentSystemLifecycleError('setup', error.code, error.message, { cause: error });
+        },
+      );
       if (!sameBindingSnapshot(selected, current)) {
-        throw new CodexSetupError(
+        throw new AgentSystemLifecycleError(
+          'setup',
           'codex-setup-stale',
           'The Codex workspace binding or manifest changed during setup.',
         );
       }
     },
   };
-  const storage = storageLifecycles(codexStorageLocation(pluginData, selected.manifest.manifest));
+  const storage = storageLifecycles(
+    codexStorageLocation(pluginData, selected.manifest.manifest),
+    undefined,
+    await canonicalCodexHome(dependencies.codexHome),
+  );
   const environmentExport = createEnvironmentExportLifecycle({
     target: () => ({
       root: pluginData,
@@ -285,13 +300,20 @@ export async function inspectCodexSetup(
   const databaseFindings = (
     await Promise.all(storage.map((database) => database.inspect(context)))
   ).flat();
-  const migration = databaseFindings.find(pendingStorageMigration);
-  const intake = migration
+  // Workflow-record findings can leave other consumers usable. Block dependent checks only
+  // when the database itself cannot be used or its installation source is missing.
+  const storageBlocker =
+    databaseFindings.find(
+      ({ status, code, component }) =>
+        status === 'blocked' &&
+        (code.startsWith(`${component}-`) || code === 'automation-storage-source-missing'),
+    ) ?? databaseFindings.find(pendingStorageMigration);
+  const intake = storageBlocker
     ? {
         version: 1,
         status: 'blocked',
-        code: migration.code,
-        remediation: migration.remediation,
+        code: storageBlocker.code,
+        remediation: storageBlocker.remediation,
         baselineAt: null,
         checkpoint: null,
         blocker: null,
@@ -306,13 +328,12 @@ export async function inspectCodexSetup(
     .catch(() => undefined);
   const launcher = await inspectCodexLauncher({ saved, environment, signal });
   const lookup = await codexLauncherLookup(launcher, environment.PATH, source === 'operator-cli');
-  const blockedSchedule = databaseFindings.find(
-    (f) =>
-      f.code === 'automation-ownership-invalid' ||
-      f.code === 'automation-thread-ownership-invalid' ||
-      f.code === 'automation-storage-source-missing',
-  );
-  const scheduleMigrationCode = migration?.code;
+  const scheduleBlocker =
+    storageBlocker ??
+    databaseFindings.find(
+      ({ code }) =>
+        code === 'automation-ownership-invalid' || code === 'automation-thread-ownership-invalid',
+    );
   return {
     status: 'inspected' as const,
     agentId: selected.agentId,
@@ -324,13 +345,13 @@ export async function inspectCodexSetup(
       ...lookup,
       ...(await codexShimFinding(pluginData, context.manifest, launcher)),
       ...(await opFindings(pluginData, dependencies)),
-      ...(migration
+      ...(storageBlocker
         ? [
             {
               component: 'issue-pickup',
               status: 'blocked' as const,
-              code: migration.code,
-              message: 'Issue pickup readiness is waiting for Agent System Install.',
+              code: storageBlocker.code,
+              message: 'Issue pickup readiness requires usable Agent System storage.',
             },
           ]
         : await inspectCodexPickup(pluginData, dependencies)),
@@ -350,7 +371,7 @@ export async function inspectCodexSetup(
         component: environmentExport.id,
       })),
       ...databaseFindings,
-      ...(migration
+      ...(storageBlocker
         ? []
         : (await instanceIdentity(codexInstanceStore(pluginData)).inspect!(context)).map(
             (finding) => ({ ...finding, component: 'instance-identity' }),
@@ -360,15 +381,14 @@ export async function inspectCodexSetup(
         ...diagnostic,
       })),
     ],
-    automations:
-      blockedSchedule?.code || scheduleMigrationCode
-        ? blockedScheduleInspection(blockedSchedule?.code ?? scheduleMigrationCode!)
-        : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
-            doctor: true,
-          }).catch((error: unknown) => {
-            if (!(error instanceof AgentSystemLifecycleError)) throw error;
-            return blockedScheduleInspection(error.code);
-          }),
+    automations: scheduleBlocker
+      ? blockedScheduleInspection(scheduleBlocker.code)
+      : await inspectCodexAutomations(pluginData, dependencies.automationInputs, dependencies, {
+          doctor: true,
+        }).catch((error: unknown) => {
+          if (!(error instanceof AgentSystemLifecycleError)) throw error;
+          return blockedScheduleInspection(error.code);
+        }),
   };
 }
 
@@ -396,55 +416,81 @@ export async function installCodexSetup(
     (finding) => finding.status === 'blocked',
   );
   await context.assertCurrent();
-  await upgradeCodexConfiguration(pluginData);
+  parseStorageConfig((await readCodexConfiguration(pluginData))?.storage);
   const { skipSetupHost, skipSetupAgent } = selectedSetupPhases(options);
-  const result =
-    skipSetupHost && skipSetupAgent
-      ? ({ outcomes: [], warnings: [] } satisfies AgentSystemLifecycleReconcileResult)
-      : await lifecycle.reconcile(
-          context,
-          skipSetupHost ? 'agent' : skipSetupAgent ? 'host' : undefined,
-        );
-  result.warnings.push(...setupSkipWarnings(options, context.manifest));
-  for (const database of storage) {
-    await context.assertCurrent();
-    result.outcomes.push(...(await database.reconcile(context)).outcomes);
-  }
-  const instance = await instanceIdentity(codexInstanceStore(pluginData)).reconcile!(context);
-  result.outcomes.push(
-    ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
-  );
-  await context.assertCurrent();
-  const shims = await reconcileCodexShims(pluginData, context.manifest, {
-    saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
-    environment: dependencies.baseEnvironment ?? process.env,
-    signal,
-  });
-  result.outcomes.push(...shims.outcomes);
-  result.warnings.push(...shims.warnings);
-  const exportSettings = context.manifest.environment?.export;
-  const bindingBlocked = blockedCredentials.some(({ code }) =>
-    code.startsWith('codex-op-binding-'),
-  );
-  if (exportSettings && (!exportSettings.variables.length || !bindingBlocked)) {
-    try {
-      const exported = await environmentExport.reconcile(context);
-      result.outcomes.push(
-        ...exported.outcomes.map((outcome) => ({ ...outcome, component: environmentExport.id })),
-      );
-    } catch (error) {
-      if (!(error instanceof AgentSystemLifecycleError)) throw error;
-      const finding = {
-        code: error.code,
-        component: error.component,
-        message: error.rawMessage,
-        status: 'blocked' as const,
-      };
-      throw new CodexSetupError(error.code, error.rawMessage, {
-        ...result,
-        findings: [...blockedCredentials, finding],
-      });
+  const result: AgentSystemLifecycleReconcileResult = { outcomes: [], warnings: [] };
+  try {
+    for (const database of storage) {
+      await context.assertCurrent();
+      result.outcomes.push(...(await database.reconcile(context)).outcomes);
     }
+    result.warnings.push(...setupSkipWarnings(options, context.manifest));
+    if (!skipSetupHost || !skipSetupAgent) {
+      await context.assertCurrent();
+      const setup = await lifecycle.reconcile(
+        context,
+        skipSetupHost ? 'agent' : skipSetupAgent ? 'host' : undefined,
+      );
+      result.outcomes.push(...setup.outcomes);
+      result.warnings.push(...setup.warnings);
+    }
+    const instance = await instanceIdentity(codexInstanceStore(pluginData)).reconcile!(context);
+    result.outcomes.push(
+      ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
+    );
+    await context.assertCurrent();
+    const shims = await reconcileCodexShims(pluginData, context.manifest, {
+      saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
+      environment: dependencies.baseEnvironment ?? process.env,
+      signal,
+    });
+    result.outcomes.push(...shims.outcomes);
+    result.warnings.push(...shims.warnings);
+    const exportSettings = context.manifest.environment?.export;
+    const bindingBlocked = blockedCredentials.some(({ code }) =>
+      code.startsWith('codex-op-binding-'),
+    );
+    if (exportSettings && (!exportSettings.variables.length || !bindingBlocked)) {
+      try {
+        const exported = await environmentExport.reconcile(context);
+        result.outcomes.push(
+          ...exported.outcomes.map((outcome) => ({ ...outcome, component: environmentExport.id })),
+        );
+      } catch (error) {
+        if (!(error instanceof AgentSystemLifecycleError)) throw error;
+        const finding = {
+          code: error.code,
+          component: error.component,
+          message: error.rawMessage,
+          status: 'blocked' as const,
+        };
+        throw new CodexSetupError(error.code, error.rawMessage, {
+          ...result,
+          findings: [...blockedCredentials, finding],
+        });
+      }
+    }
+  } catch (error) {
+    if (
+      signal?.aborted ||
+      codexHostAccess(error) ||
+      (!result.outcomes.length && !result.warnings.length)
+    )
+      throw error;
+    if (error instanceof CodexSetupError) {
+      if (error.partialInstall) throw error;
+      throw new CodexSetupError(error.code, error.message, { ...result, findings: [] });
+    }
+    const failure =
+      error instanceof AgentSystemLifecycleError
+        ? error
+        : new AgentSystemLifecycleError(
+            'install',
+            'install-failed',
+            error instanceof Error ? error.message : 'Installation failed.',
+            { cause: error },
+          );
+    throw failure.withInstallProgress(result, [{ component: 'lifecycle' }]);
   }
   // local setup does not receive enrolled credentials; do not hand off to automation sync when blocked.
   const [blocker] = blockedCredentials;

@@ -6,7 +6,7 @@ import type {
   AgentSystemLifecycleReconcileResult,
 } from '../core/lifecycle-registry.ts';
 import type { AgentManifest } from '../manifest/types.ts';
-import declaredShims from './declared-shims.ts';
+import declaredShims, { DeclaredShimDirectoryError } from './declared-shims.ts';
 
 export const codexShimDirectory = (pluginData: string) => join(pluginData, 'declared-bin');
 
@@ -57,19 +57,32 @@ export async function codexShimFinding(
   manifest: AgentManifest,
   launcher: Awaited<ReturnType<typeof inspectCodexLauncher>>,
 ): Promise<AgentSystemLifecycleFinding[]> {
-  const result = await check(pluginData, manifest, false, launcher);
-  // doctor already reports the launcher prerequisite under its own component.
-  if (result.launcher) return result.launcher.component === component ? [result.launcher] : [];
-  if (!result.changed && !result.configured) return [];
-  return [
-    {
-      component,
-      status: result.changed ? 'drift' : 'healthy',
-      code: result.changed ? 'declared-shims-drift' : 'declared-shims-ready',
-      message: result.directory,
-      ...(result.changed && { remediation: 'run agent-system install.' }),
-    },
-  ];
+  try {
+    const result = await check(pluginData, manifest, false, launcher);
+    // doctor already reports the launcher prerequisite under its own component.
+    if (result.launcher) return result.launcher.component === component ? [result.launcher] : [];
+    if (!result.changed && !result.configured) return [];
+    return [
+      {
+        component,
+        status: result.changed ? 'drift' : 'healthy',
+        code: result.changed ? 'declared-shims-drift' : 'declared-shims-ready',
+        message: result.directory,
+        ...(result.changed && { remediation: 'run agent-system install.' }),
+      },
+    ];
+  } catch (error) {
+    if (!(error instanceof DeclaredShimDirectoryError)) throw error;
+    return [
+      {
+        component,
+        status: 'blocked',
+        code: 'declared-shims-directory-invalid',
+        message: error.message,
+        remediation: 'move the conflicting entry aside, then run agent-system install.',
+      },
+    ];
+  }
 }
 
 export async function reconcileCodexShims(

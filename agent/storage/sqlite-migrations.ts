@@ -6,13 +6,11 @@ import { drizzle } from 'drizzle-orm/node-sqlite';
 import { migrateSync } from 'drizzle-orm/sqlite-core';
 
 import { AgentSystemLifecycleError } from '../../core/lifecycle-registry.ts';
-import { sqlitePilotHistory, sqlitePilotTag } from './sqlite-pilot-history.ts';
 
 type StorageComponent = 'agent-storage' | 'agent-system-storage';
 interface MigrationPlan {
-  kind: 'fresh' | 'pilot' | 'older-pilot' | 'current';
+  kind: 'fresh' | 'current';
   pending: MigrationMeta[];
-  recovery?: { tag: string; pending: string[] };
 }
 
 const journalName = '__drizzle_migrations';
@@ -63,7 +61,6 @@ export function sqliteMigrationPlan(
   const baseline = migrations[0];
   if (!baseline) throw new Error('no packaged SQLite migrations');
   const installation = component === 'agent-system-storage';
-  const pilot = installation ? sqlitePilotHistory.installation : sqlitePilotHistory.agent;
   const rows = readSqliteJournal(client);
   const fail = (condition: string, message: string): never => {
     throw new AgentSystemLifecycleError(component, `${component}-${condition}`, message);
@@ -84,34 +81,17 @@ export function sqliteMigrationPlan(
     return { kind: 'fresh', pending: migrations };
   }
 
-  const isPilot = pilot.some(({ name }) => name === rows[0]?.name);
-  const expected = isPilot ? pilot : migrations;
-  const known = new Map(expected.map(({ name, hash }) => [name, hash]));
+  const known = new Map(migrations.map(({ name, hash }) => [name, hash]));
   for (const [index, { name, hash }] of rows.entries()) {
     if (typeof name !== 'string' || !known.has(name))
-      fail('unknown-migration', `unknown applied migration ${name}. use a build that includes it`);
+      fail(
+        'unknown-migration',
+        `unknown applied migration ${name}. use a build that includes it. if restoring a pre-v1 backup, follow the SQLite v1 recovery guide at https://github.com/tanaabased/openclaw-agent-system/blob/main/UPGRADING.md#sqlite-v1`,
+      );
     if (hash !== known.get(String(name)))
       fail('checksum-mismatch', 'migration checksum mismatch for ' + name);
-    if (name !== expected[index]?.name)
+    if (name !== migrations[index]?.name)
       fail('migration-order-mismatch', 'migration journal is out of order at ' + name);
   }
-  if (!isPilot) return { kind: 'current', pending: migrations.slice(rows.length) };
-  if (rows.length < pilot.length)
-    return {
-      kind: 'older-pilot',
-      pending: [],
-      recovery: { tag: sqlitePilotTag, pending: pilot.slice(rows.length).map(({ name }) => name) },
-    };
-  if (!isDeepStrictEqual(schemaObjects(client), baselineSchema(baseline)))
-    fail('schema-mismatch', 'the SQLite schema differs from the final pilot baseline');
-  return { kind: 'pilot', pending: migrations };
-}
-
-export function replacePilotJournal(client: DatabaseSync, baseline: MigrationMeta) {
-  client.exec('DELETE FROM __drizzle_migrations');
-  client
-    .prepare(
-      'INSERT INTO __drizzle_migrations (name, hash, created_at, applied_at) VALUES (?, ?, ?, ?)',
-    )
-    .run(baseline.name, baseline.hash, baseline.folderMillis, new Date().toISOString());
+  return { kind: 'current', pending: migrations.slice(rows.length) };
 }

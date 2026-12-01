@@ -6,8 +6,6 @@ import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { join } from 'node:path';
-import { seedPilotJournal } from './sqlite-agent-fixture.ts';
-import { sqlitePilotHistory, sqlitePilotTag } from '../agent/storage/sqlite-pilot-history.ts';
 
 import { bindCodexWorkspace } from '../agent/identity/codex-workspace-binding.ts';
 import {
@@ -50,7 +48,7 @@ describe('agent/codex-setup', () => {
     baseEnvironment: { HOME: '/tmp', PATH: '/bin:/usr/bin' },
   };
 
-  it('defaults omitted codex cleanup and preserves configured cleanup when install retires installation settings', async () => {
+  it('defaults omitted codex cleanup and preserves operator settings through install', async () => {
     assert.deepEqual(await codexCleanupConfiguration(pluginData), parseCleanupConfiguration());
     await manifest('');
     const instance = join(pluginData, 'instance');
@@ -71,9 +69,7 @@ describe('agent/codex-setup', () => {
     await inspectCodexSetup(pluginData, undefined, dependencies);
     assert.equal(await readFile(settings, 'utf8'), legacy);
     await installCodexSetup(pluginData, undefined, dependencies);
-    assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), {
-      cleanup,
-    });
+    assert.equal(await readFile(settings, 'utf8'), legacy);
     assert.deepEqual(
       await codexCleanupConfiguration(pluginData),
       parseCleanupConfiguration(cleanup),
@@ -90,14 +86,12 @@ describe('agent/codex-setup', () => {
     });
   });
 
-  it('should preserve a missing installation source guard and cut over all codex agent journals', async () => {
+  it('should refuse to recreate missing installation storage while a codex schedule has an owner', async () => {
     await manifest('');
     const deps = { ...dependencies, codexHome: join(root, 'codex') };
     const location = codexStoragePaths(pluginData);
     const bound = bindSqliteStorage(location, 'emori');
-    const other = bindSqliteStorage(location, 'other');
     await bound.agent.install();
-    await other.agent.install();
     await bound.installation.install();
     const scope = automationHash({
       runtime: 'codex',
@@ -106,85 +100,91 @@ describe('agent/codex-setup', () => {
       agentId: 'emori',
     });
     const path = join(location.agentRoot, 'emori.sqlite');
-    const otherPath = join(location.agentRoot, 'other.sqlite');
     const sharedPath = join(location.installationRoot, 'agent-system.sqlite');
     {
       using agent = new DatabaseSync(path);
-      using inactive = new DatabaseSync(otherPath);
-      using shared = new DatabaseSync(sharedPath);
       agent
         .prepare(
           'INSERT INTO automation_state(scope,workspace,codex_home,agent_id,data) VALUES(?,?,?,?,?)',
         )
         .run(scope, workspace, deps.codexHome, 'emori', JSON.stringify({ version: 1, scope }));
-      seedPilotJournal(agent, 'agent');
-      seedPilotJournal(inactive, 'agent');
-      seedPilotJournal(shared, 'installation');
     }
 
     await rename(sharedPath, sharedPath + '.backup');
     const missing = await inspectCodexSetup(pluginData, undefined, deps);
-    assert(
-      missing.automations.findings.some((row) => row.code === 'automation-storage-source-missing'),
-    );
+    assert.equal(missing.automations.status, 'blocked');
+    assert.ok(missing.findings.some(({ code }) => code === 'automation-storage-source-missing'));
     await assert.rejects(installCodexSetup(pluginData, undefined, deps), {
       code: 'automation-storage-source-missing',
     });
     await assert.rejects(access(sharedPath), { code: 'ENOENT' });
     await rename(sharedPath + '.backup', sharedPath);
-    const preview = await inspectCodexSetup(pluginData, undefined, deps);
-    assert.equal(preview.automations.status, 'blocked');
-    assert(preview.findings.some((row) => row.code === 'agent-system-storage-migrations-pending'));
     await installCodexSetup(pluginData, undefined, deps);
     const ready = await inspectCodexSetup(pluginData, undefined, deps);
     assert(ready.findings.some((row) => row.code === 'agent-system-storage-ready'));
     assert.equal(ready.automations.status, 'aligned');
-    assert.equal((await other.agent.inspect()).status, 'healthy');
     assert.equal((await bound.agent.listScheduleOwners())[0]?.scope, scope);
   });
 
-  it('should require the recovery build before installing across incompatible pilot journals', async () => {
+  it('should report an unrecognized storage journal without reopening it for pickup', async () => {
     await manifest('');
     const location = codexStoragePaths(pluginData);
-    const current = bindSqliteStorage(location, 'emori');
-    await current.agent.install();
-    await current.installation.install();
-    const path = join(location.agentRoot, 'emori.sqlite');
-    const sharedPath = join(location.installationRoot, 'agent-system.sqlite');
-    const pin = { login: 'operator', nodeId: 'U_operator', type: 'User' };
+    const { agent, installation } = bindSqliteStorage(location, 'emori');
+    await agent.install();
+    await installation.install();
+    const file = join(location.agentRoot, 'emori.sqlite');
     {
-      using agent = new DatabaseSync(path);
-      using installation = new DatabaseSync(sharedPath);
-      agent
-        .prepare(
-          'INSERT INTO github_identity_pins (scope,id,login,node_id,type) VALUES (?,?,?,?,?)',
-        )
-        .run('fixture', '@operator', pin.login, pin.nodeId, pin.type);
-      seedPilotJournal(agent, 'agent');
-      seedPilotJournal(installation, 'installation', sqlitePilotHistory.installation.length - 2);
+      using db = new DatabaseSync(file);
+      db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
     }
-    const before = await readFile(path);
-    const beforeShared = await readFile(sharedPath);
-    const preview = await inspectCodexSetup(pluginData, undefined, dependencies);
-    assert(
-      preview.findings.some(
-        ({ storageMigration }) => storageMigration?.recoveryTag === sqlitePilotTag,
+    const before = await readFile(file);
+    const result = await inspectCodexSetup(pluginData, undefined, dependencies);
+    const code = 'agent-storage-unknown-migration';
+    assert.equal(result.intake.code, code);
+    assert.equal(result.automations.status, 'blocked');
+    const storage = result.findings.find(({ component }) => component === 'agent-storage');
+    assert.equal(storage?.code, code);
+    assert.match(storage.message, /UPGRADING\.md#sqlite-v1/u);
+    assert.ok(
+      result.findings.some(
+        (finding) => finding.component === 'issue-pickup' && finding.code === code,
       ),
     );
-    assert(preview.findings.some(({ component }) => component === 'issue-pickup'));
-    await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), {
-      code: 'agent-system-storage-pilot-recovery-required',
-    });
-    assert.deepEqual(await readFile(path), before);
-    assert.deepEqual(await readFile(sharedPath), beforeShared);
-    {
-      using installation = new DatabaseSync(sharedPath);
-      seedPilotJournal(installation, 'installation');
+    assert.ok(result.findings.some(({ code }) => code === 'agent-system-storage-ready'));
+    assert.deepEqual(await readFile(file), before);
+  });
+
+  it('should check shared and other agent journals before initializing the bound agent or running workspace setup', async () => {
+    await manifest('setup-agent: { apply: touch .applied }\n');
+    const location = codexStoragePaths(pluginData);
+    const other = bindSqliteStorage(location, 'other');
+    await other.agent.install();
+    await other.installation.install();
+    const boundPath = join(location.agentRoot, 'emori.sqlite');
+
+    for (const [path, code] of [
+      [
+        join(location.installationRoot, 'agent-system.sqlite'),
+        'agent-system-storage-unknown-migration',
+      ],
+      [join(location.agentRoot, 'other.sqlite'), 'agent-storage-unknown-migration'],
+    ] as const) {
+      using db = new DatabaseSync(path);
+      db.prepare('INSERT INTO __drizzle_migrations (name, hash) VALUES (?, ?)').run(
+        'unpackaged',
+        'future',
+      );
+      await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), { code });
+      await assert.rejects(access(join(workspace, '.applied')), { code: 'ENOENT' });
+      await assert.rejects(access(boundPath), { code: 'ENOENT' });
+      assert.equal(
+        db.prepare('DELETE FROM __drizzle_migrations WHERE name = ?').run('unpackaged').changes,
+        1,
+      );
     }
     await installCodexSetup(pluginData, undefined, dependencies);
-    const ready = await inspectCodexSetup(pluginData, undefined, dependencies);
-    assert(ready.findings.some(({ code }) => code === 'agent-storage-ready'));
-    assert.deepEqual(await current.agent.readIdentityPins('fixture'), { '@operator': pin });
+    const bound = bindSqliteStorage(location, 'emori');
+    assert.equal((await bound.agent.inspect()).status, 'healthy');
   });
 
   it('should report an orphaned active registration through doctor', async () => {
@@ -393,8 +393,9 @@ setup-agent:
     await assert.rejects(access(join(workspace, '.openclaw-applied')));
 
     const repeated = await installCodexSetup(pluginData, undefined, dependencies);
-    assert.equal(repeated.outcomes[0]?.code, 'setup-unchanged');
-    assert.equal(repeated.outcomes[1]?.code, 'setup-applied');
+    const setup = repeated.outcomes.filter(({ component }) => component === 'setup');
+    assert.equal(setup[0]?.code, 'setup-unchanged');
+    assert.equal(setup[1]?.code, 'setup-applied');
   });
 
   it('should finish setup without reading scheduler state that needs the updated runtime', async () => {
@@ -511,11 +512,33 @@ setup-agent:
         assert.ok(error instanceof AgentSystemLifecycleError);
         assert.equal(error.code, 'setup-apply-failed');
         assert.equal(error.stepId, 'failure');
+        assert.deepEqual(
+          error.progress?.outcomes.map(({ status }) => status),
+          ['created', 'created', 'updated'],
+        );
         return true;
       },
     );
     await access(join(workspace, '.first'));
     await assert.rejects(access(join(workspace, '.never')));
+  });
+
+  it('should keep setup progress when a later launcher step fails', async () => {
+    await manifest('setup-agent: { apply: touch .applied }\n');
+    await writeFile(join(pluginData, 'declared-bin'), 'occupied');
+    await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), (error) => {
+      assert.ok(error instanceof AgentSystemLifecycleError);
+      assert.equal(error.code, 'install-failed');
+      assert.ok(error.progress?.outcomes.some(({ code }) => code === 'setup-applied'));
+      return true;
+    });
+    await access(join(workspace, '.applied'));
+    const { findings } = await inspectCodexSetup(pluginData, undefined, dependencies);
+    const blocked = findings.find(({ component }) => component === 'declared-tools');
+    assert.equal(blocked?.status, 'blocked');
+    assert.ok(blocked.message.includes(join(pluginData, 'declared-bin')));
+    assert.ok(findings.some(({ code }) => code === 'agent-storage-ready'));
+    assert.equal(await readFile(join(pluginData, 'declared-bin'), 'utf8'), 'occupied');
   });
 
   it('should reject missing bindings and stale manifests', async () => {
@@ -527,6 +550,8 @@ setup-agent:
 
     await manifest(`setup:
   steps:
+    - id: first
+      apply: touch .first
     - id: mutate
       check: exit 1
       apply: printf '\\n' >> agent.yaml
@@ -534,8 +559,15 @@ setup-agent:
     await assert.rejects(
       installCodexSetup(pluginData, undefined, dependencies),
       (error: unknown) => {
-        assert.ok(error instanceof CodexSetupError);
+        assert.ok(error instanceof AgentSystemLifecycleError);
         assert.equal(error.code, 'codex-setup-stale');
+        assert.equal(error.stepId, 'mutate');
+        assert.deepEqual(
+          error.progress?.outcomes
+            .filter(({ component }) => component === 'setup')
+            .map(({ stepId }) => stepId),
+          ['first'],
+        );
         return true;
       },
     );
@@ -549,7 +581,7 @@ setup-agent:
     await assert.rejects(
       installCodexSetup(pluginData, undefined, dependencies),
       (error: unknown) => {
-        assert.ok(error instanceof CodexSetupError);
+        assert.ok(error instanceof AgentSystemLifecycleError);
         assert.equal(error.code, 'codex-setup-stale');
         return true;
       },

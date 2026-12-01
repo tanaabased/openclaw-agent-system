@@ -709,6 +709,9 @@ describe('cli/install', () => {
       assert.match(text, /Operation warning/u);
       if (failed) {
         assert.match(text, /Operation stopped/u);
+        const retry = createHarness({ install, json: true });
+        await retry.run();
+        assert.equal(JSON.parse(retry.output.join('')).earlierChangesRemainApplied, false);
         assert.deepEqual(harness.exitCodes, [1]);
       } else assert.deepEqual(harness.exitCodes, []);
     }

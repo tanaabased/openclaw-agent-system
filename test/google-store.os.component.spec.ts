@@ -11,28 +11,17 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 
 import GoogleClient from '../tools/google/client.ts';
 import GoogleStore from '../tools/google/store.ts';
 import { fakeGoogle, googleConfiguration, googleValues, material } from './google-test-fixture.ts';
-import sqliteAgentFixture, { seedPilotJournal } from './sqlite-agent-fixture.ts';
+import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import type { AgentSystemCliRunRequest } from '../api/types.ts';
 
 describe('google store', () => {
   let root = '';
   let workspace = '';
   let database: Awaited<ReturnType<typeof sqliteAgentFixture>>['installation'];
-  let failWrite = false;
-  async function receipts() {
-    return {
-      read: database.read.bind(database),
-      write: async (changes: Parameters<typeof database.write>[0]) => {
-        if (failWrite) throw new Error('receipt commit failed');
-        await database.write(changes);
-      },
-    };
-  }
   async function activation(home: string) {
     const { googleActivations } = await database.read({
       googleActivations: { home: await realpath(home) },
@@ -52,7 +41,7 @@ describe('google store', () => {
         GOG_HOME: '/host',
         GOOGLE_APPLICATION_CREDENTIALS: '/host/adc',
       }),
-      receipts,
+      async () => database,
     );
   }
   beforeEach(async () => {
@@ -60,7 +49,6 @@ describe('google store', () => {
     workspace = join(root, 'workspace');
     await mkdir(workspace);
     ({ installation: database } = await sqliteAgentFixture(join(root, 'storage'), 'one'));
-    failWrite = false;
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
@@ -74,7 +62,6 @@ describe('google store', () => {
     );
     const directory = owned.location('one');
     const receipt = await activation(directory);
-    await assert.rejects(readFile(join(directory, 'current.json')), { code: 'ENOENT' });
     requests.length = 0;
     assert.equal(
       await owned.reconcile('one', googleConfiguration.account, material(), workspace),
@@ -155,7 +142,6 @@ describe('google store', () => {
     const home = join(root, 'declared-home');
     await owned.reconcile('one', googleConfiguration.account, material(), workspace, [], home);
     assert.equal((await activation(home)).agentId, 'one');
-    await assert.rejects(readFile(join(home, 'current.json')), { code: 'ENOENT' });
     const lease = await owned.acquire(
       'one',
       googleConfiguration.account,
@@ -178,7 +164,7 @@ describe('google store', () => {
     const host = new GoogleStore(
       undefined,
       new GoogleClient(fakeGoogle(), { PATH: '/usr/bin' }),
-      receipts,
+      async () => database,
       undefined,
       hostHome,
     );
@@ -247,7 +233,7 @@ describe('google store', () => {
         },
         { PATH: '/usr/bin' },
       ),
-      receipts,
+      async () => database,
     );
     const installing = owned.reconcile('one', googleConfiguration.account, material(), workspace);
     await entered;
@@ -265,50 +251,6 @@ describe('google store', () => {
       await owned.reconcile('one', googleConfiguration.account, material(), workspace),
       'unchanged',
     );
-  });
-  it('should retry legacy receipt import without replacing working OAuth state', async () => {
-    const requests: AgentSystemCliRunRequest[] = [];
-    const owned = store(root, requests);
-    const home = join(root, 'legacy-home');
-    const install = () =>
-      owned.reconcile('one', googleConfiguration.account, material(), workspace, [], home);
-    await install();
-    const receipt = await activation(home);
-    const generation = join(home, receipt.generation, 'data');
-    const authorization = await readFile(join(generation, 'keyring', 'authorization'));
-    const credentials = await readFile(join(generation, 'credentials.json'));
-    const legacyPath = join(home, 'current.json');
-    await writeFile(legacyPath, JSON.stringify(receipt), { mode: 0o600 });
-    await database.write([
-      { table: 'googleActivations', action: 'remove', key: { home: await realpath(home) } },
-    ]);
-    requests.length = 0;
-
-    failWrite = true;
-    await assert.rejects(install(), /receipt commit failed/u);
-    assert.deepEqual(JSON.parse(await readFile(legacyPath, 'utf8')), receipt);
-    assert.deepEqual(await database.read({ googleActivations: {} }), { googleActivations: [] });
-    failWrite = false;
-    await assert.rejects(
-      owned.reconcile('two', googleConfiguration.account, material(), workspace, [], home),
-      { code: 'tool_identity_mismatch' },
-    );
-    assert.equal(await install(), 'unchanged');
-    {
-      using db = new DatabaseSync(join(root, 'storage', 'instance', 'agent-system.sqlite'));
-      seedPilotJournal(db, 'installation');
-    }
-    assert.equal((await database.install()).status, 'updated');
-    assert.equal(await install(), 'unchanged');
-    assert.deepEqual(await activation(home), receipt);
-    assert.deepEqual(await readdir(home), [receipt.generation]);
-    assert.deepEqual(await readFile(join(generation, 'keyring', 'authorization')), authorization);
-    assert.deepEqual(await readFile(join(generation, 'credentials.json')), credentials);
-    assert.equal(
-      await owned.inspect('one', googleConfiguration.account, material(), home),
-      'ready',
-    );
-    assert.ok(!requests.some((request) => request.argv.includes('auth')));
   });
   it('should accept reviewed versions and subsequent stable minor and patch releases', async () => {
     for (const version of [

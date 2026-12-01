@@ -445,6 +445,21 @@ async function runCodexDeliveryScoped(
             code,
           }));
       const url = (number: number) => `https://github.com/${repository}/pull/${number}`;
+      const noticeBlocks = (pullRequestUrl: string, current: ReturnType<typeof notices>) => [
+        {
+          section: 'delivery' as const,
+          source: `pr-notice:${pullRequestUrl}`,
+          markdown: current
+            .filter(({ code }) => code !== 'delivery-linkage-retried')
+            .map(({ message }) => message)
+            .join('\n\n'),
+        },
+        ...current.flatMap(({ code, message }) =>
+          code === 'delivery-linkage-retried'
+            ? responseBlocks('debug', message, `pr-notice:${pullRequestUrl}`)
+            : [],
+        ),
+      ];
       if (input.action === 'present' || input.action === 'reconcile') {
         const linked = taskPullRequest(record);
         if (!linked) throw new Error('delivery-reconciliation-required');
@@ -501,11 +516,13 @@ async function runCodexDeliveryScoped(
           }
           previous.attached = attached;
           await save();
+          const currentNotices = notices(attached);
           return {
             status: previous.reconciled ? 'ready' : 'publication-incomplete',
-            notices: notices(attached),
+            notices: currentNotices,
             url: pullRequestUrl,
             pullRequest: previous.pullRequest,
+            responseBlocks: noticeBlocks(pullRequestUrl, currentNotices),
           };
         }
         let commentFlow: 'codex' | 'unavailable' | 'unverified' = 'unavailable';
@@ -561,13 +578,7 @@ async function runCodexDeliveryScoped(
             ),
             `announcement:${managedTargetUrl(intake)}`,
           ),
-          ...presentationNotices.flatMap((notice) =>
-            responseBlocks(
-              notice.code === 'delivery-linkage-retried' ? 'debug' : 'delivery',
-              notice.message,
-              `delivery-notice:${notice.code}`,
-            ),
-          ),
+          ...noticeBlocks(pullRequestUrl, presentationNotices),
         ];
         return {
           status: previous.reconciled ? 'linked' : 'publication-incomplete',

@@ -29,6 +29,8 @@ that repeat installation preserves the account.
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE"
 cd "$GITHUB_WORKSPACE/examples/openclaw-google"
 openclaw agent-system credentials set op --from-env --store file | grep -F file
+mkdir -p -m 700 "${GOG_HOME:?}"
+printf 'retired receipt fixture\n' > "$GOG_HOME/current.json"
 openclaw agent-system install --yes --json | jq -e '.outcomes | any(.code == "google-credentials-created") and ([.[] | .stepId // .component] | index("gog-cli") < index("google"))'
 ```
 

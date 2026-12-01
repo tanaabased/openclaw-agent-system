@@ -2,7 +2,6 @@ import debugCard from '../channels/github/presentation/debug.ts';
 import retirementNotice from './tasks/retirement/retirement-notice.ts';
 import workflowRecovery from './tasks/workflow-recovery.ts';
 import intakeAutomationNotice from '../channels/github/presentation/intake-automation-notice.ts';
-import { pilotRecovery } from './storage/sqlite-pilot-history.ts';
 import { storageMigrationNotice } from './storage/storage-lifecycle.ts';
 import {
   providerDiagnostic as sanitizeProviderDiagnostic,
@@ -41,9 +40,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       summary: code.startsWith('agent-storage-')
         ? 'Agent database needs an update before this operation can continue.'
         : 'Installation database needs an update before this operation can continue.',
-      next: code.endsWith('-pilot-recovery-required')
-        ? pilotRecovery
-        : 'Run Agent System Install, then retry this operation.',
+      next: 'Run Agent System Install, then retry this operation.',
     };
   if (code === 'feedback-send-unresolved')
     return {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -76,9 +76,6 @@ describe('google lifecycle', () => {
     assert.equal((await f.contribution.reconcile!(f.context)).outcomes[0]?.status, 'created');
     const before = await f.installation.read({ googleActivations: {} });
     assert.equal(before.googleActivations.length, 1);
-    await assert.rejects(readFile(join(root, 'private', 'one', 'tools', 'gog', 'current.json')), {
-      code: 'ENOENT',
-    });
     f.requests.length = 0;
     const findings = await f.contribution.inspect!(f.context);
     assert.equal(findings[0]?.code, 'google-live-identity-ready');
@@ -98,7 +95,10 @@ describe('google lifecycle', () => {
     const home = join(root, 'declared-gog');
     f.values.GOG_HOME = home;
     assert.equal((await f.contribution.reconcile!(f.context)).outcomes[0]?.status, 'created');
-    await assert.rejects(readFile(join(home, 'current.json')), { code: 'ENOENT' });
+    const { googleActivations } = await f.installation.read({
+      googleActivations: { home: await realpath(home) },
+    });
+    assert.equal(googleActivations[0]?.value.agentId, 'one');
     assert.equal((await f.contribution.inspect!(f.context))[0]?.code, 'google-live-identity-ready');
   });
   it('should reject excluded executables before resolving secrets or importing state', async () => {

@@ -1,4 +1,6 @@
 import { bindInstallationStore, defaultStorageBackend } from './backend.ts';
+import { realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import CodexSidebarJournal from '../codex-sidebar-journal.ts';
@@ -6,6 +8,16 @@ import { bindPickupStore } from './pickup-backend.ts';
 import type { SqliteInstallation } from './storage-lifecycle.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import { readBoundCodexWorkspace } from '../identity/codex-workspace-binding.ts';
+
+export async function canonicalCodexHome(
+  home = process.env.CODEX_HOME ?? join(homedir(), '.codex'),
+) {
+  const path = resolve(home);
+  return realpath(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return path;
+    throw error;
+  });
+}
 
 export function codexStoragePaths(pluginData: string) {
   return {

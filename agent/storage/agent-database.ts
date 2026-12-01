@@ -69,12 +69,7 @@ import packageMetadata from '../../package.json' with { type: 'json' };
 import * as agentTables from './schema.ts';
 import * as installationTables from './installation-schema.ts';
 import sqliteRecords from './sqlite-records.ts';
-import {
-  launcherTableStatement,
-  replacePilotJournal,
-  sqliteMigrationPlan,
-} from './sqlite-migrations.ts';
-import { pilotRecovery } from './sqlite-pilot-history.ts';
+import { launcherTableStatement, sqliteMigrationPlan } from './sqlite-migrations.ts';
 import type { AgentRows, InstallationRows } from './workflow-records.ts';
 import {
   automationThreads,
@@ -96,6 +91,7 @@ import {
 import {
   assignmentClaims,
   codexLaunchers,
+  codexScheduleOwners,
   instances,
   managedRepositories,
   sidebarPlacements,
@@ -357,23 +353,9 @@ class SqliteDatabase {
       const client = connection.db.$client;
       try {
         client.exec('BEGIN');
-        const { kind, pending, recovery } = this.migrationPlan(client);
-        if (recovery)
-          return {
-            component,
-            code: component + '-pilot-recovery-required',
-            status: 'blocked',
-            storageMigration: {
-              database: this.filename,
-              pending: recovery.pending,
-              recoveryTag: recovery.tag,
-            },
-            message: '`' + this.filename + '` has an older pilot schema. ' + pilotRecovery,
-            remediation: pilotRecovery,
-          };
+        const { kind, pending } = this.migrationPlan(client);
         if (kind === 'fresh') await this.verifyFresh?.();
-        else if (!migrationOnly && (kind === 'pilot' || !pending.length))
-          this.checkWorkflowRecords(client);
+        else if (!migrationOnly && !pending.length) this.checkWorkflowRecords(client);
         if (pending.length)
           return {
             component,
@@ -440,31 +422,16 @@ class SqliteDatabase {
     try {
       const client = db.$client;
       const migrations = this.migrations();
-      const before = this.migrationPlan(client, migrations);
+      // Read the journal and schema from one snapshot while another installer may commit.
+      const before = db.transaction(() => this.migrationPlan(client, migrations));
       if (before.pending.length) {
         // Keep competing installers out between rechecking history and running Drizzle.
         client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
       }
       const plan = before.pending.length ? this.migrationPlan(client, migrations) : before;
-      if (plan.recovery)
-        throw new AgentSystemLifecycleError(
-          this.component,
-          this.component + '-pilot-recovery-required',
-          '`' + this.filename + '` has an older pilot schema. ' + pilotRecovery,
-        );
       if (plan.kind === 'fresh') await this.verifyFresh?.();
-      if (plan.kind === 'pilot')
-        db.transaction(
-          () => {
-            this.checkWorkflowRecords(client);
-            replacePilotJournal(client, migrations[0]!);
-          },
-          { behavior: 'immediate' },
-        );
-      if (plan.kind !== 'pilot' || plan.pending.length > 1) {
-        if (plan.pending.length) migrateSync(migrations, db._.session);
-        db.transaction(() => this.checkWorkflowRecords(client));
-      }
+      if (plan.pending.length) migrateSync(migrations, db._.session);
+      db.transaction(() => this.checkWorkflowRecords(client));
       const changes = db.$client.prepare('SELECT total_changes() AS changes').get()?.changes;
       return {
         component: this.component,
@@ -612,6 +579,35 @@ function saveResetResources(tx: Transaction, record: NotificationResetRecord) {
     .run();
 }
 
+// Compare the discovery snapshot before changing its owner. A concurrent write by
+// the outgoing agent must be seen before the incoming agent can finish its handoff.
+function advanceScheduleOwner(
+  client: DatabaseSync,
+  database: 'main' | 'installation',
+  owner: InstallationRows['codexScheduleOwners'],
+) {
+  assertPrivateStateLocksHeld();
+  const table = database + '.codex_schedule_owners';
+  const { scope, agentId, revision } = owner;
+  const result =
+    revision === 0
+      ? client
+          .prepare(
+            'INSERT INTO ' +
+              table +
+              ' (scope, agent_id, revision) VALUES (?, ?, 1) ON CONFLICT(scope) DO NOTHING',
+          )
+          .run(scope, agentId)
+      : client
+          .prepare(
+            'UPDATE ' +
+              table +
+              ' SET agent_id = ?, revision = revision + 1 WHERE scope = ? AND revision = ?',
+          )
+          .run(agentId, scope, revision);
+  if (result.changes !== 1) throw new CodexAutomationError('automation-journal-busy');
+}
+
 class SqliteAgentStore extends SqliteDatabase {
   constructor(
     location: SqliteInstallation,
@@ -634,6 +630,7 @@ class SqliteAgentStore extends SqliteDatabase {
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
+    owner?: InstallationRows['codexScheduleOwners'],
   ) {
     const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
     const { records: before, ...expectedHeader } = expected;
@@ -641,10 +638,12 @@ class SqliteAgentStore extends SqliteDatabase {
     const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
     if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
       throw new ErrorType('automation-ownership-invalid');
-    return this.use(false, (db) =>
+    return this.use(false, async (db) => {
+      if (owner) await this.shared.attach(db.$client);
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
+          if (owner) advanceScheduleOwner(db.$client, 'installation', owner);
           const current = readScheduleHeader(tx, scope);
           const stored = readRegistrationRows(tx, scope);
           const saved = stored.map(registrationRecord);
@@ -689,8 +688,8 @@ class SqliteAgentStore extends SqliteDatabase {
             .run();
         },
         { behavior: 'immediate' },
-      ),
-    );
+      );
+    });
   }
 
   listScheduleOwners() {
@@ -721,16 +720,16 @@ class SqliteAgentStore extends SqliteDatabase {
   async requireNoCodexScheduleOwner() {
     await this.use(true, (db) => {
       const client = db.$client;
+      client.exec('BEGIN');
       const plan = this.migrationPlan(client);
       const owner =
-        plan.kind === 'older-pilot' ||
-        (plan.kind !== 'fresh' &&
-          client
-            .prepare(
-              'SELECT 1 FROM automation_state WHERE ' +
-                'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL LIMIT 1',
-            )
-            .get());
+        plan.kind !== 'fresh' &&
+        client
+          .prepare(
+            'SELECT 1 FROM automation_state WHERE ' +
+              'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL LIMIT 1',
+          )
+          .get();
       if (owner)
         throw new AgentSystemLifecycleError(
           'agent-system-storage',
@@ -909,7 +908,7 @@ class SqliteAgentStore extends SqliteDatabase {
         : [];
     });
     return this.use(false, async (db) => {
-      if (publications.length) await this.shared.attachForReply(db.$client);
+      if (publications.length) await this.shared.attach(db.$client);
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
@@ -1201,18 +1200,22 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  async readCodexLauncher() {
+  async readScheduleOwner(scope: string) {
     try {
       return await this.use(true, (db) => {
-        // Older installations may have no launcher record or table.
-        const exists = db.$client
-          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'")
-          .get();
-        if (!exists) return;
+        // Install can look up the previous agent before this migration is applied.
+        if (
+          !db.$client
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_schedule_owners'",
+            )
+            .get()
+        )
+          return;
         return db
-          .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
-          .from(codexLaunchers)
-          .where(eq(codexLaunchers.id, 'launcher'))
+          .select()
+          .from(codexScheduleOwners)
+          .where(eq(codexScheduleOwners.scope, scope))
           .get();
       });
     } catch (error) {
@@ -1220,27 +1223,61 @@ class SqliteInstallationStore extends SqliteDatabase {
     }
   }
 
+  saveScheduleOwner(owner: InstallationRows['codexScheduleOwners']) {
+    return this.use(false, (db) => advanceScheduleOwner(db.$client, 'main', owner));
+  }
+
+  async readCodexLauncher() {
+    const migrations = this.migrations();
+    try {
+      return await this.use(true, (db) =>
+        db.transaction((tx) => {
+          this.migrationPlan(db.$client, migrations);
+          // Binding can run before Install creates the launcher table.
+          const exists = db.$client
+            .prepare(
+              "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'codex_launchers'",
+            )
+            .get();
+          if (!exists) return;
+          return tx
+            .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
+            .from(codexLaunchers)
+            .where(eq(codexLaunchers.id, 'launcher'))
+            .get();
+        }),
+      );
+    } catch (error) {
+      if (nodeErrorCode(error) !== 'ENOENT') throw error;
+    }
+  }
+
   async saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>) {
     assertPrivateStateLocksHeld();
-    const baseline = this.migrations()[0];
+    const migrations = this.migrations();
+    const baseline = migrations[0];
     if (!baseline) throw new Error('no packaged SQLite migrations');
     const ddl = launcherTableStatement(baseline);
     const { db } = await this.createConnection();
     try {
-      db.transaction((tx) => {
-        // Binding can precede Install. Prepare only this table, without advancing migration history.
-        db.$client.exec(ddl);
-        tx.insert(codexLaunchers)
-          .values({ id: 'launcher', ...record })
-          .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
-          .run();
-      });
+      db.transaction(
+        (tx) => {
+          this.migrationPlan(db.$client, migrations);
+          // Binding can precede Install. Prepare only this table, without advancing migration history.
+          db.$client.exec(ddl);
+          tx.insert(codexLaunchers)
+            .values({ id: 'launcher', ...record })
+            .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
+            .run();
+        },
+        { behavior: 'immediate' },
+      );
     } finally {
       db.$client.close();
     }
   }
 
-  async attachForReply(client: DatabaseSync) {
+  async attach(client: DatabaseSync) {
     await this.checkDirectory();
     const url = pathToFileURL(this.path);
     url.searchParams.set('mode', 'rw');

@@ -2,29 +2,22 @@ import NotificationResetStore, {
   type NotificationResetRecord,
 } from '../agent/notification-reset-state.ts';
 import { claimValue } from '../agent/storage/recovery-rows.ts';
-import { codexAutomationMarker } from '../agent/automations/codex-automation-plan.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
 import AutomationThreads from '../agent/automations/automation-threads.ts';
-import {
-  cp,
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
+import { mock } from 'node:test';
+import { drizzle } from 'drizzle-orm/node-sqlite';
+import { migrateSync } from 'drizzle-orm/sqlite-core';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import {
   pickupDispatchScope,
   sqliteDispatchPersistence,
@@ -33,8 +26,6 @@ import OpenClawDispatchStore from '../agent/tasks/dispatch/openclaw-dispatch-sta
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import type { IntakeState } from '../channels/github/intake/record-store.ts';
 import { account, baseline, intakeFixture } from './github-intake-fixture.ts';
-import { seedPilotJournal } from './sqlite-agent-fixture.ts';
-import { sqlitePilotHistory, sqlitePilotTag } from '../agent/storage/sqlite-pilot-history.ts';
 
 const schemaRoot = fileURLToPath(new URL('../agent/storage/', import.meta.url));
 
@@ -47,27 +38,6 @@ function bind(root: string, agentId: string, schemas = schemaRoot) {
     },
     agentId,
   );
-}
-
-function scheduleFixture(agentId: string, id: string) {
-  const binding = { agentId, workspace: '/' + agentId, codexHome: '/profile' };
-  const scope = automationHash({
-    runtime: 'codex',
-    profile: binding.codexHome,
-    workspaceDir: binding.workspace,
-    agentId,
-  });
-  const definition = {
-    name: 'saved',
-    kind: 'heartbeat',
-    destination: 'thread',
-    targetThreadId: 'thread',
-    status: 'ACTIVE',
-    rrule: 'FREQ=DAILY',
-    notificationPolicy: null,
-    prompt: codexAutomationMarker(scope, id),
-  } as const;
-  return { binding, scope, definition };
 }
 
 function sampleDraft(id = 'a'.repeat(64)) {
@@ -278,125 +248,66 @@ describe('agent database', () => {
     }
   });
 
-  it('should cut a paired final-pilot backup over without changing application data or schema', async () => {
-    const source = bind(root, 'owner');
-    await source.agent.install();
-    await source.installation.install();
-    const { scope, binding, definition } = scheduleFixture('owner', 'job');
-    const schedule = {
-      version: 1 as const,
-      scope,
-      binding,
-      records: [{ id: 'job', nativeId: 'native-job', removed: false, definition }],
-    };
-    await source.agent.saveAutomationLedger('codex', schedule, { version: 1, scope, records: [] });
-    await source.agent.saveReplies('chat', new Map(), [sampleDraft()], [], false);
-    const launcher = { path: '/opt/agent-system', sha256: 'a'.repeat(64) };
-    const receipt = {
-      agentId: 'owner',
-      account: 'agent@example.test',
-      generation: '109aa7a7-91ed-4eef-8a7a-4dc5db0edbe5',
-      fingerprint: 'b'.repeat(64),
-      contents: 'c'.repeat(64),
-    };
-    {
-      using agent = new DatabaseSync(join(root, 'agents/owner.sqlite'));
-      using shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
-      shared
-        .prepare('INSERT INTO codex_launchers VALUES (?,?,?)')
-        .run('launcher', launcher.path, launcher.sha256);
-      shared
-        .prepare('INSERT INTO google_activations VALUES (?,?)')
-        .run('/gog-home', JSON.stringify(receipt));
-      seedPilotJournal(agent, 'agent');
-      seedPilotJournal(shared, 'installation');
-    }
-    const copy = join(root, 'copy');
-    const restored = bind(copy, 'owner');
-    await mkdir(join(copy, 'agents'), { recursive: true, mode: 0o700 });
-    await mkdir(join(copy, 'instance'), { mode: 0o700 });
-    for (const [role, before, after, filename] of [
-      ['agent', source.agent, restored.agent, 'agents/owner.sqlite'],
-      ['installation', source.installation, restored.installation, 'instance/agent-system.sqlite'],
-    ] as const) {
-      const path = join(copy, filename);
-      await before.exportSnapshot(path);
-      using db = new DatabaseSync(path, { readOnly: true });
-      const schema = () => db.prepare('SELECT * FROM sqlite_schema ORDER BY name').all();
-      const application = () =>
-        db
-          .prepare(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name <> '__drizzle_migrations' ORDER BY name",
-          )
-          .all()
-          .map(({ name }) => db.prepare('SELECT * FROM "' + name + '" ORDER BY rowid').all());
-      const originalSchema = schema();
-      const originalRows = application();
-      assert.deepEqual(
-        db
-          .prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id')
-          .all()
-          .map((entry) => ({ ...entry })),
-        sqlitePilotHistory[role],
-      );
-      assert.equal((await after.inspect()).code, (await after.inspect(true)).code);
-      const attempts = await Promise.all([after.install(), after.install()]);
-      assert.deepEqual(attempts.map(({ status }) => status).sort(), ['unchanged', 'updated']);
-      assert.equal((await after.inspect()).status, 'healthy');
-      assert.deepEqual(schema(), originalSchema);
-      assert.deepEqual(application(), originalRows);
-      assert.equal(db.prepare('PRAGMA integrity_check').get()?.integrity_check, 'ok');
-      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-      assert.equal(
-        db.prepare('SELECT count(*) AS count FROM __drizzle_migrations').get()?.count,
-        1,
-      );
-    }
-    assert.deepEqual(await restored.agent.readAutomationLedger(scope), schedule);
-    assert.deepEqual(await restored.agent.readReplies('chat'), [sampleDraft()]);
-    assert.deepEqual(await restored.installation.readCodexLauncher(), launcher);
-    assert.deepEqual(
-      (await restored.installation.read({ googleActivations: {} })).googleActivations,
-      [{ home: '/gog-home', value: receipt }],
-    );
-  });
-
-  it('should refuse older, reordered, and mismatching pilot backups before writing and allow a verified retry', async () => {
-    const { installation } = bind(root, 'owner');
+  it('should recheck the installation journal before saving a launcher verified by binding', async () => {
+    const { installation } = bind(root, 'receiver');
+    const record = { path: '/bin/original', sha256: 'a'.repeat(64) };
+    assert.equal(await installation.readCodexLauncher(), undefined);
+    await installation.saveCodexLauncher(record);
     await installation.install();
-    const path = join(root, 'instance/agent-system.sqlite');
-    using db = new DatabaseSync(path);
-    const check = async (code: string) => {
-      const before = await readFile(path);
-      const inspected = await installation.inspect();
-      assert.equal(inspected.code, code);
-      await assert.rejects(installation.install(), { code });
-      assert.deepEqual(await readFile(path), before);
-      return inspected;
-    };
-    seedPilotJournal(db, 'installation', sqlitePilotHistory.installation.length - 2);
-    const old = await check('agent-system-storage-pilot-recovery-required');
-    assert.equal(old.storageMigration?.recoveryTag, sqlitePilotTag);
-    assert.match(old.remediation ?? '', /install from sqlite-pilot-final/i);
-    seedPilotJournal(db, 'installation');
-    db.exec('UPDATE __drizzle_migrations SET id = -id');
-    await check('agent-system-storage-migration-order-mismatch');
-    seedPilotJournal(db, 'installation');
-    db.exec("UPDATE __drizzle_migrations SET hash='wrong' WHERE id = 1");
-    await check('agent-system-storage-checksum-mismatch');
-    seedPilotJournal(db, 'installation');
-    db.exec(
-      'CREATE TRIGGER journal_write AFTER DELETE ON __drizzle_migrations BEGIN DELETE FROM codex_launchers; END',
+    assert.deepEqual(await installation.readCodexLauncher(), record);
+
+    using db = new DatabaseSync(join(root, 'instance', 'agent-system.sqlite'));
+    db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
+    const unknown = { code: 'agent-system-storage-unknown-migration' };
+    await assert.rejects(
+      installation.saveCodexLauncher({ ...record, path: '/bin/replacement' }),
+      unknown,
     );
-    await check('agent-system-storage-schema-mismatch');
-    db.exec('DROP TRIGGER journal_write');
-    assert.equal((await installation.install()).status, 'updated');
-    assert.equal((await installation.install()).status, 'unchanged');
+    await assert.rejects(installation.readCodexLauncher(), unknown);
+    assert.equal(db.prepare('SELECT path FROM codex_launchers').get()?.path, record.path);
   });
 
-  it('should apply forward drizzle migrations from the v1 baseline', async () => {
+  it('should read one schema snapshot when another connection commits the first migration', async () => {
+    const { agent } = bind(root, 'owner');
+    const directory = join(root, 'agents');
+    await mkdir(directory, { mode: 0o700 });
+    const path = join(directory, 'owner.sqlite');
+    await writeFile(path, '', { mode: 0o600 });
+    {
+      using setup = new DatabaseSync(path);
+      setup.exec('PRAGMA journal_mode = WAL');
+    }
+    const migrations = readMigrationFiles({ migrationsFolder: join(schemaRoot, 'migrations') });
+    // Commit after Install sees no journal, before it checks for existing schema objects.
+    const get = StatementSync.prototype.get;
+    let committed = false;
+    const hook = mock.method(
+      StatementSync.prototype,
+      'get',
+      function (this: StatementSync, ...args: Parameters<typeof get>) {
+        const row = get.apply(this, args);
+        if (!committed && args.includes('__drizzle_migrations') && !row) {
+          committed = true;
+          using writer = new DatabaseSync(path);
+          migrateSync(migrations, drizzle({ client: writer })._.session);
+        }
+        return row;
+      },
+    );
+    try {
+      assert.equal((await agent.install()).status, 'unchanged');
+      assert.equal(committed, true);
+      assert.equal((await agent.inspect()).status, 'healthy');
+    } finally {
+      hook.mock.restore();
+    }
+  });
+
+  it('should apply forward drizzle migrations and reject reordered current history', async () => {
     const { agent } = bind(root, 'owner');
     await agent.install();
+    const draft = sampleDraft();
+    await agent.saveReplies('chat', new Map(), [draft], [], false);
     const schema = join(root, 'next-schema');
     await cp(join(schemaRoot, 'migrations'), join(schema, 'migrations'), { recursive: true });
     const next = join(schema, 'migrations', '20990101000000_forward');
@@ -404,10 +315,19 @@ describe('agent database', () => {
     await writeFile(join(next, 'migration.sql'), 'CREATE TABLE representative (id INTEGER);');
     const updated = bind(root, 'owner', schema).agent;
     assert.equal((await updated.inspect()).code, 'agent-storage-migrations-pending');
-    assert.equal((await updated.install()).status, 'updated');
+    const installs = await Promise.all([updated.install(), updated.install()]);
+    assert.deepEqual(installs.map(({ status }) => status).sort(), ['unchanged', 'updated']);
     assert.equal((await updated.install()).status, 'unchanged');
-    using db = new DatabaseSync(join(root, 'agents/owner.sqlite'), { readOnly: true });
+    assert.deepEqual(await updated.readReplies('chat'), [draft]);
+    using db = new DatabaseSync(join(root, 'agents/owner.sqlite'));
     assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='representative'").get());
+    db.exec('UPDATE __drizzle_migrations SET id = -id');
+    const journal = () => db.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all();
+    const reordered = journal();
+    const code = 'agent-storage-migration-order-mismatch';
+    assert.equal((await updated.inspect()).code, code);
+    await assert.rejects(updated.install(), { code });
+    assert.deepEqual(journal(), reordered);
   });
 
   it('should share installation records between openclaw agents and keep their intake private', async () => {
@@ -566,40 +486,32 @@ describe('agent database', () => {
     assert.deepEqual(await agent.readIntake(state.scope), state);
   });
 
-  it('should preserve and identify agent registrations without headers before and after the upgrade', async () => {
-    for (const id of ['pilot', 'current']) {
-      await bind(root, id).agent.install();
-      const { agent } = bind(root, id);
-      const db = new DatabaseSync(join(root, 'agents', id + '.sqlite'));
-      try {
-        if (id === 'pilot') seedPilotJournal(db, 'agent');
-        db.prepare(
-          'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES (?,?,?,0,0)',
-        ).run('test-scope', 'lost-owner', '{}');
-        const history = db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all();
-        const finding = await agent.inspect();
-        assert.equal(finding.code, 'automation-ownership-invalid');
-        assert.match(finding.message, /lost-owner.*test-scope/);
-        await assert.rejects(agent.install(), { code: 'automation-ownership-invalid' });
-        assert.deepEqual(
-          db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all(),
-          history,
-        );
-        assert.equal(db.prepare('SELECT id FROM automation_registrations').get()?.id, 'lost-owner');
-      } finally {
-        db.close();
-      }
-    }
+  it('should identify and preserve agent registrations without headers', async () => {
+    const { agent } = bind(root, 'owner');
+    await agent.install();
+    using db = new DatabaseSync(join(root, 'agents/owner.sqlite'));
+    db.prepare(
+      'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES (?,?,?,0,0)',
+    ).run('test-scope', 'lost-owner', '{}');
+    const history = db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all();
+    const finding = await agent.inspect();
+    assert.equal(finding.code, 'automation-ownership-invalid');
+    assert.match(finding.message, /lost-owner.*test-scope/);
+    await assert.rejects(agent.install(), { code: 'automation-ownership-invalid' });
+    assert.deepEqual(
+      db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all(),
+      history,
+    );
+    assert.equal(db.prepare('SELECT id FROM automation_registrations').get()?.id, 'lost-owner');
   });
 
-  it('should diagnose unreadable thread records without losing their scope or key across schema versions', async () => {
+  it('should diagnose unreadable thread records without losing their scope or key', async () => {
     const id = 'reader',
       { agent } = bind(root, id);
     await agent.install();
     const db = new DatabaseSync(join(root, 'agents', id + '.sqlite'));
     const scope = 'project';
     try {
-      seedPilotJournal(db, 'agent');
       const insert = db.prepare(
         "INSERT INTO automation_threads(scope,id,phase,data) VALUES(?,?,?,'{}')",
       );
@@ -644,7 +556,7 @@ describe('agent database', () => {
     }
   });
 
-  it('should upgrade local operations without changing enrollment ownership or pending receipts', async () => {
+  it('should preserve current enrollment ownership and pending receipts during install', async () => {
     const pair = bind(root, 'receiver');
     await pair.agent.install();
     await pair.installation.install();
@@ -695,8 +607,6 @@ describe('agent database', () => {
       ...source,
     };
     try {
-      seedPilotJournal(shared, 'installation');
-      seedPilotJournal(a, 'agent');
       shared.prepare('INSERT INTO instances (id, display_name, data) VALUES (?, ?, ?)').run(
         identity.instanceId,
         identity.displayName,
@@ -752,9 +662,8 @@ describe('agent database', () => {
         }
       };
       await checkDirectEntries();
-      assert.equal((await pair.agent.install()).status, 'updated');
-      assert.equal((await pair.installation.install()).status, 'updated');
-      await checkDirectEntries();
+      assert.equal((await pair.agent.install()).status, 'unchanged');
+      assert.equal((await pair.installation.install()).status, 'unchanged');
       assert.deepEqual(await pair.agent.readDirectEntries('scope', 'implementation'), [
         implementation,
       ]);
@@ -819,15 +728,13 @@ describe('agent database', () => {
       assert.deepEqual(rows.sidebarPlacements, [
         { scope: 'sidebar', name: 'Sidebar', sectionId: 'group', data: { version: 1, pending } },
       ]);
-      assert.equal((await pair.agent.install()).status, 'unchanged');
-      assert.equal((await pair.installation.install()).status, 'unchanged');
     } finally {
       a.close();
       shared.close();
     }
   });
 
-  it('should preserve reset custody, child order and claim recovery across the upgrade', async () => {
+  it('should preserve reset custody, child order and claim recovery during install', async () => {
     const current = bind(root, 'receiver');
     await current.agent.install();
     await current.installation.install();
@@ -880,8 +787,6 @@ describe('agent database', () => {
       shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
     const store = new NotificationResetStore(record.scope, current.agent);
     try {
-      seedPilotJournal(db, 'agent');
-      seedPilotJournal(shared, 'installation');
       await store.exclusive(async (_saved, save) => save(record));
       shared
         .prepare(

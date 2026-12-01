@@ -211,6 +211,17 @@ describe('task response assembly', () => {
       published,
     );
   });
+  it('should clear a resolved delivery notice without clearing notices for another pr', () => {
+    const source = 'pr-notice:https://github.com/owner/repo/pull/7';
+    assert.equal(
+      composeResponseBlocks([
+        ...responseBlocks('delivery', 'attachment pending', source),
+        ...responseBlocks('delivery', 'publication pending', source.replace('/7', '/8')),
+        { section: 'delivery', source, markdown: '' },
+      ]),
+      'publication pending',
+    );
+  });
   it('should preserve completed effects and all available text after a formatter or partial-history failure', async () => {
     let effects = 0;
     const completed = () => {

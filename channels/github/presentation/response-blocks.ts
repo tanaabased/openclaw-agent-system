@@ -28,7 +28,6 @@ export default function composeResponseBlocks(input: readonly unknown[]): string
       typeof block.markdown !== 'string'
     )
       continue;
-    if (!block.markdown.trim()) continue;
     const section =
       'section' in block && sections.includes(block.section as ResponseSection)
         ? (block.section as ResponseSection)
@@ -38,12 +37,14 @@ export default function composeResponseBlocks(input: readonly unknown[]): string
       ? blocks.findIndex((entry) => entry.source === source && entry.section === section)
       : -1;
     const next = { section, markdown: block.markdown, ...(source ? { source } : {}) };
-    if (previous < 0) blocks.push(next);
-    else blocks[previous] = next;
+    if (previous >= 0) blocks[previous] = next;
+    else if (next.markdown.trim()) blocks.push(next);
   }
   return sections
     .flatMap((section) =>
-      blocks.filter((block) => block.section === section).map((block) => block.markdown),
+      blocks
+        .filter((block) => block.section === section && block.markdown.trim())
+        .map((block) => block.markdown),
     )
     .join('\n\n');
 }

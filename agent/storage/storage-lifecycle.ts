@@ -39,9 +39,7 @@ export function pendingStorageMigration(finding: AgentSystemLifecycleFinding): b
 }
 
 export function storageMigrationNotice(code?: string) {
-  return /^(agent-storage|agent-system-storage)-(migrations-pending|pilot-recovery-required)$/u.test(
-    code ?? '',
-  );
+  return /^(agent-storage|agent-system-storage)-migrations-pending$/u.test(code ?? '');
 }
 
 export interface StorageSchema {
@@ -49,10 +47,11 @@ export interface StorageSchema {
   install(): Promise<AgentSystemLifecycleOutcome>;
 }
 
-export async function requireCurrentStorage(store: StorageSchema): Promise<void> {
+export async function requireCurrentStorage(store: StorageSchema) {
   const finding = await store.inspect(true);
   if (pendingStorageMigration(finding) || finding.status === 'blocked')
     throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
+  return finding;
 }
 
 export interface StorageDatabase extends StorageSchema {
@@ -100,6 +99,7 @@ interface ScheduleLedgerStorage {
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
+    owner?: InstallationRows['codexScheduleOwners'],
   ): Promise<void>;
 }
 
@@ -152,6 +152,10 @@ export interface BoundStorage {
     };
   installation: StorageDatabase &
     WorkflowRecords<InstallationRows> & {
+      readScheduleOwner(
+        scope: string,
+      ): Promise<InstallationRows['codexScheduleOwners'] | undefined>;
+      saveScheduleOwner(owner: InstallationRows['codexScheduleOwners']): Promise<void>;
       readCodexLauncher(): Promise<Omit<InstallationRows['codexLaunchers'], 'id'> | undefined>;
       saveCodexLauncher(record: Omit<InstallationRows['codexLaunchers'], 'id'>): Promise<void>;
       saveAssignmentClaims(
@@ -165,6 +169,24 @@ export interface BoundStorage {
       readRepository(root: string, id: string): Promise<RepositoryRecord | undefined>;
       saveRepository(root: string, record: RepositoryRecord): Promise<void>;
     };
+}
+
+// NULL (or no row) requires discovery. An empty string cannot name an agent database.
+export const verifiedEmptyScheduleOwner = '';
+
+/** An installation without a verified owner can still have preexisting registrations. */
+export async function* codexScheduleStores(
+  location: SqliteInstallation,
+  saved: string | null | undefined,
+  current: string,
+) {
+  if (saved == null) {
+    yield* listAgentStores(location);
+    return;
+  }
+  if (saved !== verifiedEmptyScheduleOwner && saved !== current)
+    yield { agentId: saved, agent: await bindAgentStore(saved, location) };
+  yield { agentId: current, agent: await bindAgentStore(current, location) };
 }
 
 /** Register one migration target per physical database or shared schema. */
@@ -189,6 +211,7 @@ export function storageSchemaLifecycle(
 export function storageLifecycles(
   location: SqliteInstallation,
   initialize?: (backend: StorageBackend) => Promise<StorageBackend>,
+  codexHome?: string,
 ) {
   const installation = storageSchemaLifecycle('agent-system-storage', () =>
     bindInstallationStore({ sqliteInstallation: location }),
@@ -200,17 +223,19 @@ export function storageLifecycles(
     {
       ...agent,
       async reconcile(context: AgentSystemLifecycleContext) {
-        // An earlier pilot recovery build cannot open a database whose journal
-        // has already been replaced. Verify the other database before cutting over.
+        // Check the shared database before applying any agent migrations.
         const shared = await bindInstallationStore({ sqliteInstallation: location });
         const finding = await shared.inspect(true);
         if (finding.status === 'blocked')
           throw new AgentSystemLifecycleError(finding.component, finding.code, finding.message);
         const pending: StorageSchema[] = [];
-        if (location.verifyCodexScheduleSource) {
-          // Standalone Codex reads schedule ownership from every local agent database.
-          // Catch those databases up in the same Install before that lookup resumes.
-          for await (const owner of listAgentStores(location)) {
+        if (codexHome) {
+          const saved = await shared.readScheduleOwner(codexHome);
+          for await (const owner of codexScheduleStores(
+            location,
+            saved?.agentId,
+            context.manifest.agent.id,
+          )) {
             if (owner.agentId === context.manifest.agent.id) continue;
             const inspection = await owner.agent.inspect(true);
             if (inspection.status === 'blocked')
