@@ -1,6 +1,10 @@
 import composeResponseBlocks from '../../channels/github/presentation/response-blocks.ts';
 import assessmentSource from '../../scripts/aimock-assessment-source.ts';
-import { currentFacts, nativePlanResponse } from '../openclaw-pr-journey/model-fixture.ts';
+import {
+  currentFacts,
+  nativePlanResponse,
+  verifiedTurnFacts,
+} from '../openclaw-pr-journey/model-fixture.ts';
 import assert from 'node:assert/strict';
 
 import {
@@ -15,7 +19,10 @@ import { dispatchModelParameters } from '../../tools/dispatch/tool-schema.ts';
 import { Value } from 'typebox/value';
 
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
-import { openClawAIMockToolResultText } from '../../scripts/aimock-tool-result.ts';
+import {
+  currentFixtureTurn,
+  openClawAIMockToolResultText,
+} from '../../scripts/aimock-tool-result.ts';
 
 const prefix = 'call_notifications_';
 const identity = 'Name: Notification Tanaabot';
@@ -64,18 +71,7 @@ function assessmentRequest(context: Record<string, unknown>, payload: object) {
 }
 
 export function currentTurn(request: ChatCompletionRequest) {
-  return request.messages.slice(
-    Math.max(
-      0,
-      request.messages.findLastIndex(
-        ({ role, content }) =>
-          role === 'user' &&
-          !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-            getTextContent(content)?.trimStart().startsWith(prefix),
-          ),
-      ),
-    ),
-  );
+  return currentFixtureTurn(request);
 }
 
 function isContention(result: Record<string, unknown> | undefined) {
@@ -439,7 +435,8 @@ function respond(request: ChatCompletionRequest): FixtureResponse | undefined {
     if (!evidence.body.includes('notification-hidden-later-fact')) return;
     return nativePlan(fresh, true);
   }
-  const facts = currentFacts(messages, false);
+  const facts = verifiedTurnFacts(request, messages, result);
+  if (!facts) return call('feedback-context-recovery', 'agent_system_context', {});
   const available = facts.availableFeedback as
     | Array<{
         source: { number: number; itemType: string; commentId: number; kind: string };
@@ -613,6 +610,7 @@ export const issueExampleScenario: OpenClawAIMockScenario = {
   ],
   dynamicFinalResponseFixtures: [final],
   toolCalls: [
+    { id: prefix + 'feedback-context-recovery', name: 'agent_system_context' },
     { id: prefix + 'forward-owner-context', name: 'sessions_send' },
     { id: prefix + 'assessment-source', name: 'agent_system_github' },
     ...Array.from({ length: 8 }, (_, index) => ({

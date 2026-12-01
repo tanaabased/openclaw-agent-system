@@ -7,7 +7,7 @@ import {
   type FixtureResponse,
 } from '@copilotkit/aimock';
 
-import { openClawAIMockToolResultText } from './aimock-tool-result.ts';
+import { isOpenClawTurnInput, openClawAIMockToolResultText } from './aimock-tool-result.ts';
 
 /** Consume shared context pages through the same tool calls a native model receives. */
 export default function contextMaterialExchange(
@@ -18,10 +18,7 @@ export default function contextMaterialExchange(
   pending?: FixtureResponse;
 } {
   const messages = [...request.messages];
-  const start = Math.max(
-    0,
-    messages.findLastIndex(({ role }) => role === 'user'),
-  );
+  const start = Math.max(0, messages.findLastIndex(isOpenClawTurnInput));
   for (let index = start; index < messages.length; index++) {
     const message = messages[index]!;
     if (message.role !== 'tool') continue;

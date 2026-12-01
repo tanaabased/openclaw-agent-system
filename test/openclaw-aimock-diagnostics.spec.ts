@@ -98,6 +98,42 @@ describe('scripts/aimock-diagnostics', () => {
     }
   });
 
+  it('should distinguish adjacent context from stale task facts without exposing either', () => {
+    const runId = 'a'.repeat(64) + ':assessment';
+    const marker =
+      'Agent System model-only current-turn facts (keep private):\n' +
+      JSON.stringify({ currentTurn: { runId }, detail: 'private-receipt' });
+    for (const adjacent of [true, false]) {
+      const result = diagnostics(resolveScenario('openclaw-pr-journey'), [
+        {
+          method: 'POST',
+          path: '/responses',
+          response: { fixture: null, status: 503 },
+          body: {
+            messages: [
+              { role: 'system', content: marker },
+              { role: 'user', content: marker },
+              { role: 'assistant', content: 'finished' },
+              { role: 'user', content: 'OpenClaw runtime context:\n' + (adjacent ? marker : '') },
+              { role: 'user', content: 'New request' },
+            ],
+          },
+        },
+      ]);
+      const turn = result.requests![0]!.checks.turn;
+      assert.equal(turn.hasTaskFacts, false);
+      assert.deepEqual(turn.markerRoles, ['system', 'user']);
+      assert.deepEqual(turn.factRuns, [
+        { messageOffset: -4, runId },
+        { messageOffset: -3, runId },
+        ...(adjacent ? [{ messageOffset: -1, runId }] : []),
+      ]);
+      assert.equal(turn.precedingContextHasFacts, adjacent);
+      assert.equal(turn.earlierUserMessagesHaveFacts, true);
+      assert.doesNotMatch(JSON.stringify(result), /private-receipt/u);
+    }
+  });
+
   it('should stay concise when the mock has no failures', () => {
     assert.deepEqual(diagnostics(resolveScenario('os-execution'), []), {
       scenario: 'os-execution',
@@ -105,7 +141,7 @@ describe('scripts/aimock-diagnostics', () => {
     });
   });
 
-  it('should retain bounded owned failure results without prompts or unrelated tool output', () => {
+  it('should report owned result shape without disclosing prompts or tool output', () => {
     const scenario = resolveScenario('os-execution');
     const entry: Entry = {
       method: 'POST',
@@ -133,9 +169,14 @@ describe('scripts/aimock-diagnostics', () => {
     assert.equal(result.failed, true);
     assert.equal(result.requests?.length, 6);
     assert.equal(result.requests?.[0]?.results.length, 1);
-    const content = result.requests?.[0]?.results[0]?.content;
-    assert.equal(content?.length, 4096);
-    assert.ok(content?.endsWith('Command timed out.'));
+    assert.deepEqual(result.requests?.[0]?.results[0], {
+      callId: 'call_os_execution_pipe_fc-123',
+      blocks: [{ characters: 5018, json: false }],
+      characters: 5018,
+      projected: false,
+      summary: { json: false },
+    });
+    assert.doesNotMatch(JSON.stringify(result), /Command timed out/u);
     assert.equal(result.requests?.[0]?.checks.model, true);
     assert.equal(result.requests?.[0]?.checks.systemPrompt, true);
     assert.equal(result.requests?.[0]?.checks.toolSearch, true);
@@ -198,7 +239,8 @@ describe('scripts/aimock-diagnostics', () => {
     assert.equal(result.failed, true);
     assert.ok(result.error);
     assert.equal(result.requests?.[0]?.checks.toolSearch, false);
-    assert.equal(result.requests?.[0]?.results[0]?.content, 'owned denial result');
+    assert.equal(result.requests?.[0]?.results[0]?.callId, 'call_runtime_install');
+    assert.doesNotMatch(JSON.stringify(result), /owned denial result|invalid catalog/u);
   });
 
   it('should retain the first failed request after retries and later failures fill the journal', () => {
@@ -220,8 +262,8 @@ describe('scripts/aimock-diagnostics', () => {
     }));
     const result = diagnostics(scenario, entries);
     assert.equal(result.requests?.length, 6);
-    assert.equal(result.requests?.[0]?.results[0]?.content, 'original tool failure');
-    assert.equal(result.requests?.at(-1)?.results[0]?.content, 'later result 11');
+    assert.equal(result.requests?.[0]?.results[0]?.characters, 'original tool failure'.length);
+    assert.equal(result.requests?.at(-1)?.results[0]?.characters, 'later result 11'.length);
     assert.equal(diagnostics(scenario, entries.slice(0, 2)).requests?.length, 2);
   });
 

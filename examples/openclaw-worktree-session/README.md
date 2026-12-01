@@ -42,13 +42,15 @@ cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session"
 openclaw agent-system install --yes --json | jq -e '.outcomes | any(.code == "github-ssh-keys-unchanged") and any(.code == "github-ssh-signing-keys-unchanged")'
 openclaw agent-system doctor --json | tee "$TMPDIR/openclaw-worktree-doctor.json"
 jq -e '.findings | any(.component == "github" and .status == "healthy")' "$TMPDIR/openclaw-worktree-doctor.json"
-openclaw agent-system tool worktree -- prepare remote 306-runtime-context HEAD --clone-url https://github.com/tanaabased/big-test-bucket.git | tee "$TMPDIR/worktree-remote.json" | jq -e '.status == "created"'
-cd "$(jq -er .path "$TMPDIR/worktree-remote.json")"
+probe_state="$GITHUB_WORKSPACE/examples/openclaw-worktree-session/.temp"
+mkdir -p "$probe_state"
+openclaw agent-system tool worktree -- prepare remote 306-runtime-context HEAD --clone-url https://github.com/tanaabased/big-test-bucket.git | tee "$probe_state/worktree-remote.json" | jq -e '.status == "created"'
+cd "$(jq -er .path "$probe_state/worktree-remote.json")"
 openclaw agent-system tool git -- remote get-url origin | grep -Fx git@github.com:tanaabased/big-test-bucket.git
 
 # should rediscover the prepared checkout through its stored repository record
 cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session"
-worktree_path=$(jq -er .path "$TMPDIR/worktree-remote.json")
+worktree_path=$(jq -er .path "$PWD/.temp/worktree-remote.json")
 openclaw agent-system tool worktree -- list remote | jq -e --arg path "$worktree_path" 'any(.[]; .path == $path and .status == "active")'
 
 # should execute an ordinary worktree session with canonical agent context and identity
@@ -56,7 +58,8 @@ trap 'rc=$?; if [ "$rc" -ne 0 ]; then sh "$GITHUB_WORKSPACE/examples/openclaw-wo
 step=openclaw-gateway-start
 openclaw-gateway start
 step=read-worktree-path
-worktree_path=$(jq -er .path "$TMPDIR/worktree-remote.json")
+probe_state="$GITHUB_WORKSPACE/examples/openclaw-worktree-session/.temp"
+worktree_path=$(jq -er .path "$probe_state/worktree-remote.json")
 step=sessions.create
 openclaw-fixture-gateway sessions.create --params "$(jq -nc --arg cwd "$worktree_path" '{key:"agent:worktree-tanaabot:dashboard:worktree-leia",agentId:"worktree-tanaabot",label:"Worktree execution fixture",cwd:$cwd}')" --json > "$TMPDIR/worktree-session.json" || {
   rc=$?
@@ -70,9 +73,9 @@ session_id=$(jq -er .sessionId "$TMPDIR/worktree-session.json")
 step=send-and-wait
 sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/send-and-wait.sh" "$(jq -nc --arg id "$session_id" '{sessionKey:"agent:worktree-tanaabot:dashboard:worktree-leia",agentId:"worktree-tanaabot",sessionId:$id,message:"Execute the worktree first probe.",queueMode:"followup",deliver:false,expectedLeafEntryId:null,idempotencyKey:"worktree-first"}')"
 step=probe-receipt
-grep -Fx verified "$TMPDIR/worktree-first.receipt"
+grep -Fx verified "$probe_state/worktree-first.receipt"
 step=probe-directory
-test "$(cat "$TMPDIR/worktree-first.pwd")" = "$worktree_path"
+test "$(cat "$probe_state/worktree-first.pwd")" = "$worktree_path"
 
 # should continue the same worktree session after restart without replaying its first turn
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/diagnose.sh" continued "$step" "$rc" >&2 || true; fi; exit "$rc"' EXIT
@@ -89,13 +92,14 @@ leaf=$(jq -er .sessionInfo.activeLeafEntryId "$TMPDIR/worktree-history.json")
 step=send-and-wait
 sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/send-and-wait.sh" "$(jq -nc --arg id "$session_id" --arg leaf "$leaf" '{sessionKey:"agent:worktree-tanaabot:dashboard:worktree-leia",agentId:"worktree-tanaabot",sessionId:$id,message:"Execute the worktree continued probe.",queueMode:"followup",deliver:false,expectedLeafEntryId:$leaf,idempotencyKey:"worktree-continued"}')"
 step=probe-receipt
-grep -Fx verified "$TMPDIR/worktree-continued.receipt"
+probe_state="$GITHUB_WORKSPACE/examples/openclaw-worktree-session/.temp"
+grep -Fx verified "$probe_state/worktree-continued.receipt"
 step=probe-directory
-cmp "$TMPDIR/worktree-first.pwd" "$TMPDIR/worktree-continued.pwd"
+cmp "$probe_state/worktree-first.pwd" "$probe_state/worktree-continued.pwd"
 step=read-invocations
-cat "$TMPDIR/worktree-probe-invocations"
+cat "$probe_state/worktree-probe-invocations"
 step=probe-invocations
-printf '%s\n' first continued | cmp - "$TMPDIR/worktree-probe-invocations"
+printf '%s\n' first continued | cmp - "$probe_state/worktree-probe-invocations"
 step=chat.history
 openclaw-fixture-gateway chat.history --params '{"sessionKey":"agent:worktree-tanaabot:dashboard:worktree-leia","inputRunIds":["worktree-first","worktree-continued"],"limit":200}' --json > "$TMPDIR/worktree-final-history.json"
 step=history-proof

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { stat } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 import AgentSystemToolError from '../api/error.ts';
 import GitSshResourceService from '../tools/git/ssh-resource-service.ts';
@@ -17,6 +19,43 @@ const helperPaths = {
 };
 
 describe('tools/git/ssh-resource-service', () => {
+  it('should use a private short socket directory when native exec supplies a long tmpdir', async function () {
+    if (process.platform === 'win32') this.skip();
+    const previous = process.env.TMPDIR;
+    const longRoot = `/tmp/${'nested-worktree/'.repeat(9)}.openclaw/tmp`;
+    let socketPath: string | undefined;
+    let mode: number | undefined;
+    const service = new GitSshResourceService({
+      ...helperPaths,
+      baseEnvironment: { TMPDIR: longRoot },
+      resolveExecutable: async (name) => `/system/bin/${name}`,
+      loadPrivateKeys: async () => [privateKey],
+      startAgent: async (options) => {
+        socketPath = options.socketPath;
+        mode = (await stat(dirname(options.socketPath))).mode & 0o777;
+        throw new Error('stop before loading keys');
+      },
+    });
+
+    try {
+      process.env.TMPDIR = longRoot;
+      await assert.rejects(
+        service.acquire(
+          { authentication: { privateKeys: [{ fromEnvironment: 'GIT_SSH_PRIVATE_KEY' }] } },
+          { resolveEnvironment: () => undefined, workspaceDir: '/workspace' },
+        ),
+        { code: 'credential_unavailable' },
+      );
+      assert.ok(socketPath);
+      assert.ok(Buffer.byteLength(socketPath) <= 103);
+      assert.equal(mode, 0o700);
+      await assert.rejects(stat(dirname(socketPath)), { code: 'ENOENT' });
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+    }
+  });
+
   it('should load every private key without exposing private material to git', async () => {
     const events: string[] = [];
     const commands: CredentialCommandOptions[] = [];

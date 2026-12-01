@@ -323,10 +323,58 @@ describe('scripts/aimock-tool-search', () => {
       tool: { id: 'openclaw:read', name: 'read' },
       result: { content: [{ type: 'text', text: 'current result' }] },
     });
+    input.messages.push({
+      role: 'user',
+      content: 'OpenClaw runtime context:\nCurrent runtime facts.\nEnd OpenClaw runtime context.',
+    });
     const normalized = normalizeToolSearchRequest(input);
     assert.deepEqual(normalized.messages.slice(0, history.length), history);
+    assert.equal(normalized.messages.pop()?.role, 'user');
+    input.messages.pop();
     assert.equal(normalized.messages.at(-2)!.tool_calls![0]!.function.name, 'read');
     assert.equal(normalized.messages.at(-1)!.content, 'current result');
+
+    for (const clipped of [
+      truncated,
+      '{"result":\n\n[... 912 more characters truncated; rerun with narrower args if needed]',
+      '{"result":\n\n[... 912 more characters truncated; ask the target session for the missing section or a file containing the full reply; do not repeat the original task]',
+      '{"result":\n\n[... 912 chars truncated; partial output at /tmp/tool-output.txt]',
+      '[read /tmp/tool-output.txt]',
+      '[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]',
+    ]) {
+      const clippedHistory = structuredClone(input);
+      const earlierResult = clippedHistory.messages.at(-1)!;
+      earlierResult.content = clipped;
+      assert.throws(() => normalizeToolSearchRequest(clippedHistory), /position=latest/u);
+      append(
+        clippedHistory,
+        { toolCalls: [{ ...call.toolCalls[0]!, id: 'call_later_read' }] },
+        {
+          tool: { id: 'openclaw:read', name: 'read' },
+          result: { content: [{ type: 'text', text: 'later verified result' }] },
+        },
+      );
+      const afterClipping = normalizeToolSearchRequest(clippedHistory).messages;
+      assert.equal(afterClipping.at(-1)!.content, 'later verified result');
+      earlierResult.content = 'unrecognized malformed output';
+      assert.throws(() => normalizeToolSearchRequest(clippedHistory), /position=earlier/u);
+      assert.ok(
+        !afterClipping
+          .slice(history.length)
+          .some((m) => m.tool_call_id === earlierResult.tool_call_id),
+      );
+    }
+
+    const trailing = structuredClone(input);
+    const envelope = trailing.messages.at(-1)!.content;
+    const note =
+      '\n[System note: You called dispatch_action with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. After 20 identical calls OpenClaw ends the turn.]';
+    trailing.messages.at(-1)!.content = envelope + note;
+    assert.equal(normalizeToolSearchRequest(trailing).messages.at(-1)!.content, 'current result');
+    trailing.messages.at(-1)!.content = envelope + note.replace('dispatch_action', 'read');
+    assert.throws(() => normalizeToolSearchRequest(trailing), /trailingData=true$/u);
+    trailing.messages.at(-1)!.content = envelope + '\nprivate trailing annotation';
+    assert.throws(() => normalizeToolSearchRequest(trailing), /trailingData=true$/u);
 
     const missingDiscovery = structuredClone(input);
     missingDiscovery.messages.splice(history.length + 1, 2);
@@ -473,6 +521,11 @@ describe('scripts/aimock-tool-search', () => {
       'agent_system_dispatch',
       materialResponse(implementationMaterial(workContext, contextRequest), contextRequest),
     );
+    // The host can append runtime context after a tool result without starting a new turn.
+    input.messages.push({
+      role: 'user',
+      content: 'OpenClaw runtime context:\nCurrent runtime facts.',
+    });
     let pages = 0;
     for (; pages < 16; pages++) {
       const response = (await reply(scenario, input)).response;
