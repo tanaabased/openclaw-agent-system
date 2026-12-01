@@ -206,7 +206,7 @@ const fixtures: Fixture[] = [
         );
         if (pathComparison) process.stderr.write(pathComparison[0].trimEnd() + '\n');
         const mismatch = output.match(
-          /^Runtime Git identity mismatch: route=(contextual-shim|host-or-other) cwd=(fixture-workspace|other-working-directory) identity=(codex-fixture|openclaw-fixture|other)\r?$/mu,
+          /^Runtime Git identity mismatch: route=(contextual-shim|gateway-shim|host-or-other) cwd=(fixture-workspace|other-working-directory) identity=(codex-fixture|openclaw-fixture|other)\r?$/mu,
         );
         if (mismatch)
           process.stderr.write(

@@ -29,6 +29,8 @@ stage=verify-managed-git-identity
 if ! grep -F "$expected" "$root/$runtime/identity.txt"; then
   if [ -x "$(dirname "$git_command")/agent-system-tool" ]; then
     git_route=contextual-shim
+  elif [ -n "${OPENCLAW_STATE_DIR:-}" ] && [ "$git_command" -ef "$OPENCLAW_STATE_DIR/tmp/agent-git/git" ]; then
+    git_route=gateway-shim
   else
     git_route=host-or-other
   fi
@@ -55,7 +57,8 @@ if ! grep -F "$expected" "$root/$runtime/identity.txt"; then
       };
       let configured = "config-unreadable";
       try {
-        const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
+        // Agent System writes the managed PATH in the workspace project layer.
+        const config = readFileSync(join(process.cwd(), ".codex", "config.toml"), "utf8");
         const match = /^PATH = (".*")$/m.exec(config);
         configured = match ? "path-unparseable" : "path-not-matched";
         if (match) configured = kind(JSON.parse(match[1]).split(delimiter));
