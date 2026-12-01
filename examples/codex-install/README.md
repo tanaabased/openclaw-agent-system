@@ -242,6 +242,15 @@ if report=$(node "$runtime" operator --plugin-data "$data" install --yes --json 
 jq -e '.blocked.code == "codex-setup-stale" and .earlierChangesRemainApplied and any(.outcomes[]; .stepId == "first" and .status == "updated")' <<<"$report"
 test ! -e "$workspace/.second"
 
+# should report independent doctor findings when the declared launcher directory is occupied
+root="$TMPDIR/agent-system-codex-install"
+runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+data="$root/timeout-data"
+printf 'occupied' > "$data/declared-bin"
+if report=$(node "$runtime" operator --plugin-data "$data" doctor --json 2>"$root/occupied.stderr"); then exit 1; fi
+jq -e 'any(.findings[]; .component == "declared-tools" and .status == "blocked") and any(.findings[]; .code == "agent-storage-ready")' <<<"$report"
+test "$(cat "$data/declared-bin")" = occupied
+
 # should load the bound workspace through a packaged hook path containing spaces
 root="$TMPDIR/agent-system-codex-install"
 cache_root=$(jq -r .cachePath "$root/cache.json")

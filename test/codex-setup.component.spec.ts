@@ -535,6 +535,12 @@ setup-agent:
       return true;
     });
     await access(join(workspace, '.applied'));
+    const { findings } = await inspectCodexSetup(pluginData, undefined, dependencies);
+    const blocked = findings.find(({ component }) => component === 'declared-tools');
+    assert.equal(blocked?.status, 'blocked');
+    assert.ok(blocked.message.includes(join(pluginData, 'declared-bin')));
+    assert.ok(findings.some(({ code }) => code === 'agent-storage-ready'));
+    assert.equal(await readFile(join(pluginData, 'declared-bin'), 'utf8'), 'occupied');
   });
 
   it('should reject missing bindings and stale manifests', async () => {
