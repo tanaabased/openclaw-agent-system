@@ -13,7 +13,6 @@ env:
 
 jobs:
   release-tests:
-    if: github.event.pull_request.number != 835
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
