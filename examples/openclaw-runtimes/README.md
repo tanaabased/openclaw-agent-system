@@ -5,7 +5,7 @@ Execute one declared-PATH command through native OpenClaw and OpenClaw-hosted Co
 ## What Belongs Here
 
 - Real native execution through each runtime's trusted agent binding, PATH, and managed Git identity.
-- Docker sandbox startup and command execution alongside hosted Codex on one Gateway profile.
+- Docker sandbox startup and hosted Codex identity after restarting from post-#835 wrapper state.
 - Cross-agent containment and rejection of operator-only effects through ordinary execution.
 - Filesystem receipts and actual tool results establishing completed effects without relying on model wording.
 
@@ -61,6 +61,23 @@ PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gate
 ## Testing
 
 ```bash
+# should rebuild readable sandbox git input after restarting from the old rename
+if [[ "$GITHUB_ACTIONS" != true || "$OPENCLAW_STATE_DIR" != "$RUNNER_TEMP"/* ]]; then
+  echo 'Expected disposable GitHub Actions Gateway state' >&2
+  exit 1
+fi
+openclaw-gateway stop --timeout 340
+wrapper="$OPENCLAW_STATE_DIR/tmp/agent-git/git"
+test -r "$wrapper"
+chmod a+x "$wrapper"
+mv "$wrapper" "$wrapper.openclaw"
+test ! -e "$wrapper"
+test -x "$wrapper.openclaw"
+PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gateway start
+test -r "$wrapper"
+test ! -x "$wrapper"
+test -x "$wrapper.openclaw"
+
 # should retain codex native execution identity path and operator boundaries
 openclaw agent \
   --agent runtime-codex \
