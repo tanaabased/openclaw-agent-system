@@ -13,7 +13,6 @@ import AgentSystemToolError from '../../api/error.ts';
 import ensurePrivateStateDirectories, {
   assertPrivateDirectory,
 } from '../../core/ensure-private-state-directories.ts';
-import PrivateStateFile from '../../core/private-state-file.ts';
 import acquirePrivateStateFileLock, {
   privateStateFileLockBusyErrorCode,
 } from '../../core/private-state-file-lock.ts';
@@ -64,19 +63,7 @@ export default class GoogleStore {
             join(root, agentId, 'tools', 'gog'),
           ]
         : [resolve(home)];
-    const directory = directories.at(-1)!;
-    return {
-      directory,
-      directories,
-      overridden: home !== undefined,
-      legacyReceipt: new PrivateStateFile({
-        directories,
-        path: join(directory, 'current.json'),
-        label: 'Google installation receipt',
-        maximumBytes: 4096,
-        currentUid: this.currentUid,
-      }),
-    };
+    return { directory: directories.at(-1)!, directories };
   }
 
   async #existingHome(paths: ReturnType<GoogleStore['locationPaths']>) {
@@ -94,12 +81,11 @@ export default class GoogleStore {
     }
   }
 
-  #validateReceipt(
-    value: unknown,
-    agentId: string,
-    ownerRequired: boolean,
-  ): GoogleActivationReceipt {
-    const receipt = value as Partial<GoogleActivationReceipt> | null;
+  async #activation(storage: ReceiptStorage, home: string, agentId: string) {
+    const { googleActivations } = await storage.read({ googleActivations: { home } });
+    const row = googleActivations[0];
+    if (!row) return;
+    const receipt = row.value;
     if (
       !receipt ||
       typeof receipt.generation !== 'string' ||
@@ -114,34 +100,12 @@ export default class GoogleStore {
         'configuration_unavailable',
         'Google installation receipt is invalid. Run install.',
       );
-    if (receipt.agentId !== agentId && (ownerRequired || receipt.agentId !== undefined))
+    if (receipt.agentId !== agentId)
       throw new AgentSystemToolError(
         'tool_identity_mismatch',
         'This Google home is not owned by the active agent. Select a separate GOG_HOME.',
       );
-    const { generation, account, fingerprint, contents } = receipt;
-    return { agentId, generation, account, fingerprint, contents };
-  }
-
-  async #legacyActivation(file: PrivateStateFile, agentId: string, ownerRequired: boolean) {
-    const source = await file.read();
-    if (source === undefined) return undefined;
-    let value: unknown;
-    try {
-      value = JSON.parse(source);
-    } catch {
-      throw new AgentSystemToolError(
-        'configuration_unavailable',
-        'Google installation receipt is invalid. Run install.',
-      );
-    }
-    return this.#validateReceipt(value, agentId, ownerRequired);
-  }
-
-  async #activation(storage: ReceiptStorage, home: string, agentId: string) {
-    const { googleActivations } = await storage.read({ googleActivations: { home } });
-    const row = googleActivations[0];
-    return row && this.#validateReceipt(row.value, agentId, true);
+    return receipt;
   }
 
   async #activeHome(agentId: string, configuredHome?: string) {
@@ -352,9 +316,7 @@ export default class GoogleStore {
     try {
       return await withPrivateStateLock(lock, async () => {
         const storage = await this.receipts();
-        const active = await this.#activation(storage, directory, agentId);
-        const previous =
-          active ?? (await this.#legacyActivation(paths.legacyReceipt, agentId, paths.overridden));
+        const previous = await this.#activation(storage, directory, agentId);
         if (
           previous &&
           (await this.#inspectGeneration(directory, previous, account, material)) === 'ready'
@@ -364,16 +326,6 @@ export default class GoogleStore {
             await client.verify(lease.environment, workspaceDir, account);
           } finally {
             await lease.dispose();
-          }
-          if (!active) {
-            await storage.write([
-              {
-                table: 'googleActivations',
-                action: 'insert',
-                row: { home: directory, value: previous },
-              },
-            ]);
-            await paths.legacyReceipt.remove();
           }
           return 'unchanged';
         }
@@ -414,7 +366,7 @@ export default class GoogleStore {
           await storage.write([
             {
               table: 'googleActivations',
-              action: active ? 'save' : 'insert',
+              action: previous ? 'save' : 'insert',
               row: {
                 home: directory,
                 value: {
@@ -428,7 +380,6 @@ export default class GoogleStore {
             },
           ]);
           installed = true;
-          if (!active && previous) await paths.legacyReceipt.remove();
           assertPrivateStateLocksHeld();
           if (previous)
             await rm(join(directory, previous.generation), { recursive: true, force: true });
