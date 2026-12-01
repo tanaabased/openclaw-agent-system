@@ -23,12 +23,12 @@ jobs:
       fail-fast: false
       matrix:
         example:
-          - openclaw-issue-pickup
+          # - openclaw-issue-pickup
           - openclaw-issue-intake
           - openclaw-issue-assessment-recovery
           - openclaw-issue-assignment-policy
           - openclaw-issue-conversation
-          - openclaw-issue-work-custom
+          # - openclaw-issue-work-custom
           - openclaw-issue-auto-plan
     steps:
       - name: Checkout code

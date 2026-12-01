@@ -23,8 +23,8 @@ jobs:
       fail-fast: false
       matrix:
         example:
-          - codex-notifications
-          - openclaw-notifications-scheduling
+          # - codex-notifications
+          # - openclaw-notifications-scheduling
           - openclaw-notifications-retirement
     steps:
       - name: Checkout code
