@@ -34,7 +34,7 @@ export function presentDoctor<T extends { workspaceDir: string }>(
   const migrations = findings.flatMap(({ storageMigration }) =>
     storageMigration ? [storageMigration] : [],
   );
-  if (migrations.length) {
+  if (migrations.length && !findings.some(({ status }) => status === 'blocked')) {
     const lines = renderCliSummary(
       [
         { label: 'storage', style: 'field', value: 'update required', valueStyle: 'warning' },

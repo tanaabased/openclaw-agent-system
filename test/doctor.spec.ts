@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { cliDiagnosticContext } from '../core/cli-diagnostic-context.ts';
+import { presentDoctor } from '../cli/lifecycle-output.ts';
 import doctorAgentSystem from '../cli/doctor.ts';
 import type { AgentDoctorResult } from '../agent/lifecycle/doctor-service.ts';
 import type { AgentManifestLoadResult } from '../manifest/service.ts';
@@ -64,6 +65,36 @@ describe('cli/doctor', () => {
         assert.match(rendered, /openclaw agent-system install/u);
       }
     }
+  });
+
+  it('should show recovery alongside a pending database migration', () => {
+    const output: string[] = [];
+    presentDoctor(
+      {
+        output: { writeStdout: (value) => output.push(value), writeStderr() {} },
+        styles: createCliStyles({ NO_COLOR: '1' }),
+      },
+      { workspaceDir: '/workspace' },
+      [
+        {
+          component: 'agent-storage',
+          status: 'drift',
+          code: 'agent-storage-migrations-pending',
+          message: 'data.sqlite has pending migration v1',
+          storageMigration: { database: 'data.sqlite', pending: ['v1'] },
+        },
+        {
+          component: 'agent-system-storage',
+          status: 'blocked',
+          code: 'agent-system-storage-unknown-migration',
+          message: 'restore the shared database',
+          remediation: 'see UPGRADING.md#sqlite-v1',
+        },
+      ],
+      'data',
+    );
+    assert.match(output.join(''), /data\.sqlite/u);
+    assert.match(output.join(''), /UPGRADING\.md#sqlite-v1/u);
   });
 
   it('should show retirement as neutral without changing json or command success', async () => {
