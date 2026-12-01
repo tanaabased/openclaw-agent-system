@@ -34,6 +34,7 @@ interface OpenClawAIMockDiagnostics {
         toolResults: number;
         hasTaskFacts: boolean;
         markerRoles: string[];
+        factRuns: { messageOffset: number; runId: string }[];
         intakeReport?: 'current' | 'historical';
         precedingContextHasFacts: boolean;
         earlierUserMessagesHaveFacts: boolean;
@@ -157,6 +158,25 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
     turn: {
       hasTaskFacts: current.some(hasFacts),
       markerRoles: [...new Set(messages.filter(containsMarker).map(({ role }) => role))],
+      factRuns: messages.flatMap((message, index) => {
+        const content = getTextContent(message.content) ?? '';
+        const runs = [];
+        for (const match of content.matchAll(
+          /Agent System model-only current-turn facts \(keep private\):\n([^\n]+)/gu,
+        )) {
+          try {
+            const runId: unknown = JSON.parse(match[1]!).currentTurn?.runId;
+            if (
+              typeof runId === 'string' &&
+              /^[a-f0-9]{64}:(?:assessment|feedback:[a-f0-9]{64})$/u.test(runId)
+            )
+              runs.push({ messageOffset: index - boundary, runId });
+          } catch {
+            // A clipped marker is not evidence of a particular run.
+          }
+        }
+        return runs;
+      }),
       precedingContextHasFacts: messages.slice(preceding, boundary).some(hasFacts),
       earlierUserMessagesHaveFacts: messages.slice(0, preceding).some(hasFacts),
       ...(scenario.id === 'openclaw-issue-intake' &&

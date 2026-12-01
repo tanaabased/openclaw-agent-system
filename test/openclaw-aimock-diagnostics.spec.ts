@@ -99,7 +99,10 @@ describe('scripts/aimock-diagnostics', () => {
   });
 
   it('should distinguish adjacent context from stale task facts without exposing either', () => {
-    const marker = 'Agent System model-only current-turn facts (keep private):\nprivate-receipt';
+    const runId = 'a'.repeat(64) + ':assessment';
+    const marker =
+      'Agent System model-only current-turn facts (keep private):\n' +
+      JSON.stringify({ currentTurn: { runId }, detail: 'private-receipt' });
     for (const adjacent of [true, false]) {
       const result = diagnostics(resolveScenario('openclaw-pr-journey'), [
         {
@@ -120,6 +123,11 @@ describe('scripts/aimock-diagnostics', () => {
       const turn = result.requests![0]!.checks.turn;
       assert.equal(turn.hasTaskFacts, false);
       assert.deepEqual(turn.markerRoles, ['system', 'user']);
+      assert.deepEqual(turn.factRuns, [
+        { messageOffset: -4, runId },
+        { messageOffset: -3, runId },
+        ...(adjacent ? [{ messageOffset: -1, runId }] : []),
+      ]);
       assert.equal(turn.precedingContextHasFacts, adjacent);
       assert.equal(turn.earlierUserMessagesHaveFacts, true);
       assert.doesNotMatch(JSON.stringify(result), /private-receipt/u);
