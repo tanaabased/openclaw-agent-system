@@ -33,6 +33,8 @@ interface OpenClawAIMockDiagnostics {
         contextMessages: number;
         toolResults: number;
         hasTaskFacts: boolean;
+        markerRoles: string[];
+        intakeReport?: 'current' | 'historical';
         precedingContextHasFacts: boolean;
         earlierUserMessagesHaveFacts: boolean;
       };
@@ -144,17 +146,28 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
     if (message.role !== 'user' || isOpenClawTurnInput(message)) break;
     preceding--;
   }
-  const hasFacts = ({ role, content }: ChatCompletionRequest['messages'][number]) =>
-    role === 'user' &&
+  const containsMarker = ({ content }: ChatCompletionRequest['messages'][number]) =>
     (getTextContent(content) ?? '').includes(
       'Agent System model-only current-turn facts (keep private):',
     );
+  const hasFacts = (message: ChatCompletionRequest['messages'][number]) =>
+    message.role === 'user' && containsMarker(message);
   return {
     model: scenario.model.match.test(request.model ?? ''),
     turn: {
       hasTaskFacts: current.some(hasFacts),
+      markerRoles: [...new Set(messages.filter(containsMarker).map(({ role }) => role))],
       precedingContextHasFacts: messages.slice(preceding, boundary).some(hasFacts),
       earlierUserMessagesHaveFacts: messages.slice(0, preceding).some(hasFacts),
+      ...(scenario.id === 'openclaw-issue-intake' &&
+      openClawAIMockToolResultText(messages, 'call_notifications_report') !== undefined
+        ? {
+            intakeReport:
+              openClawAIMockToolResultText(current, 'call_notifications_report') === undefined
+                ? ('historical' as const)
+                : ('current' as const),
+          }
+        : {}),
       userInputs: messages.filter(isOpenClawTurnInput).length,
       contextMessages: current.filter(
         (message) => message.role === 'user' && !isOpenClawTurnInput(message),

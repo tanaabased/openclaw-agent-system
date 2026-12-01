@@ -108,6 +108,7 @@ describe('scripts/aimock-diagnostics', () => {
           response: { fixture: null, status: 503 },
           body: {
             messages: [
+              { role: 'system', content: marker },
               { role: 'user', content: marker },
               { role: 'assistant', content: 'finished' },
               { role: 'user', content: 'OpenClaw runtime context:\n' + (adjacent ? marker : '') },
@@ -118,6 +119,7 @@ describe('scripts/aimock-diagnostics', () => {
       ]);
       const turn = result.requests![0]!.checks.turn;
       assert.equal(turn.hasTaskFacts, false);
+      assert.deepEqual(turn.markerRoles, ['system', 'user']);
       assert.equal(turn.precedingContextHasFacts, adjacent);
       assert.equal(turn.earlierUserMessagesHaveFacts, true);
       assert.doesNotMatch(JSON.stringify(result), /private-receipt/u);

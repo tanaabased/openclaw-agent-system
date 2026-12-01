@@ -365,6 +365,10 @@ describe('scripts/aimock-tool-search', () => {
       );
     }
 
+    const trailing = structuredClone(input);
+    trailing.messages.at(-1)!.content += '\nprivate trailing annotation';
+    assert.throws(() => normalizeToolSearchRequest(trailing), /trailingData=true$/u);
+
     const missingDiscovery = structuredClone(input);
     missingDiscovery.messages.splice(history.length + 1, 2);
     assert.throws(() => normalizeToolSearchRequest(missingDiscovery), /discovered tool/u);

@@ -137,9 +137,11 @@ export function normalizeToolSearchRequest(
           ? 'array-like'
           : 'text';
       const parseOffset = /\bposition (\d+)\b/u.exec(error.message)?.[1] ?? 'unknown';
+      // V8 distinguishes an intact JSON value followed by more text from broken JSON.
+      const trailingData = error.message.includes('after JSON');
       const position = messages[lastResult]?.tool_call_id === callId ? 'latest' : 'earlier';
       throw new SyntaxError(
-        `Malformed wrapped result: tool=${name} call=${callId.slice(0, 128)} position=${position} format=${format} characters=${content.length} shape=${shape} parseOffset=${parseOffset}`,
+        `Malformed wrapped result: tool=${name} call=${callId.slice(0, 128)} position=${position} format=${format} characters=${content.length} shape=${shape} parseOffset=${parseOffset} trailingData=${trailingData}`,
         { cause: error },
       );
     }
