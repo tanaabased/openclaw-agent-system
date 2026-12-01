@@ -13,7 +13,11 @@ import { fileURLToPath } from 'node:url';
 
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
+import { mock } from 'node:test';
+import { drizzle } from 'drizzle-orm/node-sqlite';
+import { migrateSync } from 'drizzle-orm/sqlite-core';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
 import {
   pickupDispatchScope,
   sqliteDispatchPersistence,
@@ -261,6 +265,42 @@ describe('agent database', () => {
     );
     await assert.rejects(installation.readCodexLauncher(), unknown);
     assert.equal(db.prepare('SELECT path FROM codex_launchers').get()?.path, record.path);
+  });
+
+  it('should read one schema snapshot when another connection commits the first migration', async () => {
+    const { agent } = bind(root, 'owner');
+    const directory = join(root, 'agents');
+    await mkdir(directory, { mode: 0o700 });
+    const path = join(directory, 'owner.sqlite');
+    await writeFile(path, '', { mode: 0o600 });
+    {
+      using setup = new DatabaseSync(path);
+      setup.exec('PRAGMA journal_mode = WAL');
+    }
+    const migrations = readMigrationFiles({ migrationsFolder: join(schemaRoot, 'migrations') });
+    // Commit after Install sees no journal, before it checks for existing schema objects.
+    const get = StatementSync.prototype.get;
+    let committed = false;
+    const hook = mock.method(
+      StatementSync.prototype,
+      'get',
+      function (this: StatementSync, ...args: Parameters<typeof get>) {
+        const row = get.apply(this, args);
+        if (!committed && args.includes('__drizzle_migrations') && !row) {
+          committed = true;
+          using writer = new DatabaseSync(path);
+          migrateSync(migrations, drizzle({ client: writer })._.session);
+        }
+        return row;
+      },
+    );
+    try {
+      assert.equal((await agent.install()).status, 'unchanged');
+      assert.equal(committed, true);
+      assert.equal((await agent.inspect()).status, 'healthy');
+    } finally {
+      hook.mock.restore();
+    }
   });
 
   it('should apply forward drizzle migrations and reject reordered current history', async () => {
