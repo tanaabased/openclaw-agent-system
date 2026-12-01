@@ -365,7 +365,7 @@ export default class GoogleStore {
           } finally {
             await lease.dispose();
           }
-          if (!active)
+          if (!active) {
             await storage.write([
               {
                 table: 'googleActivations',
@@ -373,7 +373,8 @@ export default class GoogleStore {
                 row: { home: directory, value: previous },
               },
             ]);
-          await paths.legacyReceipt.remove();
+            await paths.legacyReceipt.remove();
+          }
           return 'unchanged';
         }
         const generation = randomUUID();
@@ -427,7 +428,7 @@ export default class GoogleStore {
             },
           ]);
           installed = true;
-          await paths.legacyReceipt.remove();
+          if (!active && previous) await paths.legacyReceipt.remove();
           assertPrivateStateLocksHeld();
           if (previous)
             await rm(join(directory, previous.generation), { recursive: true, force: true });

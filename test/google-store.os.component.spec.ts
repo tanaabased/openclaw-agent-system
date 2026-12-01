@@ -74,6 +74,7 @@ describe('google store', () => {
     const directory = owned.location('one');
     const receipt = await activation(directory);
     await assert.rejects(readFile(join(directory, 'current.json')), { code: 'ENOENT' });
+    await mkdir(join(directory, 'current.json'));
     requests.length = 0;
     assert.equal(
       await owned.reconcile('one', googleConfiguration.account, material(), workspace),
@@ -118,6 +119,7 @@ describe('google store', () => {
       await first.dispose();
       await second.dispose();
     }
+    await mkdir(join(owned.location('one'), 'current.json'));
     const changed = material(googleConfiguration, { ...googleValues, PASSWORD: 'new-password' });
     assert.equal(
       await owned.reconcile('one', googleConfiguration.account, changed, workspace),
