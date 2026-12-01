@@ -171,10 +171,12 @@ export function presentInstallFailure(
     selectedSetupPhases(options).skipSetupHost && blocked.code?.endsWith('tool_unavailable')
       ? 'Host setup was skipped. If it installs the missing executable, rerun without --skip-setup-host or --skip-setup.'
       : undefined;
-  const recovery =
-    outcomes.length > 0
-      ? 'Earlier completed changes remain applied. The blocking component may also have partial effects; rerun install after fixing it.'
-      : 'The blocking component may have partial effects; rerun install after fixing it.';
+  const earlierChangesRemainApplied = outcomes.some(
+    ({ status }) => status === 'created' || status === 'updated' || status === 'removed',
+  );
+  const recovery = earlierChangesRemainApplied
+    ? 'Earlier completed changes remain applied. The blocking component may also have partial effects; rerun install after fixing it.'
+    : 'The blocking component may have partial effects; rerun install after fixing it.';
   if (options.json === true) {
     writeCliJson(options.output, {
       ...extra,
@@ -185,7 +187,7 @@ export function presentInstallFailure(
       warnings,
       blocked,
       unattempted,
-      earlierChangesRemainApplied: outcomes.length > 0,
+      earlierChangesRemainApplied,
       recovery,
       ...(hint ? { hint } : {}),
     });
@@ -198,10 +200,9 @@ export function presentInstallFailure(
       options.terminalColumns,
     );
   }
-  const humanRecovery =
-    outcomes.length > 0
-      ? 'earlier completed changes remain applied. the blocking component may also have partial effects; rerun install after fixing it.'
-      : 'the blocking component may have partial effects; rerun install after fixing it.';
+  const humanRecovery = earlierChangesRemainApplied
+    ? 'earlier completed changes remain applied. the blocking component may also have partial effects; rerun install after fixing it.'
+    : 'the blocking component may have partial effects; rerun install after fixing it.';
   const guidance = [
     `${options.json ? 'Unattempted' : 'unattempted'} work: ${unattempted.map(({ component, stepId }) => (stepId ? `${component}/${stepId}` : component)).join(', ') || 'none'}.`,
     ...(outcomes.length > 0

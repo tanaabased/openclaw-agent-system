@@ -250,15 +250,25 @@ describe('agent/codex-runtime', () => {
         });
         assert.equal(exit, 1);
         assert.equal(codex.status, exit, codex.stderr);
-        assert.equal(codex.stderr, stderr);
+        for (const diagnostics of [stderr, codex.stderr]) assert.match(diagnostics, /setup\/last/u);
         if (json) {
           const hosted = JSON.parse(stdout);
           const standalone = JSON.parse(codex.stdout);
-          for (const key of Object.keys(hosted))
-            assert.deepEqual(standalone[key], hosted[key], key);
+          const { outcomes, unattempted, ...common } = standalone;
+          assert.deepEqual(
+            outcomes.slice(0, 2).map((row: { component: string }) => row.component),
+            ['agent-storage', 'agent-system-storage'],
+          );
+          assert.deepEqual(unattempted, [...hosted.unattempted, { component: 'lifecycle' }]);
+          assert.deepEqual(outcomes.slice(2), hosted.outcomes);
+          for (const key of Object.keys(common))
+            if (key in hosted) assert.deepEqual(common[key], hosted[key], key);
           assert.equal(hosted.blocked.stepId, 'second');
           assert.equal(hosted.unattempted[0].stepId, 'last');
-        } else assert.equal(codex.stdout, stdout);
+        } else {
+          for (const report of [stdout, codex.stdout]) assert.match(report, /id: first/u);
+          assert.match(codex.stdout, /agent-system-storage/u);
+        }
       }
     } finally {
       await rm(workspace, { recursive: true, force: true });

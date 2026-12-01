@@ -218,6 +218,8 @@ runtime="$plugin_root/dist/codex/codex-runtime.js"
 node "$runtime" binding bind --plugin-data "$root/timeout-data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/timeout" --confirm
 node "$runtime" setup inspect --plugin-data "$root/timeout-data" \
   | jq -e '.status == "inspected" and [.findings[] | select(.component == "setup") | .code] == ["setup-blocked"]'
+if report=$(node "$runtime" operator --plugin-data "$root/timeout-data" install --yes --json 2>"$root/timeout-install.stderr"); then exit 1; fi
+jq -e '.blocked.code == "setup-check-blocked" and .earlierChangesRemainApplied and ([.outcomes[] | select(.status == "created") | .component] == ["agent-storage", "agent-system-storage"])' <<<"$report"
 
 # should load the bound workspace through a packaged hook path containing spaces
 root="$TMPDIR/agent-system-codex-install"

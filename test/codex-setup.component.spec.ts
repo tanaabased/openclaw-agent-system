@@ -514,11 +514,27 @@ setup-agent:
         assert.ok(error instanceof AgentSystemLifecycleError);
         assert.equal(error.code, 'setup-apply-failed');
         assert.equal(error.stepId, 'failure');
+        assert.deepEqual(
+          error.progress?.outcomes.map(({ status }) => status),
+          ['created', 'created', 'updated'],
+        );
         return true;
       },
     );
     await access(join(workspace, '.first'));
     await assert.rejects(access(join(workspace, '.never')));
+  });
+
+  it('should keep setup progress when a later launcher step fails', async () => {
+    await manifest('setup-agent: { apply: touch .applied }\n');
+    await writeFile(join(pluginData, 'declared-bin'), 'occupied');
+    await assert.rejects(installCodexSetup(pluginData, undefined, dependencies), (error) => {
+      assert.ok(error instanceof AgentSystemLifecycleError);
+      assert.equal(error.code, 'install-failed');
+      assert.ok(error.progress?.outcomes.some(({ code }) => code === 'setup-applied'));
+      return true;
+    });
+    await access(join(workspace, '.applied'));
   });
 
   it('should reject missing bindings and stale manifests', async () => {

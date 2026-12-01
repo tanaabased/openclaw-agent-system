@@ -1,5 +1,6 @@
 import { codexShimFinding, reconcileCodexShims } from '../../paths/codex-declared-shims.ts';
 import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-shell-launcher.ts';
+import codexHostAccess from '../codex-host-access.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation, { codexLauncherStore } from '../storage/codex-storage.ts';
 import { upgradeCodexConfiguration } from '../codex-configuration.ts';
@@ -404,55 +405,78 @@ export async function installCodexSetup(
   await upgradeCodexConfiguration(pluginData);
   const { skipSetupHost, skipSetupAgent } = selectedSetupPhases(options);
   const result: AgentSystemLifecycleReconcileResult = { outcomes: [], warnings: [] };
-  for (const database of storage) {
-    await context.assertCurrent();
-    result.outcomes.push(...(await database.reconcile(context)).outcomes);
-  }
-  if (!skipSetupHost || !skipSetupAgent) {
-    await context.assertCurrent();
-    const setup = await lifecycle.reconcile(
-      context,
-      skipSetupHost ? 'agent' : skipSetupAgent ? 'host' : undefined,
-    );
-    result.outcomes.push(...setup.outcomes);
-    result.warnings.push(...setup.warnings);
-  }
-  result.warnings.push(...setupSkipWarnings(options, context.manifest));
-  const instance = await instanceIdentity(codexInstanceStore(pluginData)).reconcile!(context);
-  result.outcomes.push(
-    ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
-  );
-  await context.assertCurrent();
-  const shims = await reconcileCodexShims(pluginData, context.manifest, {
-    saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
-    environment: dependencies.baseEnvironment ?? process.env,
-    signal,
-  });
-  result.outcomes.push(...shims.outcomes);
-  result.warnings.push(...shims.warnings);
-  const exportSettings = context.manifest.environment?.export;
-  const bindingBlocked = blockedCredentials.some(({ code }) =>
-    code.startsWith('codex-op-binding-'),
-  );
-  if (exportSettings && (!exportSettings.variables.length || !bindingBlocked)) {
-    try {
-      const exported = await environmentExport.reconcile(context);
-      result.outcomes.push(
-        ...exported.outcomes.map((outcome) => ({ ...outcome, component: environmentExport.id })),
-      );
-    } catch (error) {
-      if (!(error instanceof AgentSystemLifecycleError)) throw error;
-      const finding = {
-        code: error.code,
-        component: error.component,
-        message: error.rawMessage,
-        status: 'blocked' as const,
-      };
-      throw new CodexSetupError(error.code, error.rawMessage, {
-        ...result,
-        findings: [...blockedCredentials, finding],
-      });
+  try {
+    for (const database of storage) {
+      await context.assertCurrent();
+      result.outcomes.push(...(await database.reconcile(context)).outcomes);
     }
+    result.warnings.push(...setupSkipWarnings(options, context.manifest));
+    if (!skipSetupHost || !skipSetupAgent) {
+      await context.assertCurrent();
+      const setup = await lifecycle.reconcile(
+        context,
+        skipSetupHost ? 'agent' : skipSetupAgent ? 'host' : undefined,
+      );
+      result.outcomes.push(...setup.outcomes);
+      result.warnings.push(...setup.warnings);
+    }
+    const instance = await instanceIdentity(codexInstanceStore(pluginData)).reconcile!(context);
+    result.outcomes.push(
+      ...instance.outcomes.map((outcome) => ({ ...outcome, component: 'instance-identity' })),
+    );
+    await context.assertCurrent();
+    const shims = await reconcileCodexShims(pluginData, context.manifest, {
+      saved: await (await codexLauncherStore(pluginData, context.manifest)).readCodexLauncher(),
+      environment: dependencies.baseEnvironment ?? process.env,
+      signal,
+    });
+    result.outcomes.push(...shims.outcomes);
+    result.warnings.push(...shims.warnings);
+    const exportSettings = context.manifest.environment?.export;
+    const bindingBlocked = blockedCredentials.some(({ code }) =>
+      code.startsWith('codex-op-binding-'),
+    );
+    if (exportSettings && (!exportSettings.variables.length || !bindingBlocked)) {
+      try {
+        const exported = await environmentExport.reconcile(context);
+        result.outcomes.push(
+          ...exported.outcomes.map((outcome) => ({ ...outcome, component: environmentExport.id })),
+        );
+      } catch (error) {
+        if (!(error instanceof AgentSystemLifecycleError)) throw error;
+        const finding = {
+          code: error.code,
+          component: error.component,
+          message: error.rawMessage,
+          status: 'blocked' as const,
+        };
+        throw new CodexSetupError(error.code, error.rawMessage, {
+          ...result,
+          findings: [...blockedCredentials, finding],
+        });
+      }
+    }
+  } catch (error) {
+    if (
+      signal?.aborted ||
+      codexHostAccess(error) ||
+      (!result.outcomes.length && !result.warnings.length)
+    )
+      throw error;
+    if (error instanceof CodexSetupError) {
+      if (error.partialInstall) throw error;
+      throw new CodexSetupError(error.code, error.message, { ...result, findings: [] });
+    }
+    const failure =
+      error instanceof AgentSystemLifecycleError
+        ? error
+        : new AgentSystemLifecycleError(
+            'install',
+            'install-failed',
+            error instanceof Error ? error.message : 'Installation failed.',
+            { cause: error },
+          );
+    throw failure.withInstallProgress(result, [{ component: 'lifecycle' }]);
   }
   // local setup does not receive enrolled credentials; do not hand off to automation sync when blocked.
   const [blocker] = blockedCredentials;

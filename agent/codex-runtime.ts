@@ -733,6 +733,7 @@ runCodexRuntime().catch((error: unknown) => {
         ? {
             component: error.component,
             code: error.code,
+            ...(process.argv[2] === 'setup' ? error.progress : undefined),
             ...(error.stepId === undefined ? {} : { stepId: error.stepId }),
           }
         : error instanceof CodexSetupError
