@@ -421,7 +421,8 @@ class SqliteDatabase {
     try {
       const client = db.$client;
       const migrations = this.migrations();
-      const before = this.migrationPlan(client, migrations);
+      // Read the journal and schema from one snapshot while another installer may commit.
+      const before = db.transaction(() => this.migrationPlan(client, migrations));
       if (before.pending.length) {
         // Keep competing installers out between rechecking history and running Drizzle.
         client.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
@@ -686,6 +687,7 @@ class SqliteAgentStore extends SqliteDatabase {
   async requireNoCodexScheduleOwner() {
     await this.use(true, (db) => {
       const client = db.$client;
+      client.exec('BEGIN');
       const plan = this.migrationPlan(client);
       const owner =
         plan.kind !== 'fresh' &&
