@@ -86,9 +86,7 @@ openclaw-gateway start
 step=read-session-id
 session_id=$(jq -er .sessionId "$TMPDIR/worktree-session.json")
 step=chat.history
-openclaw-fixture-gateway chat.history --params '{"sessionKey":"agent:worktree-tanaabot:dashboard:worktree-leia","limit":1}' --json | tee "$TMPDIR/worktree-history.json" | jq -e --arg id "$session_id" '{sessionMatches: (.sessionId == $id), idle: (.sessionInfo.hasActiveRun == false), leafPresent: (.sessionInfo.activeLeafEntryId | type == "string")} | if all(.[]; .) then true else error("chat.history: " + tojson) end'
-step=read-leaf
-leaf=$(jq -er .sessionInfo.activeLeafEntryId "$TMPDIR/worktree-history.json")
+leaf=$(node "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/read-resumed-leaf.mjs" "$session_id")
 step=send-and-wait
 sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/send-and-wait.sh" "$(jq -nc --arg id "$session_id" --arg leaf "$leaf" '{sessionKey:"agent:worktree-tanaabot:dashboard:worktree-leia",agentId:"worktree-tanaabot",sessionId:$id,message:"Execute the worktree continued probe.",queueMode:"followup",deliver:false,expectedLeafEntryId:$leaf,idempotencyKey:"worktree-continued"}')"
 step=probe-receipt
