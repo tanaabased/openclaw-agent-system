@@ -206,6 +206,7 @@ export default async function scanAssignments(
         }
         budget.check();
         await input.assertCurrent();
+        let observationStage = 'repository lookup';
         const observe = async () => {
           if (candidate.itemType !== 'issue') return;
           const coordinates = githubRepositoryPath(candidate.repositoryPath);
@@ -221,6 +222,7 @@ export default async function scanAssignments(
           });
           if (repository.archived || repository.disabled) return;
           if (scope.decision === 'deny') return;
+          observationStage = 'issue lookup';
           const item = await observeRead('issue', () =>
             client.getItem(coordinates.owner, coordinates.name, candidate.number),
           );
@@ -236,6 +238,7 @@ export default async function scanAssignments(
             !item.assignees.some((identity) => identityMatches(identity, account))
           )
             return;
+          observationStage = 'assignment history';
           const history = await observeRead('history', () =>
             client.listAssignmentEvents(coordinates.owner, coordinates.name, item.number),
           );
@@ -329,6 +332,7 @@ export default async function scanAssignments(
             )
           )
             return;
+          observationStage = 'project assignment authority';
           const projectWork = pickup
             ? await budget.read('assignment-project-authority', () =>
                 authorizeProjectAssignment({
@@ -394,7 +398,13 @@ export default async function scanAssignments(
               key,
               candidate: JSON.stringify(candidate),
               code: localCode,
-              providerDiagnostic: diagnostic,
+              providerDiagnostic:
+                diagnostic?.httpStatus === 404
+                  ? {
+                      ...diagnostic,
+                      explanation: `Assignment ${observationStage}: ${diagnostic.explanation}`,
+                    }
+                  : diagnostic,
             },
           ];
         }

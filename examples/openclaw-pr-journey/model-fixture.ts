@@ -89,6 +89,42 @@ export function currentFacts(messages: ChatCompletionRequest['messages'], requir
   return facts ? JSON.parse(facts) : {};
 }
 
+export function verifiedTurnFacts(
+  request: ChatCompletionRequest,
+  messages: ChatCompletionRequest['messages'],
+  result: (stage: string) => Record<string, unknown> | undefined,
+) {
+  let turnContext = currentFacts(messages, false);
+  if (!turnContext.currentTurn) {
+    const projected = request.messages.findLast(
+      (message) =>
+        message.role === 'user' &&
+        (getTextContent(message.content) ?? '').includes(
+          'Agent System model-only current-turn facts (keep private):',
+        ),
+    );
+    const candidate = projected && currentFacts([projected], false);
+    if (candidate?.stage === 'feedback' && candidate.feedback?.replyTarget) {
+      const live = result('feedback-context-recovery');
+      if (!live) return undefined;
+      const feedback = live.feedback as { replyTarget?: string } | undefined;
+      const project = live.project as { path?: string } | undefined;
+      if (
+        live.status === 'verified' &&
+        live.stage === 'feedback' &&
+        live.runtime === 'openclaw' &&
+        live.entry === 'managed' &&
+        project?.path &&
+        project.path === candidate.worktree &&
+        feedback?.replyTarget === candidate.feedback.replyTarget
+      ) {
+        turnContext = { ...live, receipt: candidate.receipt };
+      }
+    }
+  }
+  return turnContext;
+}
+
 function isContention(result: Record<string, unknown> | undefined) {
   return (
     ['busy', 'blocked', 'waiting'].includes(String(result?.status)) &&
@@ -553,34 +589,8 @@ function respond(
     if (published.status !== 'published') return;
     return { content: String(published.presentation) };
   }
-  let turnContext = currentFacts(messages, false);
-  if (!turnContext.currentTurn) {
-    const projected = request.messages.findLast(
-      (message) =>
-        message.role === 'user' &&
-        (getTextContent(message.content) ?? '').includes(
-          'Agent System model-only current-turn facts (keep private):',
-        ),
-    );
-    const candidate = projected && currentFacts([projected], false);
-    if (candidate?.stage === 'feedback' && candidate.feedback?.replyTarget) {
-      const live = result('feedback-context-recovery');
-      if (!live) return call('feedback-context-recovery', 'agent_system_context', {});
-      const feedback = live.feedback as { replyTarget?: string } | undefined;
-      const project = live.project as { path?: string } | undefined;
-      if (
-        live.status === 'verified' &&
-        live.stage === 'feedback' &&
-        live.runtime === 'openclaw' &&
-        live.entry === 'managed' &&
-        project?.path &&
-        project.path === candidate.worktree &&
-        feedback?.replyTarget === candidate.feedback.replyTarget
-      ) {
-        turnContext = { ...live, receipt: candidate.receipt };
-      }
-    }
-  }
+  const turnContext = verifiedTurnFacts(request, messages, result);
+  if (!turnContext) return call('feedback-context-recovery', 'agent_system_context', {});
   const privateFeedback = turnContext.feedback;
   if (privateFeedback) {
     const id = turnContext.receipt;

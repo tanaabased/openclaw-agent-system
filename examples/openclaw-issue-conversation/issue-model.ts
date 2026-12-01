@@ -1,6 +1,10 @@
 import composeResponseBlocks from '../../channels/github/presentation/response-blocks.ts';
 import assessmentSource from '../../scripts/aimock-assessment-source.ts';
-import { currentFacts, nativePlanResponse } from '../openclaw-pr-journey/model-fixture.ts';
+import {
+  currentFacts,
+  nativePlanResponse,
+  verifiedTurnFacts,
+} from '../openclaw-pr-journey/model-fixture.ts';
 import assert from 'node:assert/strict';
 
 import {
@@ -431,7 +435,8 @@ function respond(request: ChatCompletionRequest): FixtureResponse | undefined {
     if (!evidence.body.includes('notification-hidden-later-fact')) return;
     return nativePlan(fresh, true);
   }
-  const facts = currentFacts(messages, false);
+  const facts = verifiedTurnFacts(request, messages, result);
+  if (!facts) return call('feedback-context-recovery', 'agent_system_context', {});
   const available = facts.availableFeedback as
     | Array<{
         source: { number: number; itemType: string; commentId: number; kind: string };
@@ -605,6 +610,7 @@ export const issueExampleScenario: OpenClawAIMockScenario = {
   ],
   dynamicFinalResponseFixtures: [final],
   toolCalls: [
+    { id: prefix + 'feedback-context-recovery', name: 'agent_system_context' },
     { id: prefix + 'forward-owner-context', name: 'sessions_send' },
     { id: prefix + 'assessment-source', name: 'agent_system_github' },
     ...Array.from({ length: 8 }, (_, index) => ({

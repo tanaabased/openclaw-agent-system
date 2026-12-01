@@ -156,6 +156,24 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
   return {
     model: scenario.model.match.test(request.model ?? ''),
     turn: {
+      operatorSignals: messages
+        .flatMap((message, index) => {
+          if (message.role !== 'user') return [];
+          const content = getTextContent(message.content) ?? '';
+          return Object.entries({
+            inspect: 'Inspect saved discovery for ',
+            resume: 'Publish retained reply:',
+            preview: 'Preview reviewer delivery without publishing.',
+            refresh: 'Refresh native assessment for managed issue ',
+            consider: 'Consider current plan for managed issue ',
+            answer: 'Answer for managed issue ',
+            retire: 'Retire this managed task now ',
+            launch: 'Implement the cleanup note and update this existing PR.',
+          })
+            .filter(([, signal]) => content.includes(signal))
+            .map(([operation]) => ({ operation, messageOffset: index - boundary }));
+        })
+        .slice(-12),
       hasTaskFacts: current.some(hasFacts),
       markerRoles: [...new Set(messages.filter(containsMarker).map(({ role }) => role))],
       factRuns: messages.flatMap((message, index) => {
@@ -276,6 +294,20 @@ export default function openClawAIMockDiagnostics(
         .map((message) => {
           const content = getTextContent(message.content) ?? '';
           return {
+            blocks: (Array.isArray(message.content) ? message.content : [message.content])
+              .slice(0, 8)
+              .map((part) => {
+                const text =
+                  typeof part === 'string'
+                    ? part
+                    : part && 'text' in part && typeof part.text === 'string'
+                      ? part.text
+                      : undefined;
+                return {
+                  characters: text?.length,
+                  json: text === undefined ? false : toolResultSummary(text).json,
+                };
+              }),
             callId: message.tool_call_id,
             summary: toolResultSummary(content),
             characters: content.length,
