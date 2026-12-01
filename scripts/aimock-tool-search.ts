@@ -126,7 +126,15 @@ export function normalizeToolSearchRequest(
     }
     let envelope: Record<string, unknown>;
     try {
-      envelope = parse(content);
+      // OpenClaw appends this separate text block after the third identical call.
+      // Responses joins the blocks with a newline. Validate the envelope as usual.
+      const repeatNote =
+        '\n[System note: You called ' +
+        dispatch +
+        ' with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. After 20 identical calls OpenClaw ends the turn.]';
+      envelope = parse(
+        content.endsWith(repeatNote) ? content.slice(0, -repeatNote.length) : content,
+      );
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       const format = isOpenClawProjectedToolResult(content) ? 'projected' : 'not-recognized';

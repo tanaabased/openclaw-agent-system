@@ -29,6 +29,23 @@ describe('scripts/aimock-tool-result', () => {
     );
   });
 
+  it('should retain the active request across a user-role system prompt update', () => {
+    const user = (content: string) => ({ role: 'user' as const, content });
+    const header =
+      'System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.';
+    const active = [
+      user('Refresh native assessment.'),
+      user('OpenClaw runtime context:\nCurrent runtime facts.'),
+      user(header + '\n\n## Updated section\nGuidance'),
+      { role: 'tool' as const, tool_call_id: 'call_refresh', content: '{}' },
+    ];
+    assert.deepEqual(
+      currentFixtureTurn({ model: 'fixture', messages: [user('Earlier request.'), ...active] }),
+      active,
+    );
+    assert.ok(isOpenClawTurnInput(user('Please explain this ' + header)));
+  });
+
   it('keeps adjacent active-request context without replaying the prior request', () => {
     const user = (content: string) => ({ role: 'user' as const, content });
     const request = user('Implement the approved change.');

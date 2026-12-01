@@ -171,6 +171,7 @@ describe('scripts/aimock-diagnostics', () => {
     assert.equal(result.requests?.[0]?.results.length, 1);
     assert.deepEqual(result.requests?.[0]?.results[0], {
       callId: 'call_os_execution_pipe_fc-123',
+      blocks: [{ characters: 5018, json: false }],
       characters: 5018,
       projected: false,
       summary: { json: false },

@@ -136,9 +136,9 @@ openclaw agent-system automations list --json | jq -e '.status == "aligned" and 
 # should prepare one disposable same-repository draft pr by another author
 cd "$GITHUB_WORKSPACE/examples/openclaw-issue-launch/emori"
 branch="agent-system-manual-pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-base=$(openclaw agent-system tool gh -- api repos/tanaabased/big-test-bucket --jq .default_branch)
-sha=$(openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/git/ref/heads/$base" --jq .object.sha)
-openclaw agent-system tool gh -- api --method POST repos/tanaabased/big-test-bucket/git/refs -f "ref=refs/heads/$branch" -f "sha=$sha" | jq -e '.ref != null'
+base=$(openclaw agent-system tool gh -- api repos/tanaabased/big-test-bucket | jq -er '.default_branch')
+sha=$(openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/git/ref/heads/$base" | jq -er '.object | select(.type == "commit") | .sha | select(length == 40 and test("^[0-9a-f]+$"))')
+openclaw agent-system tool gh -- api --method POST repos/tanaabased/big-test-bucket/git/refs -f "ref=refs/heads/$branch" -f "sha=$sha" | jq -e --arg expected "refs/heads/$branch" 'if .ref == $expected then true else error((.message // "unexpected ref") + " " + ((.errors // []) | tostring)) end'
 content=$(printf 'Disposable manual PR launch fixture.\n' | base64 | tr -d '\n')
 openclaw agent-system tool gh -- api --method PUT "repos/tanaabased/big-test-bucket/contents/manual-pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.md" -f "branch=$branch" -f 'message=create disposable manual pr fixture' -f "content=$content" | jq -e '.commit.sha != null'
 openclaw agent-system tool gh -- api --method POST repos/tanaabased/big-test-bucket/pulls -f "head=$branch" -f "base=$base" -f "title=agent-system-test-$GITHUB_REPOSITORY_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT- manual PR launch" -f 'body=Disposable PR; notification-hidden-initial-fact. Document closing disposable test issues after evidence capture.' -F draft=true > "$TMPDIR/manual-pr.json"

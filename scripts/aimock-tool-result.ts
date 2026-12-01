@@ -11,6 +11,7 @@ export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][n
   if (message.role !== 'user') return false;
   const text = unstampedText(message);
   return ![
+    'System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n',
     '<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>',
     'OpenClaw runtime context:',
     'OpenClaw runtime context (internal):',

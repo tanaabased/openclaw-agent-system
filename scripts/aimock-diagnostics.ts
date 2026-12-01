@@ -156,6 +156,21 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
   return {
     model: scenario.model.match.test(request.model ?? ''),
     turn: {
+      // Keep only structural evidence for a misplaced turn boundary. A prior
+      // instruction can otherwise look identical to a missing operator input.
+      boundaryMessages: messages.slice(Math.max(0, boundary - 2), boundary + 1).map((message) => {
+        const content = (getTextContent(message.content) ?? '').trimStart();
+        const firstLine = content.split('\n', 1)[0] ?? '';
+        return {
+          role: message.role,
+          characters: content.length,
+          firstLineLength: firstLine.length,
+          firstWordLengths: firstLine
+            .split(/\s+/u)
+            .slice(0, 10)
+            .map((word) => word.length),
+        };
+      }),
       operatorSignals: messages
         .flatMap((message, index) => {
           if (message.role !== 'user') return [];
