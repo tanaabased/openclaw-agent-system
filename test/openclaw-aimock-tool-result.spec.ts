@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import hasOpenClawAIMockToolResult, {
+  currentFixtureTurn,
   isOpenClawTurnInput,
   matchesOpenClawAIMockToolCallId,
   openClawAIMockToolResultText,
@@ -26,6 +27,22 @@ describe('scripts/aimock-tool-result', () => {
       isOpenClawTurnInput({ role: 'user', content: stamp + 'Continue with the task.' }),
       true,
     );
+  });
+
+  it('keeps adjacent active-request context without replaying the prior request', () => {
+    const user = (content: string) => ({ role: 'user' as const, content });
+    const request = user('Implement the approved change.');
+    for (const [owner, active] of [
+      ['the active user request in this turn', true],
+      ['the immediately preceding user message', false],
+    ] as const) {
+      const carrier = user('OpenClaw runtime context for ' + owner + '.');
+      const items = [user('Earlier request'), carrier, request];
+      assert.deepEqual(
+        currentFixtureTurn({ model: 'fixture', messages: items }),
+        active ? [carrier, request] : [request],
+      );
+    }
   });
 
   it('should recognize only the requested scenario tool result', () => {

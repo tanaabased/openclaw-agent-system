@@ -33,6 +33,8 @@ interface OpenClawAIMockDiagnostics {
         contextMessages: number;
         toolResults: number;
         hasTaskFacts: boolean;
+        precedingContextHasFacts: boolean;
+        earlierUserMessagesHaveFacts: boolean;
       };
       tools: Record<string, boolean>;
       resultMarkers?: Record<string, string>;
@@ -134,17 +136,25 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
     }),
   );
   const messages = request.messages ?? [];
-  const current = messages.slice(Math.max(0, messages.findLastIndex(isOpenClawTurnInput)));
+  const boundary = Math.max(0, messages.findLastIndex(isOpenClawTurnInput));
+  const current = messages.slice(boundary);
+  let preceding = boundary;
+  while (preceding > 0) {
+    const message = messages[preceding - 1]!;
+    if (message.role !== 'user' || isOpenClawTurnInput(message)) break;
+    preceding--;
+  }
+  const hasFacts = ({ role, content }: ChatCompletionRequest['messages'][number]) =>
+    role === 'user' &&
+    (getTextContent(content) ?? '').includes(
+      'Agent System model-only current-turn facts (keep private):',
+    );
   return {
     model: scenario.model.match.test(request.model ?? ''),
     turn: {
-      hasTaskFacts: current.some(
-        ({ role, content }) =>
-          role === 'user' &&
-          (getTextContent(content) ?? '').includes(
-            'Agent System model-only current-turn facts (keep private):',
-          ),
-      ),
+      hasTaskFacts: current.some(hasFacts),
+      precedingContextHasFacts: messages.slice(preceding, boundary).some(hasFacts),
+      earlierUserMessagesHaveFacts: messages.slice(0, preceding).some(hasFacts),
       userInputs: messages.filter(isOpenClawTurnInput).length,
       contextMessages: current.filter(
         (message) => message.role === 'user' && !isOpenClawTurnInput(message),

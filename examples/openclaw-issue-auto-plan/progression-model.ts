@@ -11,7 +11,7 @@ import {
 
 import type { OpenClawAIMockScenario } from '../../scripts/aimock-scenario.ts';
 import {
-  isOpenClawTurnInput,
+  currentFixtureTurn,
   openClawAIMockToolResultText,
 } from '../../scripts/aimock-tool-result.ts';
 
@@ -38,7 +38,7 @@ const dispatchStages = [
 ];
 
 function currentTurn(request: ChatCompletionRequest) {
-  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isOpenClawTurnInput)));
+  return currentFixtureTurn(request);
 }
 
 function isContention(result: Record<string, unknown> | undefined) {

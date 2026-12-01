@@ -98,6 +98,32 @@ describe('scripts/aimock-diagnostics', () => {
     }
   });
 
+  it('should distinguish adjacent context from stale task facts without exposing either', () => {
+    const marker = 'Agent System model-only current-turn facts (keep private):\nprivate-receipt';
+    for (const adjacent of [true, false]) {
+      const result = diagnostics(resolveScenario('openclaw-pr-journey'), [
+        {
+          method: 'POST',
+          path: '/responses',
+          response: { fixture: null, status: 503 },
+          body: {
+            messages: [
+              { role: 'user', content: marker },
+              { role: 'assistant', content: 'finished' },
+              { role: 'user', content: 'OpenClaw runtime context:\n' + (adjacent ? marker : '') },
+              { role: 'user', content: 'New request' },
+            ],
+          },
+        },
+      ]);
+      const turn = result.requests![0]!.checks.turn;
+      assert.equal(turn.hasTaskFacts, false);
+      assert.equal(turn.precedingContextHasFacts, adjacent);
+      assert.equal(turn.earlierUserMessagesHaveFacts, true);
+      assert.doesNotMatch(JSON.stringify(result), /private-receipt/u);
+    }
+  });
+
   it('should stay concise when the mock has no failures', () => {
     assert.deepEqual(diagnostics(resolveScenario('os-execution'), []), {
       scenario: 'os-execution',

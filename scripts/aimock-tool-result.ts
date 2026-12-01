@@ -15,6 +15,21 @@ export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][n
   ].some((prefix) => text.startsWith(prefix));
 }
 
+/** Include a prepended carrier only when the host explicitly labels its owner as the active request. */
+export function currentFixtureTurn(request: ChatCompletionRequest) {
+  const boundary = request.messages.findLastIndex(isOpenClawTurnInput);
+  const preceding = request.messages[boundary - 1];
+  const activeCarrier =
+    preceding?.role === 'user' &&
+    !isOpenClawTurnInput(preceding) &&
+    (getTextContent(preceding.content) ?? '')
+      .split('\n')
+      .some((line) =>
+        line.startsWith('OpenClaw runtime context for the active user request in this turn.'),
+      );
+  return request.messages.slice(Math.max(0, boundary - (activeCarrier ? 1 : 0)));
+}
+
 interface AIMockToolResultMessage {
   content?: unknown;
   role: string;
