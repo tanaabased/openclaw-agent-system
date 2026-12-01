@@ -2,7 +2,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const output = (value) => process.stdout.write(value + '\n');
+// The Linux sandbox can hide the socket type from Node's stdout stream. Write to the fd as gog does.
+const output = (value) => writeFileSync(1, value + '\n');
 const args = process.argv.slice(2);
 if (!process.env.GOG_DATA_DIR) {
   output('fixture-host');
