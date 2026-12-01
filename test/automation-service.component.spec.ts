@@ -3033,6 +3033,12 @@ describe('agent/automation-service', () => {
         .find(({ code }) => code === 'automation-execution-failed')!
         .message.includes('failure reason: timeout'),
     );
+    native[0]!.state.lastErrorReason = 'route_unavailable';
+    assert.ok(
+      (await service.inspect(manifest, root))
+        .find(({ code }) => code === 'automation-execution-failed')!
+        .message.includes('failure reason: route_unavailable'),
+    );
     native[0]!.state.lastErrorReason = 'secret reason';
     assert.ok(!JSON.stringify(await service.inspect(manifest, root)).includes('secret'));
     native[0]!.state.lastRunAtMs = 'invalid';

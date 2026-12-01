@@ -103,6 +103,7 @@ const executionFailureReasons = new Set([
   'tls_certificate',
   'context_overflow',
   'model_not_found',
+  'route_unavailable',
   'session_expired',
   'empty_response',
   'no_error_details',
