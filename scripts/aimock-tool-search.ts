@@ -11,6 +11,7 @@ import {
 import type { OpenClawAIMockScenario, OpenClawAIMockToolCall } from './aimock-scenario.ts';
 import {
   isOpenClawProjectedToolResult,
+  isOpenClawTurnInput,
   matchesOpenClawAIMockToolCallId,
 } from './aimock-tool-result.ts';
 import contextMaterialExchange from './aimock-context-material.ts';
@@ -40,16 +41,8 @@ function controls(request: ChatCompletionRequest): boolean {
   return !!searchTool(request) && !!dispatcher(request);
 }
 
-function isTurnInput(message: ChatCompletionRequest['messages'][number]) {
-  if (message.role !== 'user') return false;
-  const text = getTextContent(message.content)?.trimStart() ?? '';
-  return !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
-    text.startsWith(prefix),
-  );
-}
-
 function currentMessages(request: ChatCompletionRequest) {
-  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isTurnInput)));
+  return request.messages.slice(Math.max(0, request.messages.findLastIndex(isOpenClawTurnInput)));
 }
 
 function discoveryResult(request: ChatCompletionRequest) {
@@ -131,7 +124,17 @@ export function normalizeToolSearchRequest(
     if (expectedDenial && preExecutionDenial.test(content)) {
       return { name, arguments: JSON.stringify(args.args ?? {}), content };
     }
-    const envelope = parse(content);
+    let envelope: Record<string, unknown>;
+    try {
+      envelope = parse(content);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      const format = isOpenClawProjectedToolResult(content) ? 'projected' : 'not-recognized';
+      throw new SyntaxError(
+        `Malformed wrapped result: tool=${name} call=${callId.slice(0, 128)} format=${format} characters=${content.length}`,
+        { cause: error },
+      );
+    }
     if (
       expectedDenial &&
       envelope.status === 'error' &&
@@ -267,7 +270,7 @@ export default function withToolSearch(scenario: OpenClawAIMockScenario): OpenCl
     response: (request) => ({
       toolCalls: [
         {
-          id: `${discoveryPrefix}${request.messages.filter(isTurnInput).length}`,
+          id: `${discoveryPrefix}${request.messages.filter(isOpenClawTurnInput).length}`,
           name: searchTool(request)!,
           arguments: JSON.stringify({ queries: names.map((query) => ({ query, limit: 1 })) }),
         },

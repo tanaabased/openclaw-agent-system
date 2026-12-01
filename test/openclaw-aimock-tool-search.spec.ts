@@ -337,6 +337,9 @@ describe('scripts/aimock-tool-search', () => {
     for (const clipped of [
       truncated,
       '{"result":\n\n[... 912 more characters truncated; rerun with narrower args if needed]',
+      '{"result":\n\n[... 912 more characters truncated; ask the target session for the missing section or a file containing the full reply; do not repeat the original task]',
+      '{"result":\n\n[... 912 chars truncated; partial output at /tmp/tool-output.txt]',
+      '[read /tmp/tool-output.txt]',
       '[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]',
     ]) {
       const clippedHistory = structuredClone(input);
@@ -505,6 +508,11 @@ describe('scripts/aimock-tool-search', () => {
       'agent_system_dispatch',
       materialResponse(implementationMaterial(workContext, contextRequest), contextRequest),
     );
+    // The host can append runtime context after a tool result without starting a new turn.
+    input.messages.push({
+      role: 'user',
+      content: 'OpenClaw runtime context:\nCurrent runtime facts.',
+    });
     let pages = 0;
     for (; pages < 16; pages++) {
       const response = (await reply(scenario, input)).response;

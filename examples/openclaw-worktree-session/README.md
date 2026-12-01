@@ -50,7 +50,7 @@ openclaw agent-system tool git -- remote get-url origin | grep -Fx git@github.co
 
 # should rediscover the prepared checkout through its stored repository record
 cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session"
-worktree_path=$(jq -er .path "$TMPDIR/worktree-remote.json")
+worktree_path=$(jq -er .path "$PWD/.temp/worktree-remote.json")
 openclaw agent-system tool worktree -- list remote | jq -e --arg path "$worktree_path" 'any(.[]; .path == $path and .status == "active")'
 
 # should execute an ordinary worktree session with canonical agent context and identity

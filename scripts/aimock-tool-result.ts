@@ -1,3 +1,13 @@
+import { getTextContent, type ChatCompletionRequest } from '@copilotkit/aimock';
+
+export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][number]): boolean {
+  if (message.role !== 'user') return false;
+  const text = getTextContent(message.content)?.trimStart() ?? '';
+  return !['<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>', 'OpenClaw runtime context:'].some((prefix) =>
+    text.startsWith(prefix),
+  );
+}
+
 interface AIMockToolResultMessage {
   content?: unknown;
   role: string;
@@ -10,6 +20,14 @@ export function isOpenClawProjectedToolResult(text: string): boolean {
     /^⚠️ \[\.\.\. middle content omitted — showing head and tail \.\.\.\]$/mu.test(text) ||
     /(?:^|\n)\[\.\.\. \d+ (?:more characters truncated; rerun with narrower args if needed|chars truncated; narrow args)\]\s*$/u.test(
       text,
+    ) ||
+    /(?:^|\n)\[\.\.\. \d+ more characters truncated; ask the target session for the missing section or a file containing the full reply; do not repeat the original task\]\s*$/u.test(
+      text,
+    ) ||
+    /(?:^|\n)\[\.\.\. \d+ chars truncated; (?:full|partial) output at [^\n\]]+\]\s*$/u.test(text) ||
+    /^\[(?:read |partial: )[^\n\]]+\]$/u.test(text.trim()) ||
+    /^\[tool result elided: (?:full|partial) output preserved at [^\n]+; read it if the output is needed\]$/u.test(
+      text.trim(),
     ) ||
     text.trim() ===
       '[tool result elided: aggregate tool-result budget exceeded; rerun the command if the output is needed]'

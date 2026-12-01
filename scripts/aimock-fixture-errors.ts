@@ -84,6 +84,7 @@ export default function captureFixtureErrors(source: OpenClawAIMockScenario) {
     phase: string;
     name: string;
     frames: string[];
+    wrappedResult?: string;
     toolResults: Array<{
       callId?: string;
       characters: number;
@@ -100,6 +101,10 @@ export default function captureFixtureErrors(source: OpenClawAIMockScenario) {
       errors.push({
         phase,
         name: error instanceof Error ? error.name : 'UnknownError',
+        wrappedResult:
+          error instanceof SyntaxError && error.message.startsWith('Malformed wrapped result: ')
+            ? error.message
+            : undefined,
         frames:
           error instanceof Error
             ? (error.stack ?? '')

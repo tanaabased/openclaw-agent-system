@@ -3,6 +3,8 @@ import { getTextContent, type ChatCompletionRequest } from '@copilotkit/aimock';
 import openClawAIMockEvidence from './aimock-evidence.ts';
 import type { OpenClawAIMockScenario } from './aimock-scenario.ts';
 import {
+  isOpenClawProjectedToolResult,
+  isOpenClawTurnInput,
   matchesOpenClawAIMockToolCallId,
   openClawAIMockToolResultText,
 } from './aimock-tool-result.ts';
@@ -26,12 +28,14 @@ interface OpenClawAIMockDiagnostics {
       systemPrompt: boolean;
       userPrompt: boolean;
       toolSearch: boolean;
+      turn: { userInputs: number; contextMessages: number; toolResults: number };
       tools: Record<string, boolean>;
       resultMarkers?: Record<string, string>;
     };
     results: Array<{
       callId: string | undefined;
-      content: string;
+      characters: number;
+      projected: boolean;
       summary: ReturnType<typeof toolResultSummary>;
     }>;
   }>;
@@ -124,8 +128,17 @@ function requestChecks(scenario: OpenClawAIMockScenario, entry: JournalEntry) {
       return [[id, result.includes(resultMarker) ? 'marker-present' : 'marker-missing']];
     }),
   );
+  const messages = request.messages ?? [];
+  const current = messages.slice(Math.max(0, messages.findLastIndex(isOpenClawTurnInput)));
   return {
     model: scenario.model.match.test(request.model ?? ''),
+    turn: {
+      userInputs: messages.filter(isOpenClawTurnInput).length,
+      contextMessages: current.filter(
+        (message) => message.role === 'user' && !isOpenClawTurnInput(message),
+      ).length,
+      toolResults: current.filter((message) => message.role === 'tool').length,
+    },
     systemPrompt: scenario.systemPromptSignals.every((signal) => text('system').includes(signal)),
     userPrompt: (scenario.userPromptSignals ?? []).every((signal) => text('user').includes(signal)),
     toolSearch: normalized !== undefined,
@@ -149,7 +162,7 @@ export default function openClawAIMockDiagnostics(
       openClawAIMockEvidence(scenario, entries);
       return undefined;
     } catch (cause) {
-      return (cause instanceof Error ? cause.message : String(cause)).slice(0, 4096);
+      return cause instanceof Error ? cause.name : 'UnknownError';
     }
   })();
   const failed =
@@ -196,7 +209,7 @@ export default function openClawAIMockDiagnostics(
         .slice(-3)
         .map((call) => ({ id: call.id?.slice(0, 128), name: call.function?.name?.slice(0, 128) })),
       checks: requestChecks(scenario, entry),
-      results: (entry.body?.messages ?? [])
+      results: ((entry.body as ChatCompletionRequest | null)?.messages ?? [])
         .filter(
           (message) =>
             message.role === 'tool' &&
@@ -205,18 +218,15 @@ export default function openClawAIMockDiagnostics(
             ),
         )
         .slice(-3)
-        .map((message) => ({
-          callId: message.tool_call_id,
-          summary: toolResultSummary(
-            typeof message.content === 'string'
-              ? message.content
-              : (JSON.stringify(message.content) ?? ''),
-          ),
-          content: (typeof message.content === 'string'
-            ? message.content
-            : (JSON.stringify(message.content) ?? '')
-          ).slice(-4096),
-        })),
+        .map((message) => {
+          const content = getTextContent(message.content) ?? '';
+          return {
+            callId: message.tool_call_id,
+            summary: toolResultSummary(content),
+            characters: content.length,
+            projected: isOpenClawProjectedToolResult(content),
+          };
+        }),
     })),
   };
 }

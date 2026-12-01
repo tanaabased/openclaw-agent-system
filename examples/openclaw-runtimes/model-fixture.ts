@@ -200,7 +200,15 @@ const fixtures: Fixture[] = [
       model: /^gpt-5\.4-nano$/u,
       hasToolResult: true,
       predicate: (request) => {
-        const failure = codexExecResult(request)?.text.match(
+        const output = codexExecResult(request)?.text ?? '';
+        const mismatch = output.match(
+          /^Runtime Git identity mismatch: route=(contextual-shim|host-or-other) cwd=(fixture-workspace|other-working-directory) identity=(codex-fixture|openclaw-fixture|other)\r?$/mu,
+        );
+        if (mismatch)
+          process.stderr.write(
+            `Runtime Git identity mismatch: route=${mismatch[1]} cwd=${mismatch[2]} identity=${mismatch[3]}\n`,
+          );
+        const failure = output.match(
           /^Runtime probe failed at (resolve-fixture-root|check-runtime-environment|read-managed-git-identity|verify-managed-git-identity|verify-cross-agent-denial|verify-operator-command-denial|verify-no-approval-side-effects|write-verification-receipt) \(exit ([0-9]{1,3})\)\r?$/mu,
         );
         if (failure)
