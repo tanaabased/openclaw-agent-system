@@ -151,6 +151,10 @@ esac`,
     ok(workspace, 'git', ['init', '-q']);
     ok(workspace, 'git', ['commit', '--allow-empty', '-qm', 'fixture']);
     ok(workspace, 'git', ['worktree', 'add', '--detach', checkout]);
+    const foreign = join(root, 'foreign-worktree');
+    ok(workspace, 'git', ['worktree', 'add', '--detach', foreign]);
+    const nested = join(foreign, 'nested');
+    ok(foreign, 'git', ['init', '-q', nested]);
     const revision = ok(workspace, 'git', ['rev-parse', 'HEAD']);
     await configure();
     const { journal, digest } = await selectCodexTaskContext(
@@ -186,6 +190,8 @@ esac`,
     assert.equal(JSON.parse(ok(checkout, 'gh', ['api', 'user'])).login, 'manager');
     await rm(join(checkout, '.git'));
     assert.notEqual(run(checkout, 'gh', ['api', 'user']).status, 0);
+    // A repository nested in an unowned linked checkout still has uncertain scope.
+    assert.notEqual(run(nested, 'gh', ['api', 'user']).status, 0);
     await assert.rejects(readFile(join(host, 'calls')), { code: 'ENOENT' });
   });
   it('signs with the manifest key and supplies the configured ssh authentication identity', async () => {

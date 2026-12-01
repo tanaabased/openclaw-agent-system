@@ -90,9 +90,8 @@ pwd -P
 ```
 
 Open the checkout as a local project in the Codex app, or run `codex` there.
-Use the desktop app when applying native automations. Git and GitHub use your host
-credentials and native permissions; the plugin does not install OpenClaw-managed
-credentials or intercept ordinary host `gh` commands.
+Use the desktop app when applying native automations. Repository automations use
+your host Git and GitHub credentials.
 
 <a id="runtime-execution-approval"></a>
 

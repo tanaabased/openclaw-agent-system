@@ -1,14 +1,10 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 const output = (value) => process.stdout.write(value + '\n');
 const args = process.argv.slice(2);
-if (basename(process.argv[1]) === 'gh') {
-  const login = process.env.GH_TOKEN === 'fixture-grant' ? 'fixture-managed' : 'fixture-host';
-  if (args.join(' ') !== 'api user') process.exit(1);
-  output(JSON.stringify({ login, node_id: login }));
-} else if (!process.env.GOG_DATA_DIR) {
+if (!process.env.GOG_DATA_DIR) {
   output('fixture-host');
 } else {
   const data = process.env.GOG_DATA_DIR;

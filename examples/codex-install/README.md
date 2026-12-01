@@ -483,8 +483,8 @@ git -C "$workspace" worktree add --detach "$tree"
 git init -q "$outside"
 git -C "$outside" config user.name fixture-host
 cp "$fixture/contextual/agent.yaml" "$workspace/agent.yaml"
-cp "$fixture/contextual-provider.mjs" "$root/user-bin/gh"
-cp "$fixture/contextual-provider.mjs" "$root/user-bin/gog"
+install -m 755 "$fixture/contextual-gh.sh" "$root/user-bin/gh"
+install -m 755 "$fixture/contextual-gog.mjs" "$root/user-bin/gog"
 binding=$(agent-system binding bind --workspace "$workspace" --confirm --json | jq -er .path)
 agent-system install --non-interactive --json </dev/null | jq -e 'any(.outcomes[]; .code == "codex-shim-path-ready")'
 directory=$(dirname "$binding")/declared-bin

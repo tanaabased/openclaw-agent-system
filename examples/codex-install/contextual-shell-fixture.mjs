@@ -36,13 +36,31 @@ try {
       cwd === host
         ? ['fixture-host', 'fixture-host', 'fixture-host']
         : ['fixture-managed', 'fixture-managed', 'fixture@example.test'];
-    const script = 'set -e\ngit config user.name\ngh api user | jq -er .login\ngog drive ls';
+    // Keep each provider's exit status and prove that both shells entered the installed shims.
+    const script = [
+      'set -e',
+      'for id in git gh gog; do command -v "$id"; done',
+      'git config user.name',
+      'gh api user',
+      'gog drive ls',
+    ].join('\n');
+    function check(stdout, shell) {
+      const lines = stdout.trim().split('\n');
+      const context = `${shell} in ${cwd}`;
+      assert.deepEqual(
+        lines.splice(0, 3),
+        ['git', 'gh', 'gog'].map((id) => join(shims, id)),
+        context,
+      );
+      assert.equal(lines.length, 3, context);
+      assert.deepEqual([lines[0], JSON.parse(lines[1]).login, lines[2]], expected, context);
+    }
     const terminal = execFileSync('/bin/sh', ['-c', script], {
       cwd,
       env: { ...process.env, PATH: shims + ':' + process.env.PATH },
       encoding: 'utf8',
     });
-    assert.deepEqual(terminal.trim().split('\n'), expected);
+    check(terminal, 'terminal');
     const native = await request('command/exec', {
       cwd,
       command: ['/bin/sh', '-c', script],
@@ -55,8 +73,8 @@ try {
         excludeSlashTmp: false,
       },
     });
-    assert.equal(native.exitCode, 0, native.stderr);
-    assert.deepEqual(native.stdout.trim().split('\n'), expected);
+    assert.equal(native.exitCode, 0, `Codex shell in ${cwd}\n${native.stdout}\n${native.stderr}`);
+    check(native.stdout, 'Codex shell');
   }
 } finally {
   server.stdin.end();

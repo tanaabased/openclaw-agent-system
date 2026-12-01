@@ -96,7 +96,7 @@ export async function codexCommandScope(
       return undefined;
     });
     if (marker && !marker.isDirectory()) return uncertain();
-    if (marker || root === dirname(root)) break;
+    if (root === dirname(root)) break;
     root = dirname(root);
   }
   return { cwd, root: undefined };
