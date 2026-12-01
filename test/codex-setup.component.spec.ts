@@ -48,7 +48,7 @@ describe('agent/codex-setup', () => {
     baseEnvironment: { HOME: '/tmp', PATH: '/bin:/usr/bin' },
   };
 
-  it('defaults omitted codex cleanup and preserves configured cleanup when install retires installation settings', async () => {
+  it('defaults omitted codex cleanup and preserves operator settings through install', async () => {
     assert.deepEqual(await codexCleanupConfiguration(pluginData), parseCleanupConfiguration());
     await manifest('');
     const instance = join(pluginData, 'instance');
@@ -69,9 +69,7 @@ describe('agent/codex-setup', () => {
     await inspectCodexSetup(pluginData, undefined, dependencies);
     assert.equal(await readFile(settings, 'utf8'), legacy);
     await installCodexSetup(pluginData, undefined, dependencies);
-    assert.deepEqual(JSON.parse(await readFile(settings, 'utf8')), {
-      cleanup,
-    });
+    assert.equal(await readFile(settings, 'utf8'), legacy);
     assert.deepEqual(
       await codexCleanupConfiguration(pluginData),
       parseCleanupConfiguration(cleanup),

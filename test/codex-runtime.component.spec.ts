@@ -320,9 +320,7 @@ describe('agent/codex-runtime', () => {
       await bindCodexWorkspace(pluginData, second);
       const repeated = run(['setup', 'install']);
       assert.equal(repeated.status, 0, repeated.stderr);
-      assert.deepEqual(JSON.parse(await readFile(saved, 'utf8')), {
-        cleanup: { graceMinutes: 17 },
-      });
+      assert.equal(await readFile(saved, 'utf8'), operatorSettings);
       const current = run(['instance', 'inspect']);
       assert.equal(current.status, 0, current.stderr);
       assert.equal(JSON.parse(current.stdout).displayName, 'pilot');

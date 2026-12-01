@@ -202,6 +202,10 @@ const db = new DatabaseSync(process.argv[2]);
 db.prepare('UPDATE __drizzle_migrations SET name = ?').run('unpackaged');
 db.close();
 NODE
+settings="$restored/instance/config.json"
+printf '%s\n' '{"cleanup":{"graceMinutes":17},"storage":{"backend":"sqlite"}}' > "$settings"
+chmod 600 "$settings"
+cp "$settings" "$root/restore-settings.expected"
 before=$(cksum "$database")
 node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$restored" | jq -e '.status == "inspected" and any(.findings[]; .code == "agent-system-storage-unknown-migration" and (.message | contains("UPGRADING.md#sqlite-v1")))'
 marker="$GITHUB_WORKSPACE/examples/codex-install/workspace/.codex-only"
@@ -215,6 +219,7 @@ PATH="$destination:$PATH" node "$plugin_root/dist/codex/codex-runtime.js" bindin
   | jq -e '.status == "bound" and .launcher.code == "launcher-install-failed" and (.launcher.message | contains("unknown applied migration"))'
 test ! -e "$destination/agent-system"
 test "$(cksum "$database")" = "$before"
+cmp "$settings" "$root/restore-settings.expected"
 
 # should report a blocked setup check when an exited parent leaves inherited pipes open
 root="$TMPDIR/agent-system-codex-install"

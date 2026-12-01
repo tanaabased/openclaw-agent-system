@@ -3,7 +3,8 @@ import { codexLauncherLookup, inspectCodexLauncher } from '../identity/codex-she
 import codexHostAccess from '../codex-host-access.ts';
 import { codexOpCredential, type CodexOpDependencies } from '../../credentials/codex-op.ts';
 import codexStorageLocation, { codexLauncherStore } from '../storage/codex-storage.ts';
-import { upgradeCodexConfiguration } from '../codex-configuration.ts';
+import { parseStorageConfig } from '../../manifest/storage-schema.ts';
+import { readCodexConfiguration } from '../codex-configuration.ts';
 import { pendingStorageMigration, storageLifecycles } from '../storage/storage-lifecycle.ts';
 import { delimiter } from 'node:path';
 import { codexInstanceStore } from '../tasks/dispatch/codex-assignment-claims.ts';
@@ -408,7 +409,7 @@ export async function installCodexSetup(
     (finding) => finding.status === 'blocked',
   );
   await context.assertCurrent();
-  await upgradeCodexConfiguration(pluginData);
+  parseStorageConfig((await readCodexConfiguration(pluginData))?.storage);
   const { skipSetupHost, skipSetupAgent } = selectedSetupPhases(options);
   const result: AgentSystemLifecycleReconcileResult = { outcomes: [], warnings: [] };
   try {
