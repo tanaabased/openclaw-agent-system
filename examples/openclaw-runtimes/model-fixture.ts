@@ -202,7 +202,7 @@ const fixtures: Fixture[] = [
       predicate: (request) => {
         const output = codexExecResult(request)?.text ?? '';
         const pathComparison = output.match(
-          /^Runtime Git identity mismatch: configured=(shim|other|missing|unavailable) effective=(shim|other|missing)\r?$/mu,
+          /^Runtime Git identity mismatch: configured=(shim|other|missing|config-unreadable|path-unparseable|path-not-matched) effective=(shim|other|missing)\r?$/mu,
         );
         if (pathComparison) process.stderr.write(pathComparison[0].trimEnd() + '\n');
         const mismatch = output.match(

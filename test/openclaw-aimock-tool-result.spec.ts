@@ -47,6 +47,23 @@ describe('scripts/aimock-tool-result', () => {
     }
   });
 
+  it('should retain projected feedback only for the selected comment', () => {
+    const target = 'https://github.com/example/repo/issues/1#issuecomment-12';
+    const user = (content: string) => ({ role: 'user' as const, content });
+    const facts = user(
+      'Agent System model-only current-turn facts (keep private):\n' +
+        JSON.stringify({ feedback: { replyTarget: target } }),
+    );
+    for (const source of [target, target + '3']) {
+      const input = user(source);
+      const messages = [facts, { role: 'system' as const, content: 'metadata' }, input];
+      assert.deepEqual(
+        currentFixtureTurn({ model: 'fixture', messages }),
+        source === target ? messages : [input],
+      );
+    }
+  });
+
   it('should recognize only the requested scenario tool result', () => {
     assert.equal(
       hasOpenClawAIMockToolResult(

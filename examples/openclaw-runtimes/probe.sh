@@ -53,10 +53,11 @@ if ! grep -F "$expected" "$root/$runtime/identity.txt"; then
         }
         return "missing";
       };
-      let configured = "unavailable";
+      let configured = "config-unreadable";
       try {
         const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
         const match = /^PATH = (".*")$/m.exec(config);
+        configured = match ? "path-unparseable" : "path-not-matched";
         if (match) configured = kind(JSON.parse(match[1]).split(delimiter));
       } catch {}
       console.error("Runtime Git identity mismatch: configured=" + configured +

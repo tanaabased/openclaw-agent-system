@@ -22,6 +22,37 @@ export function isOpenClawTurnInput(message: ChatCompletionRequest['messages'][n
 /** Include a prepended carrier only when the host explicitly labels its owner as the active request. */
 export function currentFixtureTurn(request: ChatCompletionRequest) {
   const boundary = request.messages.findLastIndex(isOpenClawTurnInput);
+  const input = request.messages[boundary];
+  // The provider can carry both the projected feedback input and its transcript text.
+  // Bind them by the exact comment URL, never by the age of a facts marker.
+  const source =
+    input &&
+    unstampedText(input).match(
+      /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+#issuecomment-\d+\b/u,
+    )?.[0];
+  if (source) {
+    for (let index = boundary - 1; index >= 0; index--) {
+      const item = request.messages[index]!;
+      if (item.role === 'assistant' || item.role === 'tool') break;
+      const content = unstampedText(item);
+      if (
+        item.role === 'user' &&
+        content.includes('Agent System model-only current-turn facts (keep private):')
+      ) {
+        const line = content
+          .split('Agent System model-only current-turn facts (keep private):\n')
+          .at(-1)
+          ?.split('\n')[0];
+        try {
+          if (line && JSON.parse(line).feedback?.replyTarget === source)
+            return request.messages.slice(index);
+        } catch {
+          // Incomplete facts cannot establish the source of this turn.
+        }
+        break;
+      }
+    }
+  }
   const preceding = request.messages[boundary - 1];
   const activeCarrier =
     preceding?.role === 'user' &&
