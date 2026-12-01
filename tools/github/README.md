@@ -130,8 +130,7 @@ Release policy is checked before credentials resolve.
 > Managed GitHub calls cannot remove the authenticated account's own assignment,
 > including through CLI, REST, or GraphQL. This has no policy override; an operator
 > or another authorized user must change that assignment. Ambiguous inputs or
-> incomplete assignment reads block the request. The guard does not cover standalone
-> Codex's native host tools or other unmanaged access.
+> incomplete assignment reads block the request. The guard also applies to the configured standalone Codex `gh` command. Host commands use host authorization.
 
 ### `github.ssh-keys`
 

@@ -11,7 +11,7 @@ import type {
   GitHubNotificationIntakeClient,
   GitHubNotificationItemContextClient,
 } from '../channels/github/provider/work-event-types.ts';
-import { resolveToolExecutable } from '../api/cli-runner.ts';
+import { hostCommandExecutable } from '../api/host-command.ts';
 import { IntakeError } from '../channels/github/intake/record-store.ts';
 import GitHubWorkEventApiClient from '../channels/github/provider/work-event-api-client.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
@@ -36,7 +36,7 @@ export default async function connectCodexGitHubAccount(
   signal: AbortSignal,
   run: SetupProcessRunner = runCodexSetupProcess,
 ): Promise<CodexGitHubConnection> {
-  const executable = await resolveToolExecutable('gh', process.env.PATH ?? '');
+  const { executable, childPath } = await hostCommandExecutable('gh', process.env);
   const execute: ConnectedGitHubAccountClient['execute'] = async (argv, stdin, options) => {
     const blocked = cooldown.inspect('github.com:codex-host', argv);
     if (blocked)
@@ -48,7 +48,7 @@ export default async function connectCodexGitHubAccount(
       );
     const result = await run([executable, ...argv, '--hostname', 'github.com'], {
       cwd: workspace,
-      baseEnv: process.env,
+      baseEnv: { ...process.env, PATH: childPath },
       env: { GH_PROMPT_DISABLED: '1', GH_PAGER: 'cat' },
       input: stdin ?? '',
       timeoutMs: options?.timeoutMs ?? 30_000,

@@ -56,7 +56,7 @@ Separate decisions, such as confirmation, may still require a prompt.
 
 ## `agent-system tool`
 
-Run a [workspace-declared CLI](./MANIFEST.md#tools) using the current standalone Codex profile's binding.
+Run a configured `git`, `gh`, or `gog` command in the bound workspace or a verified worktree, or run a [workspace-declared CLI](./MANIFEST.md#tools) from the invoking directory.
 
 ### Options
 
@@ -65,7 +65,7 @@ Run a [workspace-declared CLI](./MANIFEST.md#tools) using the current standalone
 | `-- <args...>`     | no       | none        | Pass arguments to the child, including flags such as `--help`.       |
 | `--debug`          | no       | environment | Show Agent System diagnostics on stderr.                             |
 | `--json`           | no       | off         | Write one structured result with the child's output and exit status. |
-| `<id>`             | yes      | none        | Select a tool ID declared in the bound workspace.                    |
+| `<id>`             | yes      | none        | Select git, gh, gog, or a workspace-declared tool ID.                |
 
 ### Usage
 

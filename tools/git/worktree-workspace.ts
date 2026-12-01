@@ -48,8 +48,18 @@ export default async function isManagedWorktreeWorkspace(
     // reject aliases before reading any repository-owned marker.
     for (const path of [layout.workspaceDir, layout.worktreeRoot, cwd])
       if ((await realpath(path)) !== path) return false;
+    return (await registeredWorktreeRepository(cwd)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve a linked checkout's reciprocal Git registration, independently of runtime ownership. */
+export async function registeredWorktreeRepository(cwd: string): Promise<string | undefined> {
+  try {
+    if ((await realpath(cwd)) !== cwd) return undefined;
     const marker = await readMarker(join(cwd, '.git'));
-    if (!marker.startsWith('gitdir: ')) return false;
+    if (!marker.startsWith('gitdir: ')) return undefined;
     const admin = resolve(cwd, marker.slice(8));
     const repository = dirname(dirname(admin));
     if (
@@ -57,11 +67,11 @@ export default async function isManagedWorktreeWorkspace(
       (await realpath(admin)) !== admin ||
       (await realpath(repository)) !== repository
     )
-      return false;
+      return undefined;
     const common = resolve(admin, await readMarker(join(admin, 'commondir')));
     const backlink = resolve(admin, await readMarker(join(admin, 'gitdir')));
-    return common === repository && backlink === join(cwd, '.git');
+    return common === repository && backlink === join(cwd, '.git') ? repository : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }

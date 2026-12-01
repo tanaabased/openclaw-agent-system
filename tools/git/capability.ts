@@ -1,5 +1,4 @@
 import type { RuntimeStorageOptions } from '../../agent/storage/backend.ts';
-import { join } from 'node:path';
 
 import type { AgentSystemCapability } from '../../api/capability.ts';
 import type { AgentSystemCliRunner } from '../../api/types.ts';
@@ -8,7 +7,7 @@ import defineAgentSystemSemanticTool from '../../api/define-semantic-tool.ts';
 import type WorkspaceGitignoreService from '../../paths/workspace-gitignore-service.ts';
 import createGitExtensionResolver from './extension.ts';
 import createGitLifecycleContribution from './lifecycle.ts';
-import GitSshResourceService from './ssh-resource-service.ts';
+import { createGitSshResources } from './ssh-resource-service.ts';
 import { createGitToolDefinition, type GitToolDefinition } from './tool.ts';
 import TrustedGitWorktreeService, {
   type TrustedGitWorktreeServiceDependencies,
@@ -39,17 +38,7 @@ export interface GitCapability extends AgentSystemCapability {
 export default function createGitCapability(
   dependencies: GitCapabilityDependencies,
 ): GitCapability {
-  const sshResourceService = new GitSshResourceService({
-    authenticationLauncherPath: join(dependencies.packageDir, 'bin', 'agent-system-ssh'),
-    baseEnvironment: dependencies.baseEnvironment,
-    ...(dependencies.currentUid === undefined ? {} : { currentUid: dependencies.currentUid }),
-    excludedExecutableDirectories: dependencies.excludedExecutableDirectories,
-    ...(dependencies.homeDirectory === undefined
-      ? {}
-      : { homeDirectory: dependencies.homeDirectory }),
-    signingKeyLauncherPath: join(dependencies.packageDir, 'bin', 'agent-system-ssh-signing-key'),
-    signingProgramPath: join(dependencies.packageDir, 'bin', 'agent-system-ssh-keygen'),
-  });
+  const sshResourceService = createGitSshResources(dependencies.packageDir, dependencies);
   const extensionAvailable = createGitExtensionResolver({
     excludedExecutableDirectories: dependencies.excludedExecutableDirectories,
     path: dependencies.baseEnvironment.PATH ?? '',

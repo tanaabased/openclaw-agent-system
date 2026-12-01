@@ -13,17 +13,17 @@ import {
   RepositoryPreparationError,
 } from '../../../tools/git/repository-service.ts';
 import { gitRemoteIdentity } from '../../../tools/git/worktree-remote.ts';
-import { resolveToolExecutable } from '../../../api/cli-runner.ts';
+import { hostCommandExecutable } from '../../../api/host-command.ts';
 import isFilesystemAccessError from '../../../utils/is-filesystem-access-error.ts';
 import gitDiagnostic from '../../../tools/git/diagnostic.ts';
 
 export type DispatchGit = (cwd: string, argv: string[], signal?: AbortSignal) => Promise<string>;
 
 export const dispatchGit: DispatchGit = async (cwd, argv, signal) => {
-  const executable = await resolveToolExecutable('git', process.env.PATH ?? '');
+  const { executable, childPath } = await hostCommandExecutable('git', process.env);
   const result = await runCodexSetupProcess([executable, ...argv], {
     cwd,
-    baseEnv: process.env,
+    baseEnv: { ...process.env, PATH: childPath },
     env: { GIT_TERMINAL_PROMPT: '0' },
     input: '',
     ...(signal ? { signal } : {}),

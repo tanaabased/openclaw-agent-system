@@ -1,6 +1,6 @@
 ---
 name: agent-system-github-cli
-description: "Run GitHub CLI operations with the active agent's isolated credential and operation policy in OpenClaw; use native GitHub authorization in standalone Codex."
+description: "Run GitHub CLI operations with the active agent's isolated credential and operation policy in OpenClaw and standalone Codex."
 license: MIT
 metadata:
   type: integration
@@ -28,7 +28,7 @@ metadata:
 
 ## Overview
 
-The workflow below is for OpenClaw-managed execution. Outside OpenClaw (including standalone Codex), use the host's normal GitHub operations and authorization instead of these managed-tool steps. Select the route from trusted runtime context, never from a missing tool or a denied operation.
+In standalone Codex with `github` configured, use `agent-system tool gh -- <args>` from the bound workspace or a verified worktree. Install also exposes `gh` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
 
 Use `agent_system_github` for GitHub work when the active agent manifest contains `github`. It applies the agent's operation policy, then runs the trusted `gh` executable with that agent's Agent System environment, selected token, and isolated generated config.
 

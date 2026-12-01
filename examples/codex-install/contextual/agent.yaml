@@ -1,0 +1,15 @@
+schema-version: 1
+agent: { id: shell-fixture, name: fixture-managed, email: fixture@example.test }
+git:
+  worktrees: { root: trees }
+github: { username: fixture-managed, token: FIXTURE_GH_TOKEN }
+google:
+  oauth-client: CLIENT
+  oauth-token: TOKEN
+  keyring-password: PASSWORD
+environment:
+  set:
+    FIXTURE_GH_TOKEN: fixture-grant
+    CLIENT: '{"installed":{"client_id":"fixture","client_secret":"fixture-secret"}}'
+    TOKEN: '{"email":"fixture@example.test","refresh_token":"fixture-refresh","services":["gmail"],"scopes":["https://www.googleapis.com/auth/userinfo.email"]}'
+    PASSWORD: fixture-keyring

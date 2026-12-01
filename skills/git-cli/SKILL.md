@@ -1,6 +1,6 @@
 ---
 name: agent-system-git-cli
-description: "Run Git operations with the active agent's managed identity, SSH signing, workspace containment, and operation policy in OpenClaw; use native Git authorization in standalone Codex."
+description: "Run Git operations with the active agent's managed identity, SSH signing, workspace containment, and operation policy in OpenClaw and standalone Codex."
 license: MIT
 metadata:
   type: integration
@@ -28,7 +28,7 @@ metadata:
 
 ## Overview
 
-The workflow below is for OpenClaw-managed execution. Outside OpenClaw (including standalone Codex), use the host's normal Git operations and authorization instead of these managed-tool steps. Select the route from trusted runtime context, never from a missing tool or a denied operation.
+In standalone Codex with `git` configured, use `agent-system tool git -- <args>` from the bound workspace or a verified worktree. Install also exposes `git` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
 
 Use `agent_system_git` for working-tree and repository operations when the active agent manifest contains `git`. It applies the agent's operation policy, then runs the trusted `git` executable in a contained workspace directory with the agent's declared author and committer identity and any configured SSH signing key.
 

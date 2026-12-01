@@ -14,6 +14,7 @@ export default async function declaredShims(
   ids: readonly string[],
   repair: boolean,
   codexHome?: string,
+  contextual: readonly string[] = [],
 ) {
   let changed = false;
   const stat = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
@@ -30,7 +31,8 @@ export default async function declaredShims(
   const prefix = codexHome ? 'CODEX_HOME=' + quoteShimWord(codexHome) + ' ' : '';
   for (const id of expected) {
     const path = join(directory, id);
-    const invocation = codexHome ? command + ' tool ' + id + ' --' : command + ' ' + id;
+    const mode = contextual.includes(id) ? ' tool --contextual-shim ' : ' tool ';
+    const invocation = codexHome ? command + mode + id + ' --' : command + ' ' + id;
     const content = '#!/bin/sh\n' + prefix + 'exec ' + invocation + ' "$@"\n';
     const metadata = await lstat(path).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;

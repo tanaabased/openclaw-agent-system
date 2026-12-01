@@ -468,4 +468,32 @@ test "$fresh" != "$(jq -r .cachePath "$root/cache.json")"
 agent-system --debug binding inspect --json 2>"$root/launcher-debug" | jq -e '.preview.manifest.agentId == "codex-example-rebound"'
 grep -F "$fresh/dist/codex/codex-runtime.js" "$root/launcher-debug"
 env -u VIBES -u OP_SERVICE_ACCOUNT_TOKEN bash -c '. "$1"; check-value upgraded' sh "$root/tool-path" | grep -Fx upgraded
+
+# should repair and route all three short names from the terminal and a fresh native codex shell
+set -euo pipefail
+root="$TMPDIR/agent-system-codex-install"
+export PATH="$root/user-bin:$PATH"
+fixture="$GITHUB_WORKSPACE/examples/codex-install"
+workspace="$root/managed-project"
+tree="$workspace/trees/repo/feature"
+outside="$root/host-project"
+git init -q "$workspace"
+git -C "$workspace" -c user.name=fixture -c user.email=fixture@example.test -c commit.gpgsign=false commit -qm initial --allow-empty
+git -C "$workspace" worktree add --detach "$tree"
+git init -q "$outside"
+git -C "$outside" config user.name fixture-host
+cp "$fixture/contextual/agent.yaml" "$workspace/agent.yaml"
+install -m 755 "$fixture/contextual-gh.sh" "$root/user-bin/gh"
+install -m 755 "$fixture/contextual-gog.mjs" "$root/user-bin/gog"
+binding=$(agent-system binding bind --workspace "$workspace" --confirm --json | jq -er .path)
+agent-system install --non-interactive --json </dev/null | jq -e 'any(.outcomes[]; .code == "codex-shim-path-ready")'
+directory=$(dirname "$binding")/declared-bin
+rm "$directory/gh"
+agent-system doctor --json > "$root/shim-doctor.json" || test "$?" = 1
+jq -e 'any(.findings[]; .code == "declared-shims-drift")' "$root/shim-doctor.json"
+test ! -e "$directory/gh"
+agent-system install --non-interactive --json </dev/null | jq -e 'any(.outcomes[]; .code == "declared-shims-ready" and .status == "updated")'
+agent-system doctor --json > "$root/shim-doctor.json" || test "$?" = 1
+jq -e 'any(.findings[]; .code == "declared-shims-ready" and .status == "healthy")' "$root/shim-doctor.json"
+node "$fixture/contextual-shell-fixture.mjs" "$workspace" "$tree" "$outside"
 ```

@@ -1,7 +1,7 @@
 import { access, lstat, realpath } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
-import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
+import type { SetupProcessRunner } from '../agent/lifecycle/setup-runner.ts';
 
 import {
   assertPrivateStateLocksHeld,
@@ -65,7 +65,7 @@ export async function resolveToolExecutable(
 
 /** Run a selected executable through the host's bounded command lifecycle. */
 export default function createToolCliRunner(
-  runCommandWithTimeout: OpenClawPluginApi['runtime']['system']['runCommandWithTimeout'],
+  runCommandWithTimeout: SetupProcessRunner,
 ): AgentSystemCliRunner {
   return async (request) => {
     const executable = await resolveToolExecutable(

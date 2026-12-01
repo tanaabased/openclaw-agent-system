@@ -376,3 +376,21 @@ export default class GitSshResourceService {
     }
   }
 }
+
+export function createGitSshResources(
+  packageDir: string,
+  options: Pick<
+    GitSshResourceServiceDependencies,
+    'baseEnvironment' | 'homeDirectory' | 'excludedExecutableDirectories' | 'currentUid'
+  >,
+) {
+  return new GitSshResourceService({
+    baseEnvironment: options.baseEnvironment,
+    homeDirectory: options.homeDirectory,
+    currentUid: options.currentUid,
+    excludedExecutableDirectories: options.excludedExecutableDirectories,
+    authenticationLauncherPath: join(packageDir, 'bin', 'agent-system-ssh'),
+    signingKeyLauncherPath: join(packageDir, 'bin', 'agent-system-ssh-signing-key'),
+    signingProgramPath: join(packageDir, 'bin', 'agent-system-ssh-keygen'),
+  });
+}

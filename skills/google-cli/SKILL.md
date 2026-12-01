@@ -1,6 +1,6 @@
 ---
 name: agent-system-google-cli
-description: "Run Google service commands with the active OpenClaw agent's account and OAuth credentials; use native Google tools in standalone Codex."
+description: 'Run Google service commands through the active agent’s isolated OAuth store in OpenClaw or standalone Codex.'
 license: MIT
 metadata:
   type: integration
@@ -30,9 +30,9 @@ metadata:
 
 Use `agent_system_google` for Google data operations in OpenClaw when the active
 agent configures `google`. Agent System supplies one verified account, a fixed
-OAuth client, and an isolated encrypted file keyring. In standalone Codex, use
-native Google tools with host authorization; this skill does not enable managed
-Google credentials or extend Codex's setup lifecycle.
+OAuth client, and an isolated encrypted file keyring.
+
+In standalone Codex with `google` configured, use `agent-system tool gog -- <args>` from the bound workspace or a verified worktree. Install also exposes `gog` by name. Stop on managed authorization or credential failure.
 
 ## When to Use
 

@@ -1,3 +1,5 @@
+import { builtinCommand } from '../agent/lifecycle/codex-command-tools.ts';
+import runCodexBuiltin from './codex-builtin-command.ts';
 import AgentSystemToolError from '../api/error.ts';
 import readToolCommandStdin from '../api/read-command-stdin.ts';
 import runCodexDeclaredTool from '../tools/declared/codex.ts';
@@ -175,13 +177,25 @@ export default async function runCodexOperator(pluginData: string, args: string[
   const tool = root
     .command('tool <id> [args...]')
     .usage('[options] <id> [-- <args...>]')
-    .description('run a workspace-declared CLI. pass its arguments after --.');
+    .addOption(new Option('--contextual-shim').hideHelp())
+    .description('run a configured tool or workspace-declared CLI. pass its arguments after --.');
   action(tool, async (view) => {
     const [id, ...argv] = tool.args;
-    const stdin = await readToolCommandStdin(process.stdin);
-    const result = await withCodexSetupSignal((signal) =>
-      runCodexDeclaredTool(pluginData, { id: id!, argv, stdin }, signal),
-    );
+    const contextual = !!tool.opts().contextualShim;
+    const result = await withCodexSetupSignal(async (signal) => {
+      if (id && builtinCommand(id))
+        return runCodexBuiltin(pluginData, id, argv, contextual, process.stdin, signal);
+      if (contextual)
+        throw new AgentSystemToolError(
+          'invalid_arguments',
+          'only registered contextual commands support host handoff.',
+        );
+      return runCodexDeclaredTool(
+        pluginData,
+        { id: id!, argv, stdin: await readToolCommandStdin(process.stdin) },
+        signal,
+      );
+    });
     if (view.json) writeCliJson(view.output, result);
     else {
       view.output.writeStdout(result.stdout);

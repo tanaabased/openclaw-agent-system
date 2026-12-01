@@ -166,9 +166,11 @@ export interface AgentSystemLifecycleContribution {
       }
     | undefined;
   /** Inspect owned state without repairing it. */
-  inspect?(context: AgentSystemLifecycleContext): Promise<readonly ContributionFinding[]>;
+  inspect?(
+    context: AgentSystemLifecycleContext & { runtime?: AgentSetupRuntime },
+  ): Promise<readonly ContributionFinding[]>;
   /** Reconcile owned state only during an explicit install. */
-  reconcile?(context: AgentSystemLifecycleContext): Promise<{
+  reconcile?(context: AgentSystemLifecycleContext & { runtime?: AgentSetupRuntime }): Promise<{
     outcomes: readonly ContributionOutcome[];
     warnings?: readonly ContributionWarning[];
   }>;
@@ -247,9 +249,10 @@ export default class AgentSystemLifecycleRegistry {
   async inspect(
     context: AgentSystemLifecycleExecutionContext,
     stopOnStorageMigration = false,
+    options: InstallSetupOptions = {},
   ): Promise<AgentSystemLifecycleFinding[]> {
     const findings: AgentSystemLifecycleFinding[] = [];
-    const ordered = this.#ordered(context);
+    const ordered = this.#ordered(context, options);
     const isStorage = ({ id }: OrderedContribution) =>
       id === 'agent-storage' || id === 'agent-system-storage';
     const inspectionOrder = stopOnStorageMigration

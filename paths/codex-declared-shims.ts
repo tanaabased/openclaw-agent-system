@@ -1,5 +1,6 @@
 import { basename, dirname, join, resolve } from 'node:path';
 
+import codexProfileShimPath from './codex-profile-shim-path.ts';
 import { inspectCodexLauncher } from '../agent/identity/codex-shell-launcher.ts';
 import type {
   AgentSystemLifecycleFinding,
@@ -18,8 +19,16 @@ async function check(
   launcherOptions?: Parameters<typeof inspectCodexLauncher>[0],
 ) {
   const directory = codexShimDirectory(pluginData);
-  // Both executables bootstrap the public launcher. They may still be invoked by explicit tool id.
-  const ids = Object.keys(manifest.tools ?? {}).filter((id) => id !== 'node' && id !== 'codex');
+  const contextual = [
+    ...(manifest.git ? ['git'] : []),
+    ...(manifest.github ? ['gh'] : []),
+    ...(manifest.google ? ['gog'] : []),
+  ];
+  const ids = [
+    ...contextual,
+    // node and codex bootstrap the public launcher and remain available by explicit tool id.
+    ...Object.keys(manifest.tools ?? {}).filter((id) => id !== 'node' && id !== 'codex'),
+  ];
   const launcher = ids.length
     ? (inspectedLauncher ?? (await inspectCodexLauncher(launcherOptions)))
     : undefined;
@@ -47,8 +56,9 @@ async function check(
     ids,
     repair,
     dirname(dirname(dataRoot)),
+    contextual,
   );
-  return { directory, changed, configured: ids.length > 0 };
+  return { directory, changed, configured: ids.length > 0, contextual: contextual.length > 0 };
 }
 
 const component = 'declared-tools';
@@ -56,6 +66,9 @@ export async function codexShimFinding(
   pluginData: string,
   manifest: AgentManifest,
   launcher: Awaited<ReturnType<typeof inspectCodexLauncher>>,
+  workspace?: string,
+  environment: Readonly<NodeJS.ProcessEnv> = process.env,
+  signal?: AbortSignal,
 ): Promise<AgentSystemLifecycleFinding[]> {
   try {
     const result = await check(pluginData, manifest, false, launcher);
@@ -63,6 +76,9 @@ export async function codexShimFinding(
     if (result.launcher) return result.launcher.component === component ? [result.launcher] : [];
     if (!result.changed && !result.configured) return [];
     return [
+      ...(workspace && result.contextual
+        ? [await codexProfileShimPath(result.directory, workspace, environment, false, signal)]
+        : []),
       {
         component,
         status: result.changed ? 'drift' : 'healthy',
@@ -89,6 +105,7 @@ export async function reconcileCodexShims(
   pluginData: string,
   manifest: AgentManifest,
   launcherOptions: Parameters<typeof inspectCodexLauncher>[0],
+  workspace?: string,
 ) {
   const result = await check(pluginData, manifest, true, undefined, launcherOptions);
   const report: AgentSystemLifecycleReconcileResult = { outcomes: [], warnings: [] };
@@ -110,5 +127,27 @@ export async function reconcileCodexShims(
       code: 'declared-shims-ready',
       message: result.directory,
     });
+  if (workspace && result.contextual) {
+    const path = await codexProfileShimPath(
+      result.directory,
+      workspace,
+      launcherOptions?.environment ?? process.env,
+      true,
+      launcherOptions?.signal,
+    );
+    if (path.status === 'healthy')
+      report.outcomes.push({
+        component: path.component,
+        status: path.updated ? 'updated' : 'unchanged',
+        code: path.code,
+        message: path.message,
+      });
+    else
+      report.warnings.push({
+        component: path.component,
+        code: path.code,
+        message: [path.message, path.remediation].join(' '),
+      });
+  }
   return report;
 }
