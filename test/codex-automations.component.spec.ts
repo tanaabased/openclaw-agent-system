@@ -551,15 +551,25 @@ describe('agent/codex-automations', () => {
     );
   });
 
-  it('should reject a stale schedule write after handing an empty profile to another agent', async () => {
+  it('should hand off empty bindings without depending on a former agent database', async () => {
     await manifest('');
     await reconcileCodexAutomationRetirements(pluginData, deps());
     const original = await readCodexAutomationSnapshot(pluginData, deps());
-    const path = join(workspace, 'agent.yaml');
-    const source = await readFile(path, 'utf8');
-    await writeFile(path, source.replace('id: fixture', 'id: replacement'));
-    await sqliteAgentFixture(pluginData, 'replacement');
-    await reconcileCodexAutomationRetirements(pluginData, deps());
+    for (const agentId of ['second', 'third']) {
+      const directory = join(root, agentId);
+      await mkdir(directory);
+      await writeFile(
+        join(directory, 'agent.yaml'),
+        `schema-version: 1\nagent: {id: ${agentId}}\nautomations: []\n`,
+      );
+      await bindCodexWorkspace(pluginData, directory);
+      if (agentId === 'third') await sqliteAgentFixture(pluginData, agentId);
+      await reconcileCodexAutomationRetirements(pluginData, deps());
+      assert.equal((await inspect()).status, 'aligned');
+    }
+    await assert.rejects(readFile(join(storage.sqliteInstallation.agentRoot, 'second.sqlite')), {
+      code: 'ENOENT',
+    });
     await assert.rejects(
       original.writeLedger(original.ledger),
       rejectsCode('automation-journal-busy'),

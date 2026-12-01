@@ -171,18 +171,22 @@ export interface BoundStorage {
     };
 }
 
+// NULL (or no row) requires discovery. An empty string cannot name an agent database.
+export const verifiedEmptyScheduleOwner = '';
+
 /** An installation without a verified owner can still have preexisting registrations. */
 export async function* codexScheduleStores(
   location: SqliteInstallation,
   saved: string | null | undefined,
   current: string,
 ) {
-  if (!saved) {
+  if (saved == null) {
     yield* listAgentStores(location);
     return;
   }
-  for (const agentId of new Set([saved, current]))
-    yield { agentId, agent: await bindAgentStore(agentId, location) };
+  if (saved !== verifiedEmptyScheduleOwner && saved !== current)
+    yield { agentId: saved, agent: await bindAgentStore(saved, location) };
+  yield { agentId: current, agent: await bindAgentStore(current, location) };
 }
 
 /** Register one migration target per physical database or shared schema. */

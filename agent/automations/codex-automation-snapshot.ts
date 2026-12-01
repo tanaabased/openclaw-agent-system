@@ -8,7 +8,11 @@ import codexStorageLocation, {
 } from '../storage/codex-storage.ts';
 import automationLedgerStorage from '../storage/automation-backend.ts';
 import { bindStorage } from '../storage/backend.ts';
-import { codexScheduleStores, requireCurrentStorage } from '../storage/storage-lifecycle.ts';
+import {
+  codexScheduleStores,
+  requireCurrentStorage,
+  verifiedEmptyScheduleOwner,
+} from '../storage/storage-lifecycle.ts';
 import {
   issuePickupAutomationId,
   issuePickupConfigurationCode,
@@ -155,7 +159,7 @@ export async function readCodexAutomationSnapshot(
     throw new CodexAutomationError('automation-ownership-invalid');
   }
   const expected = structuredClone(ledger);
-  const owner = { scope: codexHome, revision: savedOwner?.revision ?? 0, agentId: currentAgent };
+  const owner = { scope: codexHome, revision: savedOwner?.revision ?? 0 };
   const pickupStore = () => codexPickupStore(pluginData, bound.manifest);
   let jobs: ResolvedAutomation[] = [];
   let policyBlocker: string | undefined;
@@ -193,16 +197,30 @@ export async function readCodexAutomationSnapshot(
     scope,
     agentStorage,
     confirmOwner: async () => {
-      if (shared.status === 'healthy' && !rebound && savedOwner?.agentId !== currentAgent)
-        await installation.saveScheduleOwner(owner);
+      if (shared.status !== 'healthy' || rebound) return;
+      const agentId = hasSchedules(ledger) ? currentAgent : verifiedEmptyScheduleOwner;
+      // Sync also fences a writer from a previous empty binding, even when both have no jobs.
+      if (agentId === verifiedEmptyScheduleOwner || savedOwner?.agentId !== agentId)
+        await installation.saveScheduleOwner({ ...owner, agentId });
     },
-    writeLedger: (next: Ledger) => {
-      // Keep discovering unfinished ledgers until the final native deletion is verified.
-      const agentId =
-        rebound && (hasSchedules(next) || retained.length > 1)
-          ? (savedOwner?.agentId ?? null)
-          : currentAgent;
-      return agentStorage.saveAutomationLedger('codex', next, expected, { ...owner, agentId });
+    writeLedger: async (next: Ledger) => {
+      const active = hasSchedules(next);
+      let agentId: string | null = active ? currentAgent : verifiedEmptyScheduleOwner;
+      if (rebound && (active || retained.length > 1)) {
+        // Keep incomplete discovery until the last former owner's work is verified.
+        agentId =
+          savedOwner?.agentId === verifiedEmptyScheduleOwner
+            ? currentAgent
+            : (savedOwner?.agentId ?? null);
+      } else if (rebound) {
+        const currentLedger = await automationLedgerStorage('codex', currentScope, agent).read();
+        if (
+          currentLedger !== undefined &&
+          hasSchedules(validateCodexLedger(currentLedger, currentScope, currentAgent))
+        )
+          agentId = currentAgent;
+      }
+      await agentStorage.saveAutomationLedger('codex', next, expected, { ...owner, agentId });
     },
     ledger,
     root,
