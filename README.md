@@ -306,7 +306,7 @@ uses the [shared skills](#skills) through its native host interfaces.
 
 | Agent System release | Minimum OpenClaw | Development target |
 | -------------------- | ---------------- | ------------------ |
-| 0.10.0 (upcoming)    | 2026.11.12       | 2026.11.12         |
+| 0.10.0 (upcoming)    | 2026.11.12       | 2026.12.1          |
 | 0.9.0–0.9.2          | 2026.10.6        | 2026.10.6          |
 | 0.8.0                | 2026.9.5         | 2026.9.6           |
 | 0.7.0                | 2026.9.5         | 2026.9.6           |
