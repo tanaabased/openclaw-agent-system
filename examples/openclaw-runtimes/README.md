@@ -79,8 +79,14 @@ mv "$wrapper" "$wrapper.openclaw"
 test ! -e "$wrapper" || fail_wrapper_check 'original wrapper still present after legacy rename'
 test -x "$wrapper.openclaw" || fail_wrapper_check 'legacy wrapper not executable before restart'
 PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gateway start
-test -r "$wrapper" || fail_wrapper_check 'original wrapper unreadable after restart'
-test ! -x "$wrapper" || fail_wrapper_check 'original wrapper still executable after restart'
+# agents.list readiness can precede startup plugin services.
+deadline=$((SECONDS + 30))
+until [[ -r "$wrapper" && ! -x "$wrapper" ]]; do
+  if ((SECONDS >= deadline)); then
+    fail_wrapper_check 'original wrapper did not become readable and non-executable after restart'
+  fi
+  sleep 1
+done
 test -x "$wrapper.openclaw" || fail_wrapper_check 'legacy wrapper missing or not executable after restart'
 
 # should retain codex native execution identity path and operator boundaries
