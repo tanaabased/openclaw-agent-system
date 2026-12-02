@@ -52,6 +52,7 @@ openclaw agent-system install --skip-setup --yes
 bash "$GITHUB_WORKSPACE/node_modules/openclaw/scripts/sandbox-image-build.sh"
 openclaw agents add runtime-sandbox --workspace "$TMPDIR/runtime-sandbox" --model aimock/gpt-5.5 --non-interactive --json
 openclaw config set agents.entries.runtime-sandbox.sandbox '{"mode":"all","backend":"docker"}' --strict-json
+openclaw config set agents.entries.runtime-sandbox.tools.exec.host sandbox
 
 # should start the gateway with a conflicting host executable on path
 PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gateway start
