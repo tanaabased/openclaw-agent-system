@@ -51,8 +51,7 @@ openclaw agent-system install --skip-setup --yes
 # should provision docker sandbox execution without changing hosted codex settings
 bash "$GITHUB_WORKSPACE/node_modules/openclaw/scripts/sandbox-image-build.sh"
 openclaw agents add runtime-sandbox --workspace "$TMPDIR/runtime-sandbox" --model aimock/gpt-5.5 --non-interactive --json
-sandbox_agents=$(openclaw config get agents.list --json | jq -c 'map(if .id == "runtime-sandbox" then .sandbox = {"mode":"all","backend":"docker"} else . end)')
-openclaw config set agents.list "$sandbox_agents" --strict-json
+openclaw config set agents.entries.runtime-sandbox.sandbox '{"mode":"all","backend":"docker"}' --strict-json
 
 # should start the gateway with a conflicting host executable on path
 PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gateway start
