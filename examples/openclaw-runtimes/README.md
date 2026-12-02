@@ -67,15 +67,20 @@ if [[ "$GITHUB_ACTIONS" != true || "$OPENCLAW_STATE_DIR" != "$RUNNER_TEMP"/* ]];
 fi
 openclaw-gateway stop --timeout 340
 wrapper="$OPENCLAW_STATE_DIR/tmp/agent-git/git"
-test -r "$wrapper"
+fail_wrapper_check() {
+  printf 'runtime wrapper check failed: %s\n' "$1" >&2
+  stat -c '%n: mode=%a' "$wrapper" "$wrapper.openclaw" >&2 || true
+  exit 1
+}
+test -r "$wrapper" || fail_wrapper_check 'original wrapper unreadable before legacy rename'
 chmod a+x "$wrapper"
 mv "$wrapper" "$wrapper.openclaw"
-test ! -e "$wrapper"
-test -x "$wrapper.openclaw"
+test ! -e "$wrapper" || fail_wrapper_check 'original wrapper still present after legacy rename'
+test -x "$wrapper.openclaw" || fail_wrapper_check 'legacy wrapper not executable before restart'
 PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gateway start
-test -r "$wrapper"
-test ! -x "$wrapper"
-test -x "$wrapper.openclaw"
+test -r "$wrapper" || fail_wrapper_check 'original wrapper unreadable after restart'
+test ! -x "$wrapper" || fail_wrapper_check 'original wrapper still executable after restart'
+test -x "$wrapper.openclaw" || fail_wrapper_check 'legacy wrapper missing or not executable after restart'
 
 # should retain codex native execution identity path and operator boundaries
 openclaw agent \
@@ -99,7 +104,7 @@ grep -Fx verified "$GITHUB_WORKSPACE/examples/openclaw-runtimes/openclaw/receipt
 openclaw agent --agent runtime-sandbox --session-key agent:runtime-sandbox:runtime-boundary-exec --message 'Check Docker sandbox startup' --timeout 120 | grep -Fx runtime-docker-exec-ready
 
 # should complete all authored turns through strict aimock
-grep -aE '^(openclaw-runtimes|openclaw-lifecycle-approvals): unmatched tool exchange |^automation command report fixture rejected: |^Runtime (probe failed at |Git identity mismatch: )' "$TMPDIR/openclaw-aimock.log" | tail -n 12 >&2 || true
+grep -aE '^(openclaw-runtimes|openclaw-lifecycle-approvals): unmatched tool exchange |^automation command report fixture rejected: |^Runtime (probe failed at |Git identity mismatch: |Docker probe failed: )' "$TMPDIR/openclaw-aimock.log" | tail -n 12 >&2 || true
 curl --fail-with-body --silent --show-error http://127.0.0.1:4010/proof/diagnostics
 curl --fail-with-body --silent --show-error http://127.0.0.1:4010/proof/evidence | tee "$TMPDIR/runtime-boundaries-evidence.json"
 jq -e '.scenario == "openclaw-runtimes" and .strictMissCount == 0 and .finalResponseCount == 3 and any(.tools[]; .name == "exec_command" and .callResponseCount == 1 and .resultRequestCount >= 1 and .resultRequestCount <= 4) and any(.tools[]; .name == "exec" and .callResponseCount == 2 and .resultRequestCount >= 2 and .resultRequestCount <= 18)' "$TMPDIR/runtime-boundaries-evidence.json"

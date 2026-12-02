@@ -210,7 +210,9 @@ const fixtures: Fixture[] = [
           name: 'exec',
           arguments: JSON.stringify({
             command:
-              'test -f /.dockerenv && test -s /tmp/openclaw-agent-git/git && echo runtime-docker-exec-verified',
+              'test -f /.dockerenv || { echo runtime-docker-not-in-container >&2; exit 1; }; ' +
+              'test -s /tmp/openclaw-agent-git/git || { echo runtime-docker-wrapper-missing >&2; exit 1; }; ' +
+              'echo runtime-docker-exec-verified',
             host: 'sandbox',
             timeoutSeconds: 30,
             yieldMs: 30000,
@@ -223,10 +225,23 @@ const fixtures: Fixture[] = [
     match: {
       model,
       hasToolResult: true,
-      predicate: (request) =>
-        /^runtime-docker-exec-verified\r?$/mu.test(
-          openClawAIMockToolResultText(request.messages, sandboxExecCall) ?? '',
-        ),
+      predicate: (request) => {
+        const output = openClawAIMockToolResultText(request.messages, sandboxExecCall);
+        if (output === undefined) return false;
+        if (/^runtime-docker-exec-verified\r?$/mu.test(output)) return true;
+        const marker = output.match(/^runtime-docker-(not-in-container|wrapper-missing)\r?$/mu);
+        const reason =
+          marker?.[1] ??
+          (/timed out/iu.test(output)
+            ? 'timeout'
+            : /permission denied/iu.test(output)
+              ? 'permission-denied'
+              : 'no-success-marker');
+        process.stderr.write(
+          `Runtime Docker probe failed: ${reason} (${output.length} characters)\n`,
+        );
+        return false;
+      },
     },
     response: { content: 'runtime-docker-exec-ready', id: 'runtime-docker-exec-final' },
   },
