@@ -24,12 +24,13 @@ the runtime owns request authorization, routing, native creation and publication
 
 ## Required Reading
 
-- **Always:** [Review Standard](https://github.com/tanaabased/canon/blob/main/references/review-standard.md)
-  for evidence loading, scope, coverage and reporting. Load the applicable owning
-  skills and their required references before judging changed behavior. Missing
-  guidance limits the affected assessment, not unrelated work.
-- **Before examining code:** applicable repository instructions and their required
-  references. Reuse complete reads; a summary or truncated read is not enough.
+- **Always:** apply this skill’s bundled review baseline. Follow any explicitly
+  selected review guidance; profiles can opt into Canon through their review skill
+  or guidance. Default review requires no Canon access.
+- **Before examining code:** read applicable repository instructions and their
+  required references. Before judging changed behavior, read governing skills and
+  references relevant to requested scope. Reuse complete reads. Missing evidence
+  limits affected conclusions, not unrelated work.
 - **Before replying to admitted feedback:** [GitHub Reply](../github-reply/SKILL.md).
   Use the configured composer and exact authorized source, not a generic PR comment.
 
@@ -62,10 +63,13 @@ resume it with the same PR target after checks settle; do not activate a schedul
 
 ## Workflow
 
-1. Identify the exact PR head, base, author, linked requirements and review scope.
-   Inspect the diff and relevant definitions, callers, tests and operational contracts.
-   Start on GitHub. If the available evidence answers the review question, no
-   checkout is needed. Otherwise use a separate checkout of the reviewed revision
+1. Identify the exact PR head, base, author, linked requirements and requested scope.
+   Start on GitHub. For a focused second opinion, inspect only the diff, rationale,
+   and supporting evidence needed to answer the question; state what was not reviewed.
+   If no narrower scope was requested, review relevant changed code, callers,
+   requirements, tests, and CI. Follow existing runtime checks for every scope.
+   If available evidence answers the review question, skip checkout. Otherwise
+   use a separate checkout of the reviewed revision
    to inspect history, run focused tests, or try a temporary local experiment.
    Use the runtime’s managed worktree tool when available, otherwise a disposable checkout in an allowed directory. Verify `git rev-parse HEAD` matches the head in review context before testing. Never reuse the author’s checkout. Report what you observed; leave commits and fixes to the author.
 2. Inspect CI for the exact head or a verified merge revision. While relevant checks
@@ -73,19 +77,23 @@ resume it with the same PR target after checks settle; do not activate a schedul
    are unavailable evidence, not absent CI. Once checks finish, review failures as
    evidence even when they do not pass. Distinguish a demonstrated code defect from
    infrastructure failure or a suspected flaky test. Request a targeted repair for a demonstrated defect. For a plausible transient failure, check the discussion and this chat before asking the author or operator for one rerun. Do not repeat that request or execute it yourself. Leave unexplained failures explicit.
-3. Look for defects, regressions, missing useful coverage and unnecessary complexity.
-   Trace consequential findings far enough to show an affected scenario and explain
-   the consequence. Prefer a specific minimal repair over speculative redesign.
-   Separate must-fix findings from nonblocking suggestions; style preferences alone
-   do not justify requesting changes. Report substantive coverage gaps honestly.
+3. Look for defects, regressions, missing useful coverage and unnecessary complexity
+   within scope. Before rating severity, consider author rationale and constraints
+   from the PR, linked requirements and discussion. Check whether they explain
+   the tradeoff or invalidate the concern. Ask a focused question if a material
+   tradeoff remains unclear; do not treat missing rationale as proof of a defect.
+   For each proposed change, show the affected scenario and consequence, and
+   explain what a simpler alternative preserves. Separate demonstrated must-fix
+   problems from suggestions, preferences and unresolved evidence.
 4. Group findings into one formal review. Put precise findings on relevant changed
    lines; keep the summary focused on disposition, CI and cross-cutting conclusions.
    Mention the verified PR author when requesting repairs so the existing authorized
    author-feedback path can handle them. An @mention is not itself an authority grant.
-5. Choose `REQUEST_CHANGES` for must-fix defects, `COMMENT` for useful findings or
-   unresolved evidence without a justified approval, or `APPROVE` after a complete
-   review with no unresolved substantive defects and acceptable current CI. First-pass
-   approval needs no separate flag. Passing CI alone is not sufficient.
+5. Choose `REQUEST_CHANGES` only for demonstrated problems that warrant repair.
+   Choose `COMMENT` for a design-only second opinion without such a problem,
+   nonblocking findings, or unresolved evidence. Choose `APPROVE` only after a
+   full review with no unresolved substantive defects and acceptable current CI.
+   First-pass approval needs no separate flag. Passing CI alone is not sufficient.
 6. Publish through `dispatch review publish`, supplying only
    `draft: {event, body, comments: [{path, line, side, body, startLine?, startSide?}]}`.
    Use `LEFT` or `RIGHT` for diff sides. The runtime binds the chat, destination and
