@@ -8,6 +8,7 @@ import {
 
 const model = /^(?:aimock\/)?gpt-5\.(?:5|4-nano)$/u;
 const execCall = 'call_runtime_exec';
+const sandboxExecCall = 'call_runtime_sandbox_exec';
 // polling may return early on output; native exec owns the three-minute deadline.
 const execPollCalls = Array.from({ length: 16 }, (_, index) => `call_runtime_poll_${index + 1}`);
 const codexExecCall = 'call_runtime_codex_exec';
@@ -197,6 +198,55 @@ const fixtures: Fixture[] = [
   },
   {
     match: {
+      model,
+      hasToolResult: false,
+      toolName: 'exec',
+      predicate: (request) => userIncludes(request, 'Check Docker sandbox startup'),
+    },
+    response: {
+      toolCalls: [
+        {
+          id: sandboxExecCall,
+          name: 'exec',
+          arguments: JSON.stringify({
+            command:
+              'test -f /.dockerenv || { echo runtime-docker-not-in-container >&2; exit 1; }; ' +
+              'test -s /tmp/openclaw-agent-git/git || { echo runtime-docker-wrapper-missing >&2; exit 1; }; ' +
+              'echo runtime-docker-exec-verified',
+            host: 'sandbox',
+            timeoutSeconds: 30,
+            yieldMs: 30000,
+          }),
+        },
+      ],
+    },
+  },
+  {
+    match: {
+      model,
+      hasToolResult: true,
+      predicate: (request) => {
+        const output = openClawAIMockToolResultText(request.messages, sandboxExecCall);
+        if (output === undefined) return false;
+        if (/^runtime-docker-exec-verified\r?$/mu.test(output)) return true;
+        const marker = output.match(/^runtime-docker-(not-in-container|wrapper-missing)\r?$/mu);
+        const reason =
+          marker?.[1] ??
+          (/timed out/iu.test(output)
+            ? 'timeout'
+            : /permission denied/iu.test(output)
+              ? 'permission-denied'
+              : 'no-success-marker');
+        process.stderr.write(
+          `Runtime Docker probe failed: ${reason} (${output.length} characters)\n`,
+        );
+        return false;
+      },
+    },
+    response: { content: 'runtime-docker-exec-ready', id: 'runtime-docker-exec-final' },
+  },
+  {
+    match: {
       model: /^gpt-5\.4-nano$/u,
       hasToolResult: true,
       predicate: (request) => {
@@ -231,10 +281,11 @@ export const runtimeBoundaryScenario: OpenClawAIMockScenario = {
   id: 'openclaw-runtimes',
   model: { match: model, reference: 'aimock/gpt-5.5' },
   fixtures,
-  finalResponses: ['runtime-codex-exec-ready', 'runtime-exec-ready'],
+  finalResponses: ['runtime-codex-exec-ready', 'runtime-exec-ready', 'runtime-docker-exec-ready'],
   systemPromptSignals: [],
   toolCalls: [
     { id: execCall, name: 'exec' },
+    { id: sandboxExecCall, name: 'exec' },
     ...execPollCalls.map((id) => ({ id, name: 'process' })),
     { id: codexExecCall, name: 'exec_command' },
     ...codexPollCalls.map((id) => ({ id, name: 'write_stdin' })),
