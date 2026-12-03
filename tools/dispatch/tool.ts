@@ -11,6 +11,7 @@ import workflowFailure, { workflowFailureScope } from '../../agent/tasks/workflo
 import workflowNoticeInstructions from '../../agent/tasks/workflow-notice-instructions.ts';
 import WorkflowRequestError from '../../agent/tasks/workflow-request-error.ts';
 
+import type AutomationLifecycleAuthority from '../../agent/automations/automation-lifecycle-authority.ts';
 import type AutomationService from '../../agent/automations/automation-service.ts';
 import AutomationThreads from '../../agent/automations/automation-threads.ts';
 import { automationThreadSelection } from '../../agent/automations/automation-thread-selection.ts';
@@ -72,6 +73,7 @@ export default function createDispatchTool(input: {
   taskContext: OpenClawDispatchDependencies['taskContext'];
   connect: OpenClawDispatchDependencies['connect'];
   automations: AutomationService;
+  automationLifecycle: Pick<AutomationLifecycleAuthority, 'resolve'>;
   manifestService: Pick<AgentManifestService, 'loadForAgentId'>;
   worktrees: Pick<TrustedGitWorktreeService, 'prepareGitHub' | 'inspectGitHub'>;
   credential: OpenClawDispatchDependencies['credential'];
@@ -81,36 +83,6 @@ export default function createDispatchTool(input: {
   assessmentGit?: OpenClawDispatchDependencies['assessmentGit'];
 }) {
   const { api } = input;
-  api.on('before_prompt_build', async (_event, context) => {
-    api.logger?.debug?.(
-      `code=dispatch-discovery ${JSON.stringify({
-        phase: 'hook',
-        runId: context.runId,
-        hasJobId: Boolean(context.jobId),
-        hasAgentId: Boolean(context.agentId),
-        hasSessionKey: Boolean(context.sessionKey),
-        hasSessionId: Boolean(context.sessionId),
-      })}`,
-    );
-    if (
-      !context.runId ||
-      !context.jobId ||
-      !context.agentId ||
-      !context.sessionKey ||
-      !context.sessionId
-    )
-      return;
-    api.runContext.setRunContext({
-      runId: context.runId,
-      namespace: 'dispatch-occurrence',
-      value: {
-        agentId: context.agentId,
-        sessionKey: context.sessionKey,
-        sessionId: context.sessionId,
-        jobId: context.jobId,
-      },
-    });
-  });
   // Descriptive reads do not replace the live host invocation guard at effect boundaries.
   const assertSessionCurrent = async (sessionKey: string, sessionId: string) => {
     const entry = await api.runtime.agent.session.getSessionEntryAsync({
@@ -206,20 +178,12 @@ export default function createDispatchTool(input: {
     if (condition && Value.Check(dispatchModelParameters, event.params)) return;
     try {
       const who = caller(context, event, nativeCaller);
-      const occurrence = api.runContext.getRunContext({
-        runId: who.runId,
-        namespace: 'dispatch-occurrence',
+      const occurrence = input.automationLifecycle.resolve({
+        ...who,
+        agentId: context.agentId,
+        abortSignal: context.abortSignal,
       });
-      if (
-        occurrence &&
-        typeof occurrence === 'object' &&
-        !Array.isArray(occurrence) &&
-        occurrence.agentId === context.agentId &&
-        occurrence.sessionKey === who.sessionKey &&
-        occurrence.sessionId === who.sessionId &&
-        typeof occurrence.jobId === 'string'
-      )
-        who.jobId = occurrence.jobId;
+      if (occurrence) who.jobId = occurrence.run.jobId;
       const inputId = readOpenClawTurnInput(api.runContext, { ...who, agentId: context.agentId });
       context.abortSignal?.throwIfAborted();
       invocations.set(who.toolCallId, {
