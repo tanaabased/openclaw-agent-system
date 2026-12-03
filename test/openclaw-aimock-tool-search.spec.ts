@@ -371,6 +371,13 @@ describe('scripts/aimock-tool-search', () => {
       '\n[System note: You called dispatch_action with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. After 20 identical calls OpenClaw ends the turn.]';
     trailing.messages.at(-1)!.content = envelope + note;
     assert.equal(normalizeToolSearchRequest(trailing).messages.at(-1)!.content, 'current result');
+    trailing.messages.at(-1)!.content =
+      envelope +
+      note.replace(
+        'After 20 identical calls OpenClaw ends the turn.',
+        'OpenClaw blocks the 20th identical call.',
+      );
+    assert.equal(normalizeToolSearchRequest(trailing).messages.at(-1)!.content, 'current result');
     trailing.messages.at(-1)!.content = envelope + note.replace('dispatch_action', 'read');
     assert.throws(() => normalizeToolSearchRequest(trailing), /trailingData=true$/u);
     trailing.messages.at(-1)!.content = envelope + '\nprivate trailing annotation';

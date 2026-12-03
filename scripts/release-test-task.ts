@@ -324,7 +324,10 @@ try {
     assert.equal(packageMetadata.dependencies?.['@1password/sdk'], '0.5.0');
     assert.equal(packageMetadata.dependencies?.['@clack/prompts'], '1.6.0');
     assert.equal(packageMetadata.optionalDependencies?.['@napi-rs/keyring'], '1.3.0');
-    assert.equal(packageMetadata.openclaw?.agentSystem?.codexPlugin, '@openclaw/codex@2026.11.12');
+    assert.deepEqual(packageMetadata.openclaw?.agentSystem, {
+      codexPlugin: '@openclaw/codex@2026.12.1',
+      codexPluginBefore: { hostVersion: '2026.12.1', spec: '@openclaw/codex@2026.11.12' },
+    });
     assert.equal(packageMetadata.dependencies?.['@openclaw/codex'], undefined);
     assert.equal(packageMetadata.optionalDependencies?.['@openclaw/codex'], undefined);
     assert.equal(packageMetadata.version, manifest.version);

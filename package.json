@@ -84,7 +84,11 @@
       "pluginSdkVersion": "2026.12.1"
     },
     "agentSystem": {
-      "codexPlugin": "@openclaw/codex@2026.11.12"
+      "codexPlugin": "@openclaw/codex@2026.12.1",
+      "codexPluginBefore": {
+        "hostVersion": "2026.12.1",
+        "spec": "@openclaw/codex@2026.11.12"
+      }
     },
     "channel": {
       "id": "agent-system-github",

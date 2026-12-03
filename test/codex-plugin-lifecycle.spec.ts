@@ -101,6 +101,19 @@ function fixture(
 }
 
 describe('agent/codex-plugin-lifecycle', () => {
+  it('should select the release pin for the running host when installing a missing prerequisite', async () => {
+    for (const host of ['2026.11.12', '2026.12.1']) {
+      const selected = codexPluginRequirement(metadata, host)!;
+      const f = fixture('missing', selected);
+      const run = f.dependencies.runOpenClawCommand;
+      f.dependencies.runOpenClawCommand = async (args, cwd, signal) =>
+        args[0] === '--version' ? { code: 0, stdout: host, stderr: '' } : run(args, cwd, signal);
+      f.dependencies.readRequirement = async (version) => codexPluginRequirement(metadata, version);
+      await f.contribution().reconcile!(context);
+      assert.ok(f.mutations().some((args) => args.includes('npm:@openclaw/codex@' + host)));
+    }
+  });
+
   for (const olderVersion of ['2026.10.6', '2026.10.8', '2026.11.4']) {
     it(`should require explicit reconciliation of a ${olderVersion} plugin for the release-owned matched pair`, async () => {
       const selected = codexPluginRequirement(metadata)!;
