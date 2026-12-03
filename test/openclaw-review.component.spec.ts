@@ -1,4 +1,13 @@
 import assert from 'node:assert/strict';
+
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolFactory,
+} from 'openclaw/plugin-sdk/plugin-entry';
+
+import AutomationLifecycleAuthority from '../agent/automations/automation-lifecycle-authority.ts';
+import registerAutomationLifecycleHooks from '../core/automation-lifecycle-hook.ts';
+import createDispatchTool from '../tools/dispatch/tool.ts';
 import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 import { reviewFixture } from './github-review-fixtures.ts';
 import { reviewEventState } from '../channels/github/provider/review-draft.ts';
@@ -87,7 +96,59 @@ describe('OpenClaw independent review', () => {
     assert.equal((await check()).changed, false);
     ci.state = 'settled';
     assert.equal((await check()).changed, true);
-    assert.equal((await call('scan')).status, 'observed');
+    const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
+    const factories: OpenClawPluginToolFactory[] = [];
+    const api = {
+      on: (name: string, handler: (event: unknown, context: unknown) => unknown) =>
+        hooks.set(name, handler),
+      registerTool: (factory: OpenClawPluginToolFactory) => factories.push(factory),
+      runContext: { getRunContext: () => undefined },
+      runtime: { agent: { session: { getSessionEntryAsync: async () => f.coordinator } } },
+    } as unknown as OpenClawPluginApi;
+    const lifecycle = new AutomationLifecycleAuthority();
+    registerAutomationLifecycleHooks(api, lifecycle);
+    const adapter = createDispatchTool({
+      ...deps,
+      api,
+      automationLifecycle: lifecycle,
+      manifestService: deps.taskContext.manifestService,
+    } as unknown as Parameters<typeof createDispatchTool>[0]);
+    adapter.service.dependencies.reviewOccurrence = async (_manifest, _workspace, caller) =>
+      caller.jobId === 'review-job' ? 1 : undefined;
+    adapter.tool.registerTools(api, {} as Parameters<typeof adapter.tool.registerTools>[1]);
+    const run = {
+      ...f.coordinator,
+      agentId: f.manifest.agent.id,
+      workspaceDir: f.root,
+      trigger: 'cron',
+    };
+    await hooks.get('before_agent_reply')!({}, { ...run, jobId: 'review-job' });
+    await hooks.get('before_prompt_build')?.({}, run);
+    const scan = async (context: typeof run) => {
+      const event = {
+        toolName: 'agent_system_dispatch',
+        toolCallId: context.toolCallId,
+        params: { action: 'review', operation: 'scan' },
+      };
+      assert.equal(
+        await hooks.get('before_tool_call')!(event, {
+          ...context,
+          abortSignal: new AbortController().signal,
+        }),
+        undefined,
+      );
+      const factory = factories[0];
+      assert.ok(factory);
+      const tool = factory({ ...context, assertInvocationCurrent() {} });
+      assert.ok(tool && !Array.isArray(tool));
+      const output = await tool.execute(event.toolCallId, event.params);
+      return output.details as { status: string; code?: string };
+    };
+    const scheduled = await scan(run);
+    assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
+    const chat = { ...run, trigger: 'user', runId: 'ordinary-chat', toolCallId: 'chat-scan' };
+    await hooks.get('before_agent_reply')!({}, chat);
+    assert.equal((await scan(chat)).code, 'review-native-caller-required');
     assert.equal((await call('next')).status, 'routing-required');
     await call('prepare', {
       target,

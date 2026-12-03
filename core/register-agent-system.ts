@@ -460,8 +460,10 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     privateStateRoot ?? api.runtime.state.resolveStateDir(),
     'agent-system-dispatch-v2',
   );
+  const automationLifecycle = new AutomationLifecycleAuthority(logger);
   const dispatchV2 = createDispatchTool({
     api,
+    automationLifecycle,
     claimStore: instanceStore,
     claims: new OpenClawAssignmentClaims(instanceStore, (connection) => {
       if (!(connection instanceof GitHubWorkEventClient))
@@ -925,7 +927,6 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     credentialManager,
     lifecycleRegistry,
   });
-  const automationLifecycle = new AutomationLifecycleAuthority(logger);
   // run-scoped registrations need not share the gateway service's startup closure.
   const observeAutomation: AutomationGateway = (method, params) =>
     sessionDispatch.use({}, async (request) => {

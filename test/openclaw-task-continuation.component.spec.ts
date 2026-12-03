@@ -37,6 +37,7 @@ import hydrateImplementation from './implementation-material-fixture.ts';
 import { reservedIssuePickup } from './issue-pickup-fixture.ts';
 import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 import createDispatchTool from '../tools/dispatch/tool.ts';
+import AutomationLifecycleAuthority from '../agent/automations/automation-lifecycle-authority.ts';
 import { retainOpenClawTurnInput } from '../agent/openclaw-turn-binding.ts';
 import type {
   OpenClawPluginApi,
@@ -2419,6 +2420,7 @@ describe('agent/openclaw task-continuation', () => {
     const adapter = createDispatchTool({
       ...fixtureState.service.dependencies,
       api,
+      automationLifecycle: new AutomationLifecycleAuthority(),
       manifestService: fixtureState.service.dependencies.taskContext.manifestService,
     } as unknown as Parameters<typeof createDispatchTool>[0]);
     adapter.tool.registerTools(api, {} as Parameters<typeof adapter.tool.registerTools>[1]);
