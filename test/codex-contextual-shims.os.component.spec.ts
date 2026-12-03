@@ -146,6 +146,33 @@ esac`,
     assert.notEqual(run(host, 'agent-system', ['tool', 'gh', '--', 'api', 'user']).status, 0);
     assert.equal(await readFile(join(host, 'calls'), 'utf8'), calls);
   });
+  it('routes leading git -C directories using the target identity and repository', async () => {
+    ok(host, 'git', ['init', '-q']);
+    ok(host, 'git', ['remote', 'add', 'origin', 'https://example.test/mercury.git']);
+    ok(workspace, 'git', ['init', '-q']);
+    await writeFile(join(host, 'tracked file'), 'fixture');
+    ok(host, 'git', ['add', 'tracked file']);
+    await configure();
+    const name = ['config', 'user.name'];
+    assert.equal(ok(host, 'git', ['-C', workspace, ...name]), 'Managed');
+    assert.equal(ok(workspace, 'git', ['-C', '..', '-C', 'host', '-C', '', ...name]), 'Host');
+    for (const args of [
+      ['config', '--get', 'remote.origin.url'],
+      ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    ]) {
+      assert.equal(ok(workspace, 'git', ['-C', host, ...args]), ok(host, 'git', args));
+    }
+    assert.notEqual(
+      run(host, 'git', ['-C', workspace, '-c', 'user.name=Other', ...name]).status,
+      0,
+    );
+    assert.notEqual(run(workspace, 'git', ['-C']).status, 0);
+    assert.notEqual(run(workspace, 'git', ['-C', 'missing', '-C', host, ...name]).status, 0);
+    assert.notEqual(
+      run(workspace, 'agent-system', ['tool', 'git', '--', '-C', host, ...name]).status,
+      0,
+    );
+  });
   it('requires a completed profile-owned worktree and its live git registration', async () => {
     const checkout = join(root, 'native-worktree');
     ok(workspace, 'git', ['init', '-q']);

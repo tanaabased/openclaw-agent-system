@@ -19,6 +19,18 @@ export default async function runCodexBuiltin(
   dependencies: CodexSetupDependencies = {},
 ) {
   const selected = await codexBindingSnapshot(pluginData, dependencies.inspectBinding);
+  // The contextual shim dispatches once per process. Route Git as if started in its target.
+  if (contextual && command === 'git') {
+    let index = 0;
+    while (argv[index] === '-C') {
+      const directory = argv[index + 1];
+      if (directory === undefined)
+        throw new AgentSystemToolError('invalid_arguments', 'git -C requires a directory.');
+      if (directory !== '') process.chdir(directory);
+      index += 2;
+    }
+    argv = argv.slice(index);
+  }
   const scope = await codexCommandScope(pluginData, selected, process.cwd());
   async function assertScope() {
     const current = await codexCommandScope(pluginData, selected, process.cwd());

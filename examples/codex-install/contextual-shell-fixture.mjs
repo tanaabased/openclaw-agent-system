@@ -41,6 +41,7 @@ try {
       'set -e',
       'for id in git gh gog; do command -v "$id"; done',
       'git config user.name',
+      'git -C "$1" config user.name',
       'gh api user',
       'gog drive ls',
     ].join('\n');
@@ -52,18 +53,27 @@ try {
         ['git', 'gh', 'gog'].map((id) => join(shims, id)),
         context,
       );
-      assert.equal(lines.length, 3, context);
+      assert.equal(lines.length, 4, context);
+      assert.equal(
+        lines.splice(1, 1)[0],
+        cwd === host ? 'fixture-managed' : 'fixture-host',
+        context,
+      );
       assert.deepEqual([lines[0], JSON.parse(lines[1]).login, lines[2]], expected, context);
     }
-    const terminal = execFileSync('/bin/sh', ['-c', script], {
-      cwd,
-      env: { ...process.env, PATH: shims + ':' + process.env.PATH },
-      encoding: 'utf8',
-    });
+    const terminal = execFileSync(
+      '/bin/sh',
+      ['-c', script, 'sh', cwd === host ? workspace : host],
+      {
+        cwd,
+        env: { ...process.env, PATH: shims + ':' + process.env.PATH },
+        encoding: 'utf8',
+      },
+    );
     check(terminal, 'terminal');
     const native = await request('command/exec', {
       cwd,
-      command: ['/bin/sh', '-c', script],
+      command: ['/bin/sh', '-c', script, 'sh', cwd === host ? workspace : host],
       env: { TMPDIR: dirname(workspace) },
       sandboxPolicy: {
         type: 'workspaceWrite',
