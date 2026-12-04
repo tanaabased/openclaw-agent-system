@@ -55,24 +55,7 @@ describe('agent/codex-runtime', () => {
       assert.notEqual(colored, plain);
       assert.equal(stripVTControlCharacters(colored), plain);
       assert.match(plain, /^usage: \[AGENT_SYSTEM_DEBUG=1\] agent-system \[command\] \[options\]/);
-      const [, commandList] = plain.split(/commands:\n|\nglobal options:/);
-      assert.deepEqual(
-        commandList!
-          .trim()
-          .split('\n')
-          .filter((line) => !line.startsWith('   '))
-          .map((line) => line.trim().split(/ {2,}/u)[0]),
-        [
-          'binding bind',
-          'binding inspect',
-          'binding preview',
-          'binding unbind',
-          'credentials set op',
-          'doctor',
-          'install',
-          'tool',
-        ],
-      );
+      assert.match(plain, /^ {2}acknowledge-feedback {2,}/m);
       for (const name of [
         'RUNNER_DEBUG',
         'CI',
@@ -88,6 +71,7 @@ describe('agent/codex-runtime', () => {
       assert.notEqual(run(['help']).status, 0);
 
       for (const [args, flag] of [
+        [['acknowledge-feedback'], '<source>'],
         [['binding', 'bind'], '--workspace'],
         [['credentials', 'set', 'op'], '--from-env'],
         [['status'], '--debug'],

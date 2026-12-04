@@ -204,6 +204,33 @@ export default async function runCodexOperator(pluginData: string, args: string[
     process.exitCode = result.exitCode ?? 1;
   });
 
+  const acknowledgeFeedback = root
+    .command('acknowledge-feedback <source>')
+    .description('acknowledge one confirmed mismatched feedback send by GitHub permalink.');
+  action(acknowledgeFeedback, async (view) => {
+    if (process.env.CODEX_THREAD_ID)
+      throw new AgentSystemToolError('approval_denied', 'run this command from your terminal.');
+    const { default: acknowledge } =
+      await import('../agent/tasks/feedback/codex-feedback-acknowledgment.ts');
+    const result = await withCodexSetupSignal((signal) =>
+      acknowledge(pluginData, acknowledgeFeedback.args[0]!, { signal }),
+    );
+    if (view.json) writeCliJson(view.output, result);
+    else
+      writeCliSummary(
+        view.output,
+        [
+          { label: 'feedback', style: 'target', value: result.source },
+          {
+            label: 'outcome',
+            style: 'status',
+            value: result.repeated ? 'mismatch already acknowledged' : 'mismatch acknowledged',
+          },
+        ],
+        view.styles,
+      );
+  });
+
   action(doctorCommand(root), async (view) => {
     const result = await withCodexSetupSignal((signal) =>
       inspectCodexSetup(pluginData, signal, {}, 'operator-cli'),

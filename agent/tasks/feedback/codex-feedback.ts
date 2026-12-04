@@ -288,8 +288,9 @@ async function runCodexFeedbackScoped(
         !records.some((record) =>
           record.feedback?.events.some(
             (event) =>
-              (event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
-              (!event.policyHeld && ['queued', 'prepared', 'running'].includes(event.phase)),
+              !event.mismatchAcknowledgment &&
+              ((event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
+                (!event.policyHeld && ['queued', 'prepared', 'running'].includes(event.phase))),
           ),
         )
       )
@@ -309,8 +310,9 @@ async function runCodexFeedbackScoped(
             ? feedback.events
                 .filter(
                   (event) =>
-                    (event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
-                    (event.phase === 'queued' && !event.policyHeld),
+                    !event.mismatchAcknowledgment &&
+                    ((event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
+                      (event.phase === 'queued' && !event.policyHeld)),
                 )
                 .sort((a, b) => a.createdAt - b.createdAt)
             : [feedback.events.find((event) => event.id === input.eventId)];
@@ -318,6 +320,8 @@ async function runCodexFeedbackScoped(
         for (const event of events) {
           let sourcePresentation: string | undefined;
           try {
+            if (event?.mismatchAcknowledgment)
+              return { status: 'acknowledged-mismatch', id: record.id, eventId: event.id };
             if (event?.phase === 'blocked')
               return { status: 'blocked', id: record.id, eventId: event.id, code: event.code };
             if (event?.attempt && ['next', 'reconcile'].includes(input.action)) {

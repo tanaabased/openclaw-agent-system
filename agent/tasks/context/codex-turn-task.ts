@@ -96,6 +96,13 @@ export async function selectCodexTurnTask(
       }
     | undefined;
   for (const event of record.feedback?.events ?? []) {
+    if (event.mismatchAcknowledgment) {
+      if (event.mismatchAcknowledgment.turnId === turnId) {
+        unresolvedFeedback = currentFeedbackUnresolved = true;
+        feedbackLimitation = { code: 'continuation-send-mismatch' };
+      }
+      continue;
+    }
     if (
       !event.attempt ||
       event.attempt.request.threadId !== turn.threadId ||

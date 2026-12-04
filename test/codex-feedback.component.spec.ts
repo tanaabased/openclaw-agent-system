@@ -11,6 +11,9 @@ import {
   runCodexDispatch,
   type CodexDispatchDependencies,
 } from '../agent/tasks/dispatch/codex-dispatch.ts';
+import acknowledgeCodexFeedback from '../agent/tasks/feedback/codex-feedback-acknowledgment.ts';
+import codexFeedbackInput from '../agent/tasks/feedback/codex-feedback-input.ts';
+import { reviewFeedback } from '../channels/github/provider/review-feedback.ts';
 import { scanCodexFeedback } from '../agent/tasks/feedback/codex-feedback-scan.ts';
 import codexDispatchHandoff from '../agent/tasks/dispatch/codex-dispatch-handoff.ts';
 import reportDispatch from '../agent/tasks/dispatch/codex-dispatch-reporting.ts';
@@ -889,6 +892,183 @@ describe('agent/codex-feedback', () => {
     assert.equal(event.phase, 'prepared');
     assert.equal(event.code, 'feedback-send-unresolved');
     assert.deepEqual(event.attempt!.request, attempt.request);
+  });
+
+  it('should acknowledge only the confirmed altered send and keep other PR feedback pending', async () => {
+    const ref = await prepare();
+    const original = (await store.read()).records[0]!.feedback!.events[0]!;
+    const attempt = original.attempt!;
+    const otherId = 'b'.repeat(64);
+    const review = reviewFixture({ databaseId: 42, author: commenter });
+    await store.exclusive(async (state, save) => {
+      const events = state.records[0]!.feedback!.events;
+      const event = events[0]!;
+      Object.assign(event, {
+        number: 45,
+        nodeId: 'PR_delivery',
+        itemType: 'pull-request',
+        source: JSON.stringify(reviewFeedback(review, [])),
+        code: 'feedback-send-unresolved',
+      });
+      events.push({
+        ...structuredClone(event),
+        id: otherId,
+        sourceId: 'other-comment',
+        source: JSON.stringify(reviewFeedback({ ...review, databaseId: 43 }, [])),
+        attempt: { ...attempt, id: otherId, sourceTurnId: 'another-send' },
+      });
+      await save();
+    });
+    const source = 'https://github.com/owner/repo/pull/45#pullrequestreview-42';
+    const otherSource = 'https://github.com/owner/repo/pull/45#pullrequestreview-43';
+    const altered = { ...attempt.request, prompt: attempt.request.prompt + '\n+}' };
+    const received = {
+      id: 'feedback',
+      status: 'completed',
+      completedAt: 200,
+    };
+    let connections = 0;
+    const acknowledge = (target: string) =>
+      acknowledgeCodexFeedback(pluginData, target, {
+        ...deps,
+        connect: async () => {
+          connections++;
+          return {
+            close: async () => {},
+            request: async (method, params) => {
+              if (params.threadId === 'intake') {
+                assert.equal(method, 'thread/items/list');
+                return {
+                  data:
+                    params.turnId === attempt.sourceTurnId
+                      ? [
+                          {
+                            turnId: params.turnId,
+                            item: {
+                              id: 'altered-send',
+                              type: 'mcpToolCall',
+                              server: 'codex_app',
+                              tool: 'send_message_to_thread',
+                              status: 'completed',
+                              arguments: altered,
+                            },
+                          },
+                        ]
+                      : [],
+                };
+              }
+              assert.equal(params.threadId, attempt.request.threadId);
+              if (method === 'thread/turns/list')
+                return {
+                  data: params.limit
+                    ? [received]
+                    : [received, { id: attempt.beforeTurnId, status: 'completed' }],
+                };
+              assert.equal(method, 'thread/items/list');
+              return {
+                data:
+                  params.turnId === received.id
+                    ? [
+                        {
+                          turnId: received.id,
+                          item: {
+                            type: 'userMessage',
+                            content: [{ type: 'text', text: altered.prompt }],
+                          },
+                        },
+                      ]
+                    : [],
+              };
+            },
+          };
+        },
+      });
+
+    await assert.rejects(acknowledge(otherSource), /feedback-acknowledgment-mismatch-unverified/);
+    await store.exclusive(async (state, save) => {
+      const events = state.records[0]!.feedback!.events;
+      const [first, second] = events;
+      second!.source = first!.source;
+      await save();
+    });
+    await assert.rejects(acknowledge(source), /feedback-acknowledgment-source-ambiguous/);
+    await store.exclusive(async (state, save) => {
+      state.records[0]!.feedback!.events[1]!.source = JSON.stringify(
+        reviewFeedback({ ...review, databaseId: 43 }, []),
+      );
+      await save();
+    });
+    // Both attempts were prepared in the same sender turn, but only the
+    // second request was sent. Its arrival is not a mismatch of the first.
+    await store.exclusive(async (state, save) => {
+      const other = state.records[0]!.feedback!.events[1]!.attempt!;
+      other.sourceTurnId = attempt.sourceTurnId;
+      delete other.sourceThreadId; // older receipts use the record's sender
+      other.request = altered;
+      await save();
+    });
+    const competing = (await store.read()).records[0]!.feedback!.events;
+    await assert.rejects(acknowledge(source), /feedback-acknowledgment-mismatch-unverified/);
+    const afterRefusal = (await store.read()).records[0]!.feedback!.events;
+    assert.deepEqual(afterRefusal, competing);
+    assert.equal(pendingRecoveryFeedback(afterRefusal[0]!), true);
+
+    await store.exclusive(async (state, save) => {
+      state.records[0]!.feedback!.events[1]!.attempt = {
+        ...attempt,
+        id: otherId,
+        sourceTurnId: 'another-send',
+      };
+      await save();
+    });
+    const before = (await store.read()).records[0]!.feedback!.events;
+    const beforeReport = await feedbackReport();
+    assert.ok('response' in beforeReport && typeof beforeReport.response === 'string');
+    assert.match(beforeReport.response, /Queued feedback:\*\* 2 items/);
+    assert.equal((await acknowledge(source)).repeated, false);
+    store = (await selectCodexTaskContext(pluginData, deps)).journal;
+    assert.equal((await acknowledge(source)).repeated, true);
+    assert.equal(connections, 2);
+    const records = (await store.read()).records;
+    const [acknowledged, other] = records[0]!.feedback!.events;
+    assert.deepEqual(acknowledged, {
+      ...before[0],
+      mismatchAcknowledgment: {
+        callId: 'altered-send',
+        requestDigest: automationHash(altered),
+        turnId: received.id,
+      },
+    });
+    assert.deepEqual(other, before[1]);
+    assert.equal(pendingRecoveryFeedback(acknowledged!), false);
+    assert.equal(pendingRecoveryFeedback(other!), true);
+    const reply = await codexFeedbackInput(
+      records,
+      'child',
+      received.id,
+      async () => {
+        throw new Error('acknowledged feedback must not be resolved as a reply source');
+      },
+      ref.eventId,
+    );
+    assert.equal(reply, undefined);
+
+    occurrence++;
+    let readbacks = 0;
+    deps.continuationNative = async (_sender, candidate) => {
+      assert.equal(candidate.id, otherId);
+      readbacks++;
+      return { status: 'uncertain' };
+    };
+    assert.equal((await call('reconcile', ref)).status, 'acknowledged-mismatch');
+    assert.equal((await call('next')).status, 'idle');
+    assert.ok(readbacks >= 1);
+    const report = await feedbackReport();
+    assert.ok('response' in report && typeof report.response === 'string');
+    assert.match(report.response, /Queued feedback:\*\* 1 item/);
+    assert.equal(report.response.match(/feedback-send-unresolved/g)?.length, 1);
+    assert.doesNotMatch(report.response, /Feedback delivered to chat/);
+    assert.equal(creates, 0);
   });
 
   it('should reauthorize an unsent comment before recovering its native send', async () => {

@@ -5,6 +5,16 @@ const hash = Type.String({ pattern: '^[a-f0-9]{64}$' });
 export const feedbackEventSchema = Type.Object(
   {
     ...feedbackSourceEventSchema.properties,
+    mismatchAcknowledgment: Type.Optional(
+      Type.Object(
+        {
+          callId: text,
+          requestDigest: hash,
+          turnId: text,
+        },
+        { additionalProperties: false },
+      ),
+    ),
     attempt: Type.Optional(
       Type.Object(
         {

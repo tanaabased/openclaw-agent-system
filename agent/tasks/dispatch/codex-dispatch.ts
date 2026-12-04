@@ -338,7 +338,12 @@ async function executeCodexDispatch(
             },
             code: record.blocker,
             feedback: record.feedback && {
-              events: record.feedback.events.map(({ id, phase, code }) => ({ id, phase, code })),
+              events: record.feedback.events.map(({ id, phase, code, mismatchAcknowledgment }) => ({
+                id,
+                phase,
+                code,
+                ...(mismatchAcknowledgment ? { mismatchAcknowledgment } : {}),
+              })),
             },
             workflowStatus: workflowStatus(record),
             assignmentObservation: record.assignmentObservation,

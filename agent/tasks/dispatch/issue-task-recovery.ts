@@ -7,7 +7,11 @@ import type { OpenClawFeedbackEvent } from '../feedback/openclaw-feedback-state.
 import taskRecoveryCaller from './task-recovery-caller.ts';
 /** Replacement must preserve input and uncertain effects, not old reporting checkpoints. */
 export function pendingRecoveryFeedback(event: FeedbackEvent | OpenClawFeedbackEvent) {
-  if (event.phase === 'delivered') return false;
+  if (
+    event.phase === 'delivered' ||
+    ('mismatchAcknowledgment' in event && event.mismatchAcknowledgment)
+  )
+    return false;
   // An invalidated revision or own-output echo with no send has nothing to recover.
   return !(
     event.phase === 'blocked' &&
