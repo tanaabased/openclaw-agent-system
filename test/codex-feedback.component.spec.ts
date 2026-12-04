@@ -12,6 +12,7 @@ import {
   type CodexDispatchDependencies,
 } from '../agent/tasks/dispatch/codex-dispatch.ts';
 import { scanCodexFeedback } from '../agent/tasks/feedback/codex-feedback-scan.ts';
+import codexDispatchHandoff from '../agent/tasks/dispatch/codex-dispatch-handoff.ts';
 import reportDispatch from '../agent/tasks/dispatch/codex-dispatch-reporting.ts';
 import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
@@ -1459,8 +1460,21 @@ describe('agent/codex-feedback', () => {
       assert.equal(prepared.status, 'feedback-prepared');
       assert.ok('eventId' in prepared && prepared.eventId);
       const ref = { id, eventId: prepared.eventId };
-      sent = true;
-      turn = 'feedback';
+      const retained = (await store.read()).records[0]!.feedback!.events[0]!.attempt!;
+      const transport = codexDispatchHandoff({ entrypoint: '/fixture/runtime', pluginData });
+      await runInNewContext('(async () => {' + transport + '})()', {
+        runtimeRoute: 'dispatch',
+        runtimeInput: { action: 'next' },
+        text: () => {},
+        tools: {
+          exec_command: async () => ({ exit_code: 0, output: JSON.stringify(prepared) }),
+          mcp__codex_app__send_message_to_thread: async (request: unknown) => {
+            assert.deepEqual(JSON.parse(JSON.stringify(request)), retained.request);
+            sent = true;
+            turn = 'feedback';
+          },
+        },
+      });
       const context = await call('context', ref, true);
       assert.equal(context.status, 'verified');
       if (kind === 'group') {

@@ -38,6 +38,7 @@ import feedbackContextMaterial from './feedback-context-material.ts';
 import { feedbackConversationMode } from './feedback-conversation-mode.ts';
 import { feedbackInputContext } from './feedback-input.ts';
 import feedbackPresentation from './feedback-presentation.ts';
+import { feedbackTarget } from './reply-target.ts';
 import { observeFeedbackPolicy } from './feedback-source.ts';
 import { retainedIssueProgression } from '../issue-progression.ts';
 import { WorkflowPolicyHeld } from '../live-workflow-policy.ts';
@@ -487,6 +488,7 @@ async function runCodexFeedbackScoped(
               });
               return {
                 status: 'feedback-prepared',
+                source: feedbackTarget(owner + '/' + name, event),
                 id: record.id,
                 eventId: event.id,
                 request: attempt.request,
