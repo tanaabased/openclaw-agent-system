@@ -140,6 +140,33 @@ describe('agent/codex-dispatch-report', () => {
     assert.doesNotMatch(completed.response, /INTAKE RESUMED|problem has cleared/);
   });
 
+  it('should report a retained checkout once without keeping closed tasks pending', () => {
+    const record = {
+      id: 'retiring',
+      worktree: '/checkout',
+      retirement: {
+        reason: 'issue-closed',
+        at: 1,
+        retiredAt: 1,
+        eligibleAt: 2,
+        checkedAt: 3,
+        intakeId: 'assignment',
+        code: 'retirement-worktree-shared',
+      },
+    } as DispatchRecord;
+    const current = { ...input, state: { ...state, records: [record] } };
+    const first = prepareDispatchReport(current);
+    assert.match(first.response, /Task retired; checkout retained/);
+    assert.match(first.response, /retirement-worktree-shared/);
+    assert.match(first.response, /\*\*Retirement pending:\*\* 0/);
+    assert.match(first.response, /<decision>NOTIFY<\/decision>/);
+    assert.deepEqual(first.cleanupReported, [record.id]);
+    record.retirement!.cleanupReportedAt = 4;
+    const second = prepareDispatchReport(current);
+    assert.doesNotMatch(second.response, /retirement-worktree-shared/);
+    assert.match(second.response, /DONT_NOTIFY/);
+  });
+
   it('should report retirement blockers once without turning grace or inventory waits into warnings', () => {
     const record = {
       id: 'retiring',

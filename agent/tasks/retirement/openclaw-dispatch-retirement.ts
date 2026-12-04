@@ -3,7 +3,8 @@ import type { AgentManifest } from '../../../manifest/types.ts';
 import assignmentRetirement from './assignment-retirement.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { openClawCleanupConfiguration } from '../../cleanup-configuration.ts';
-import { dispatchAdmission, managedTargetUrl } from '../managed-issue.ts';
+import { dispatchAdmission, managedPullRequest, managedTargetUrl } from '../managed-issue.ts';
+import { githubIdentityMatches } from '../../../channels/github/provider/work-item.ts';
 import reconcileOpenClawLifecycle from '../dispatch/openclaw-assignment-lifecycle.ts';
 import type OpenClawDispatchContext from '../dispatch/openclaw-dispatch-context.ts';
 import observeRetirementSession from './openclaw-retirement-observation.ts';
@@ -45,10 +46,31 @@ export default async function retireOpenClawTask(options: {
     const record = state.records.find((entry) => entry.id === id);
     const intake = record && dispatchAdmission(record, current.admitted.records ?? []);
     if (!record || !intake || record.reset) throw new Error('dispatch-retire-target-mismatch');
-    // native identity is verified even for an already pending request; lookup failure is not success.
-    await service.dependencies.credential.use(authority, (request) =>
-      observeRetirementSession(request, record, manifest.agent.id, owner),
-    );
+    try {
+      await service.dependencies.credential.use(authority, (request) =>
+        observeRetirementSession(request, record, manifest.agent.id, owner),
+      );
+    } catch (error) {
+      if ((!input.apply && !input.digest) || managedPullRequest(intake)) throw error;
+      const client = await service.dependencies.connect(
+        { manifest, workspaceDir: workspace },
+        authority.signal ?? AbortSignal.timeout(20000),
+      );
+      const { owner: repositoryOwner, name } = intake.repository;
+      const repo = await client.getRepository(repositoryOwner.login, name);
+      const issue = await client.getItem(repositoryOwner.login, name, intake.issue.number);
+      if (
+        !githubIdentityMatches(client.identity, intake.receiving) ||
+        repo.nodeId !== intake.repository.nodeId ||
+        repo.databaseId !== intake.repository.databaseId ||
+        issue.nodeId !== intake.issue.nodeId ||
+        issue.databaseId !== intake.issue.databaseId ||
+        issue.number !== intake.issue.number ||
+        issue.itemType !== 'issue' ||
+        issue.state !== 'closed'
+      )
+        throw error;
+    }
     const loaded = await service.dependencies.taskContext.manifestService.loadForAgentId(
       manifest.agent.id,
       'service',

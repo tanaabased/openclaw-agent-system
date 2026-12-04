@@ -11,6 +11,7 @@ export interface IssueWorkflowState {
   retirement?: {
     reason?: string;
     operatorRequest?: unknown;
+    retiredAt?: number;
   };
   reset?: unknown;
   supersededBy?: string;
@@ -21,6 +22,7 @@ export interface IssueWorkflowState {
 export default function workflowStatus(record: IssueWorkflowState) {
   if (record.supersededBy) return 'superseded';
   if (awaitingReassignment(record)) return 'awaiting-reassignment';
+  if (record.retirement?.retiredAt !== undefined) return 'retired';
   if (record.retirement) return 'retirement-pending';
   if (record.reset) return 'obsolete';
   if (record.nativeInactive === true) return 'idle';

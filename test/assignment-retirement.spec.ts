@@ -232,7 +232,7 @@ describe('assignment retirement', () => {
       h.fixture.item.state = 'closed';
       await h.run();
       assert.equal(h.cleanups(), 0);
-      assert.equal(workflowStatus(h.record), 'retirement-pending');
+      assert.equal(workflowStatus(h.record), 'retired');
       assert.equal(h.record.retirement?.at, baseline + 120 * 60_000);
       h.advance(60);
       await h.run();
@@ -1027,6 +1027,26 @@ describe('assignment retirement', () => {
     assert.equal(h.record.nativeInactive, true);
     assert.equal(h.cleanups(), 0);
   });
+  it('should retire closed issues before busy checkouts can be cleaned and resume without retiring again', async () => {
+    const h = setup();
+    h.fixture.item.state = 'closed';
+    h.setBusy(true);
+    await h.run();
+    const retiredAt = h.record.retirement?.retiredAt;
+    assert.equal(retiredAt, baseline);
+    assert.equal(workflowStatus(h.record), 'retired');
+    assert.equal(h.record.retirement?.code, 'retirement-native-work-unresolved');
+    h.advance(60);
+    await h.run();
+    assert.equal(h.record.retirement?.retiredAt, retiredAt);
+    assert.equal(h.cleanups(), 0);
+    h.setBusy(false);
+    h.advance(1);
+    await h.run();
+    assert.equal(h.cleanups(), 1);
+    assert.equal(h.records.length, 0);
+  });
+
   it('should cancel cleanup when an issue reopens during grace', async () => {
     const h = setup();
     h.fixture.item.state = 'closed';
