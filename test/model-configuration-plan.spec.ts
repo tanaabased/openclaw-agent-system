@@ -36,6 +36,26 @@ function configWithModel(
 }
 
 describe('agent/model-configuration-plan', () => {
+  it('should configure the declared model on native openclaw without an existing default', () => {
+    const config: OpenClawConfig = { agents: { entries: { emori: {} } } };
+    const plan = createConfigurationPlan(config, 'emori', models, {
+      ...dependencies,
+      resolveDefaultModelForAgent: () => undefined,
+      resolveCliBackendDispatchEligibility({ model, provider }) {
+        assert.equal(model, 'next');
+        assert.equal(provider, 'openai');
+        return undefined;
+      },
+    });
+
+    assert.equal(plan.status, 'ready');
+    assert.equal(plan.sourceRuntime, 'openclaw');
+    const agent = plan.config.agents?.entries?.emori;
+    assert.deepEqual(agent?.model, { primary: 'openai/next', fallbacks: [] });
+    assert.equal(agent?.models?.['openai/next']?.agentRuntime?.id, 'openclaw');
+    assert.deepEqual(config, { agents: { entries: { emori: {} } } });
+  });
+
   it('should bind every distinct profile to the declared runtime without consulting old routes', () => {
     const profiles = {
       default: { model: 'openai/next', effort: 'high' as const },

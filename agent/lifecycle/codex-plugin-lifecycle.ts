@@ -43,7 +43,7 @@ type Finding = Omit<AgentSystemLifecycleFinding, 'component'>;
 
 export interface CodexPluginLifecycleDependencies {
   readConfig(): OpenClawConfig | Promise<OpenClawConfig>;
-  readRequirement(): Promise<CodexPluginRequirement | undefined>;
+  readRequirement(hostVersion: string): Promise<CodexPluginRequirement | undefined>;
   readPluginPackage(rootDir: string): Promise<{
     name?: string;
     version?: string;
@@ -128,19 +128,19 @@ export default function createCodexPluginLifecycleContribution(
   async function inspect(
     context: AgentSystemLifecycleExecutionContext,
   ): Promise<{ requirement: CodexPluginRequirement; finding: Finding }> {
-    const requirement = await dependencies.readRequirement();
-    if (!requirement)
-      throw new AgentSystemLifecycleError(
-        'codex-plugin',
-        'codex-plugin-declaration-invalid',
-        'Agent System package metadata has no valid exact Codex prerequisite. Reinstall a valid Agent System package.',
-      );
     const hostOutput = (await command(context, 'host-inspection', ['--version'])).stdout.trim();
     const hostVersion = safeVersion(
       hostOutput.match(
         /(?:^|\s)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s|$)/,
       )?.[1],
     );
+    const requirement = await dependencies.readRequirement(hostVersion);
+    if (!requirement)
+      throw new AgentSystemLifecycleError(
+        'codex-plugin',
+        'codex-plugin-declaration-invalid',
+        'Agent System package metadata has no valid exact Codex prerequisite. Reinstall a valid Agent System package.',
+      );
     const expected = `Expected ${requirement.spec}; host >=${requirement.minimumHostVersion}; actual host ${hostVersion}`;
     if (
       hostVersion === 'unknown' ||
