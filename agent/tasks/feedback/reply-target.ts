@@ -150,6 +150,35 @@ export default async function readReplyTarget(provider: FeedbackProvider, url: s
 }
 export type ReplyTarget = Awaited<ReturnType<typeof readReplyTarget>>;
 
+/** GitHub remaps current diff coordinates on pushes, including on retained parent comments. */
+export function replyTargetIdentity(target: ReplyTarget) {
+  const source = target.source;
+  if (!source || !isReviewFeedback(source)) return target;
+  const { feedback } = source;
+  const coordinates = { line: undefined, startLine: undefined, position: undefined };
+  return {
+    ...target,
+    source: {
+      ...source,
+      ...(feedback.receipt.kind === 'review-comment' ? coordinates : {}),
+      feedback: {
+        ...feedback,
+        comments: feedback.comments.map((comment) => ({ ...comment, ...coordinates })),
+        ...(feedback.parent ? { parent: { ...feedback.parent, ...coordinates } } : {}),
+      },
+    },
+  };
+}
+
+/** Compare saved snapshots from any version without changing their publication receipts. */
+export function matchesReplyTarget(snapshot: string, target: ReplyTarget) {
+  if (snapshot === JSON.stringify(target)) return true;
+  return (
+    JSON.stringify(replyTargetIdentity(JSON.parse(snapshot) as ReplyTarget)) ===
+    JSON.stringify(replyTargetIdentity(target))
+  );
+}
+
 /** Reconciliation reads the destination identity, not a possibly deleted source comment. */
 export async function verifyReplyDestination(provider: FeedbackProvider, target: ReplyTarget) {
   const current = await readReplyTarget(provider, target.url.split('#')[0]!);

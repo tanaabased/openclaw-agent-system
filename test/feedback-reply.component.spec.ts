@@ -1871,6 +1871,7 @@ describe('agent/feedback-reply', () => {
         assert.equal(thread, 71);
         writes++;
         posted = { nodeId: 'inline', databaseId: 9, body };
+        if (lost) throw new Error('transport lost');
         return reviewCommentFixture(posted);
       },
       find: async (_o, _n, _number, _thread, marker) =>
@@ -1935,9 +1936,10 @@ describe('agent/feedback-reply', () => {
       });
     for (const kind of ['foreign', 'shared', 'superseded']) {
       // Each ownership scenario answers a distinct source revision.
+      const finding = { ...comment, body: kind, line: 183, startLine: 180, position: 7 };
       provider = {
         ...provider,
-        reviews: reviewClientFixture(reviewFixture(), [{ ...comment, body: kind }, parent]),
+        reviews: reviewClientFixture(reviewFixture(), [finding, parent]),
       };
       await seed(kind);
       const before = await journal.read();
@@ -1948,11 +1950,35 @@ describe('agent/feedback-reply', () => {
           (await direct('compose', { target, privateText })).status,
           'composition-ready',
         );
+        const inline = target.includes('#discussion_r');
+        if (inline) {
+          Object.assign(finding, { line: 222, startLine: 219, position: 11 });
+          parent.line = 220;
+          assert.equal(
+            (await direct('compose', { target, privateText })).status,
+            'composition-ready',
+          );
+        }
         await direct('candidate', { target, privateText, publicText });
         const count = writes;
-        lost = hidden = kind === 'shared' && target === pr.url;
+        if (inline && kind === 'foreign') {
+          const original = structuredClone(finding);
+          for (const change of [
+            { body: 'Edited finding.' },
+            { author: { ...finding.author!, nodeId: 'different-author' } },
+            { replyToId: undefined },
+            { originalLine: 177 },
+          ]) {
+            Object.assign(finding, change);
+            await assert.rejects(direct('publish', { target, publicText }), /reply-source-changed/);
+            Object.assign(finding, original);
+          }
+          assert.equal(writes, count);
+        }
+        lost = hidden = kind === 'shared' && (target === pr.url || inline);
         if (lost) {
           await assert.rejects(direct('publish', { target, publicText }), /transport lost/);
+          if (inline) finding.body = 'Changed after the original send.';
           assert.equal(
             (await direct('compose', { target, privateText })).status,
             'reply-reconciliation-required',
