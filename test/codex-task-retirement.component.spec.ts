@@ -363,11 +363,13 @@ describe('agent/codex task-retirement', () => {
     assert.deepEqual(await fixtureState.readDispatchState(), before);
     const preview = await fixtureState.request('retire', { id: first.id }, operator);
     assert.equal(preview.status, 'retire-available');
-    assert.equal(
-      (await fixtureState.request('retire', { id: first.id, digest: preview.digest }, operator))
-        .status,
-      'retirement-pending',
+    const retired = await fixtureState.request(
+      'retire',
+      { id: first.id, digest: preview.digest },
+      operator,
     );
+    assert.equal(retired.status, 'retired');
+    assert.equal(retired.cleanupPending, true);
     const after = (await fixtureState.readDispatchState()).records as Record<string, unknown>[];
     assert.deepEqual(after[1], (before.records as Record<string, unknown>[])[1]);
     assert.equal(

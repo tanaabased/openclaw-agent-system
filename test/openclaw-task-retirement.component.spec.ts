@@ -1155,19 +1155,22 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(fixtureState.calls.filter(({ method }) => method === 'sessions.patch').length, 1);
   });
 
-  for (const helperState of ['listed', 'omitted', 'active'] as const)
+  for (const helperState of ['listed', 'omitted', 'dashboard', 'active', 'queued'] as const)
     it(`should verify ${helperState} native helper custody before closed task disposal`, async () => {
       await fixtureState.prepare(await fixtureState.next());
       const target = await fixtureState.record();
       const helper = {
-        key: 'agent:receiver:subagent:helper',
+        key:
+          helperState === 'dashboard'
+            ? 'agent:receiver:dashboard:helper'
+            : 'agent:receiver:subagent:helper',
         agentId: 'receiver',
         sessionId: 'helper-incarnation',
         spawnedCwd: target.worktree,
         parentSessionKey: target.threadId,
-        status: 'done',
+        status: helperState === 'queued' ? 'queued' : 'done',
         archived: false,
-        listed: helperState === 'listed',
+        listed: helperState !== 'omitted' && helperState !== 'active',
         hasActiveRun: helperState === 'active',
       };
       const nested = {
@@ -1175,6 +1178,7 @@ describe('agent/openclaw task-retirement', () => {
         key: 'agent:receiver:subagent:nested',
         sessionId: 'nested-incarnation',
         parentSessionKey: helper.key,
+        status: 'done',
         listed: true,
         hasActiveRun: false,
       };
@@ -1209,8 +1213,8 @@ describe('agent/openclaw task-retirement', () => {
         { ...fixtureState.coordinator, runId: 'cleanup' },
         { action: 'next' },
       );
-      if (helperState === 'active') {
-        assert.ok(await fixtureState.record());
+      if (helperState === 'active' || helperState === 'queued') {
+        assert.equal(typeof (await fixtureState.record()).retirement?.retiredAt, 'number');
         assert.equal(removals, 0);
         assert.equal(
           fixtureState.calls.filter(({ method }) => method === 'sessions.patch').length,

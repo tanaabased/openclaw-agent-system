@@ -1,6 +1,18 @@
 import { cleanupConfigurationDiagnostic } from '../../cleanup-configuration.ts';
 
+export const retainedCheckoutSummary = 'Task retired; checkout retained';
+
 export default function retirementNotice(code: string, diagnostic?: string) {
+  if (
+    code === 'retirement-native-work-unresolved' ||
+    code === 'retirement-native-resource-protected'
+  )
+    return {
+      severity: 'warning' as const,
+      title: 'Native work remains protected',
+      summary: 'Running, queued, or unverified native work protects its checkout.',
+      next: 'Keep native work intact. Intake will check again before cleanup.',
+    };
   if (
     code === 'retirement-configuration-invalid' ||
     code === 'retirement-configuration-unavailable'

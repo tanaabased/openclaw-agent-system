@@ -152,7 +152,11 @@ export default async function recoverDispatch(
     )
       throw new Error('dispatch-repository-identity-changed');
     const threadId = record.threadId ?? record.receiptThreadId;
-    if (threadId && record.request) {
+    if (
+      threadId &&
+      record.request &&
+      (item.itemType !== 'issue' || item.state !== 'closed' || (!input.apply && !input.digest))
+    ) {
       const target = await withNative((host) =>
         host.find({
           sourceThreadId: record.sourceThreadId,

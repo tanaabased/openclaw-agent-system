@@ -368,13 +368,14 @@ export default async function reconcileOpenClawLifecycle(input: {
             if (discard) {
               // list can omit an intermediate helper; describe its exact native parent before classification.
               const inspected = new Set(nativeOwners.keys());
-              for (const row of nativeOwners.values()) {
+              for (const [key, row] of nativeOwners) {
+                if (owners.has(key) || row.agentId !== manifest.agent.id) continue;
                 const parent = row.parentSessionKey;
                 if (
                   typeof parent !== 'string' ||
                   parents.has(parent) ||
                   inspected.has(parent) ||
-                  !parent.startsWith(`agent:${manifest.agent.id}:subagent:`)
+                  (!issueClosed && !parent.startsWith(`agent:${manifest.agent.id}:subagent:`))
                 )
                   continue;
                 inspected.add(parent);
@@ -391,7 +392,7 @@ export default async function reconcileOpenClawLifecycle(input: {
                   (ancestor.spawnedCwd ?? ancestor.spawnedWorkspaceDir ?? ancestor.workspaceDir) !==
                     record.worktree
                 )
-                  throw new Error('retirement-session-identity-changed');
+                  continue;
                 nativeOwners.set(parent, ancestor);
               }
               let added = true;
@@ -400,7 +401,7 @@ export default async function reconcileOpenClawLifecycle(input: {
                 for (const [key, row] of nativeOwners) {
                   if (
                     parents.has(key) ||
-                    !key.startsWith(`agent:${manifest.agent.id}:subagent:`) ||
+                    (!issueClosed && !key.startsWith(`agent:${manifest.agent.id}:subagent:`)) ||
                     row.agentId !== manifest.agent.id ||
                     typeof row.sessionId !== 'string' ||
                     !row.sessionId ||
@@ -430,6 +431,7 @@ export default async function reconcileOpenClawLifecycle(input: {
               );
               if (!live.idle || live.row.parentSessionKey !== child.parentSessionKey)
                 throw new Error('retirement-native-resource-protected');
+              children.set(key, live.row);
             }
             if (
               jobs.some(
@@ -654,11 +656,21 @@ export default async function reconcileOpenClawLifecycle(input: {
     });
     if (target)
       return {
-        status: !state.records.some((record) => record.id === target.id)
-          ? 'retired'
-          : target.retirement
-            ? 'retirement-pending'
-            : 'active',
+        ...(target.retirement?.retiredAt !== undefined && state.records.includes(target)
+          ? {
+              cleanupPending: true,
+              ...(target.worktree && !target.retirement.worktreeRemovedAt
+                ? { message: 'Task retired; checkout retained' }
+                : {}),
+            }
+          : {}),
+        status:
+          target.retirement?.retiredAt !== undefined ||
+          !state.records.some((record) => record.id === target.id)
+            ? 'retired'
+            : target.retirement
+              ? 'retirement-pending'
+              : 'active',
         id: target.id,
         retirement: target.retirement,
       };

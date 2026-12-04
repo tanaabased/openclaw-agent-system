@@ -100,6 +100,9 @@ export default async function reportDispatch(
     currentTimeIso: input.currentTimeIso,
   });
   for (const record of state.records)
+    if (record.retirement && report.cleanupReported.includes(record.id))
+      record.retirement.cleanupReportedAt = now;
+  for (const record of state.records)
     if (report.started.includes(record.id)) record.intakeReportedAt = now;
   for (const record of state.records)
     for (const event of record.feedback?.events ?? [])

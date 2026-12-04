@@ -69,6 +69,8 @@ export const retirementSchema = Type.Object(
         { additionalProperties: false },
       ),
     ),
+    retiredAt: Type.Optional(time),
+    cleanupReportedAt: Type.Optional(time),
     archivedAt: Type.Optional(time),
     archiveRequest: Type.Optional(
       Type.Object(

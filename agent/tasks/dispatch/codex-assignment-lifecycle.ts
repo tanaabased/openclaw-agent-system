@@ -322,11 +322,21 @@ export default async function reconcileCodexLifecycle(
         };
       if (target)
         return {
-          status: !state.records.some((record) => record.id === target.id)
-            ? 'retired'
-            : target.retirement
-              ? 'retirement-pending'
-              : 'active',
+          ...(target.retirement?.retiredAt !== undefined && state.records.includes(target)
+            ? {
+                cleanupPending: true,
+                ...(target.worktree && !target.retirement.worktreeRemovedAt
+                  ? { message: 'Task retired; checkout retained' }
+                  : {}),
+              }
+            : {}),
+          status:
+            target.retirement?.retiredAt !== undefined ||
+            !state.records.some((record) => record.id === target.id)
+              ? 'retired'
+              : target.retirement
+                ? 'retirement-pending'
+                : 'active',
           id: target.id,
           retirement: target.retirement,
         };

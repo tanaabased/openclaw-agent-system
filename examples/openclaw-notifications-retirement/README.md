@@ -19,7 +19,7 @@ disposal, active execution, helper ownership and explicit retirement of open wor
 
 ## Notes
 
-- The queue regression holds one real native turn at the mock provider, cancels a queued followup through `chat.abort`, and observes a pending closed retirement before releasing the turn. No native store or retirement journal is edited.
+- Queue regression holds one real native turn at its mock provider and cancels queued followup through `chat.abort`. Verified issue closure retires local task tracking while active work protects its checkout. No native store or retirement journal is edited.
 - Two additional mocked native turns create and finish a helper in the task checkout through `sessions_spawn`. This checks real parentage and archival rather than fabricating a child session in storage.
 - Strict AIMock reuses assessment judgment and uses caller-bound retirement with an optional preview. Real native execution must leave the request pending while its own turn is active.
 - Closed-task and explicit retirement retain their native observation waits. Preparation retry and fresh-attempt permutations remain in component coverage.
@@ -153,7 +153,7 @@ openclaw agent-system tool gh -- api --method PATCH "repos/tanaabased/big-test-b
 cd "$GITHUB_WORKSPACE/examples/openclaw-notifications-retirement/tanaabot"
 run_id=$(node --import tsx "$GITHUB_WORKSPACE/scripts/refresh-notifications.ts" --repository tanaabased/big-test-bucket --kind issue --number "$number")
 node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "$run_id" 600000
-node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --slurpfile before "$TMPDIR/notification-dispatch-before.json" '[.[].records[] | select(.id == $before[0].id)] | length == 1 and .[0].retirement.code == "retirement-native-work-unresolved"'
+node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --slurpfile before "$TMPDIR/notification-dispatch-before.json" '[.[].records[] | select(.id == $before[0].id)] | length == 1 and (.[0].retirement | (.retiredAt | type) == "number" and .code == "retirement-native-work-unresolved" and .archivedAt == null)'
 touch "$TMPDIR/retirement-queue-release"
 node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" retirement-queue-hold 600000
 test -f "$TMPDIR/retirement-queue-released"

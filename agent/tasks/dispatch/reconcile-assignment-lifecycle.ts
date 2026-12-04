@@ -193,6 +193,16 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
           now,
           graceMinutes,
         });
+      // Commit verified issue closure before native custody or cleanup can block.
+      if (
+        reason === 'issue-closed' &&
+        !('origin' in admitted) &&
+        !managedPullRequest(admitted) &&
+        record.retirement!.retiredAt === undefined
+      ) {
+        record.retirement!.retiredAt = now;
+        await input.save();
+      }
       if (reason === 'assignment-removed')
         record.retirement!.removalEventId = record.assignmentObservation!.event!.nodeId;
       const successor = latest.get(record.issueKey);
@@ -341,8 +351,18 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
         record.retirement.code = 'retirement-native-' + native.unavailableSession;
         continue;
       }
+      if (
+        record.retirement.retiredAt !== undefined &&
+        record.request &&
+        !native?.idle &&
+        !native?.unavailableSession
+      ) {
+        record.retirement.code = 'retirement-native-work-unresolved';
+        continue;
+      }
       if (now < record.retirement.eligibleAt) continue;
-      await input.prepare?.(record, admitted);
+      if (record.retirement.retiredAt === undefined || !record.cleanupPending)
+        await input.prepare?.(record, admitted);
       if (record.request && !native?.idle && !native?.unavailableSession) {
         record.retirement.code = 'retirement-native-work-unresolved';
         continue;

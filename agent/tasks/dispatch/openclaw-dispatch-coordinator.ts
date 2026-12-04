@@ -367,6 +367,9 @@ export default class OpenClawDispatchCoordinator {
         response,
       };
       for (const record of state.records)
+        if (record.retirement && report.cleanupReported.includes(record.id))
+          record.retirement.cleanupReportedAt = (this.context.dependencies.now ?? Date.now)();
+      for (const record of state.records)
         if (report.started.includes(record.id))
           record.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
       for (const record of state.records)

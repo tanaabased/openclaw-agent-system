@@ -17,7 +17,7 @@ import type {
   OpenClawDispatchRecord,
   OpenClawDispatchState,
 } from './tasks/dispatch/openclaw-dispatch-state.ts';
-import retirementNotice from './tasks/retirement/retirement-notice.ts';
+import retirementNotice, { retainedCheckoutSummary } from './tasks/retirement/retirement-notice.ts';
 import taskPullRequest from './tasks/delivery/task-pull-request.ts';
 import workflowRecovery from './tasks/workflow-recovery.ts';
 import workflowStatus from './tasks/workflow-status.ts';
@@ -47,9 +47,30 @@ export default function openclawIntakeReport(input: {
     (record) => record.retirement && !record.reset && !awaitingReassignment(record),
   );
   const retained = issues.filter(awaitingReassignment);
-  const retirementPending = retiring.length;
+  const retainedCheckouts = retiring
+    .filter(
+      (record) =>
+        record.worktree &&
+        record.retirement?.retiredAt !== undefined &&
+        record.retirement.code &&
+        record.retirement.worktreeRemovedAt === undefined &&
+        record.retirement.cleanupReportedAt === undefined &&
+        !['retirement-native-inventory-required', 'retirement-native-archive-pending'].includes(
+          record.retirement.code,
+        ),
+    )
+    .slice(0, 12);
+  const retirementPending = retiring.filter(
+    (record) => record.retirement?.retiredAt === undefined,
+  ).length;
   const retirementNotices = issues
-    .filter((record) => !record.reset && record.retirement?.code && !awaitingReassignment(record))
+    .filter(
+      (record) =>
+        !record.reset &&
+        record.retirement?.retiredAt === undefined &&
+        record.retirement?.code &&
+        !awaitingReassignment(record),
+    )
     .map((record) => {
       const code = record.retirement!.code!;
       return {
@@ -131,6 +152,7 @@ export default function openclawIntakeReport(input: {
   };
   const fingerprint = automationHash(fingerprintFacts);
   const changed =
+    retainedCheckouts.length > 0 ||
     started.length > 0 ||
     delivered.length > 0 ||
     (fingerprint !== state.intakeReport?.fingerprint &&
@@ -302,6 +324,15 @@ export default function openclawIntakeReport(input: {
       `  **What happened:** ${notice.summary}`,
       `  **Next step:** ${notice.next}`,
     );
+  for (const record of retainedCheckouts) {
+    const code = record.retirement!.code!;
+    const notice = retirementNotice(code, record.retirement!.diagnostic);
+    lines.push(
+      `- **Issue: ${text(label(record))}:** ${retainedCheckoutSummary}`,
+      `  **Diagnostic:** ${inlineCode(code)}`,
+      ...(notice ? [`  **Next step:** ${notice.next}`] : []),
+    );
+  }
   if (visibleFailures.length) lines.push('');
   if (recovered.length)
     lines.push(
@@ -326,6 +357,7 @@ export default function openclawIntakeReport(input: {
     problems,
     delivered: delivered.map(({ record, event }) => ({ id: record.id, eventId: event.id })),
     started: started.map((record) => record.id),
+    cleanupReported: retainedCheckouts.map((record) => record.id),
     response: githubNotificationQuote(lines.join('\n')),
   };
 }
