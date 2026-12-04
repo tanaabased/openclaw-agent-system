@@ -78,7 +78,10 @@ while (Date.now() < deadline) {
     const content = answers[0]!.content;
     const visible =
       typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('');
-    const findings = gh('api', route + '/reviews/' + review.id + '/comments');
+    const findings = gh('api', route + '/comments').filter(
+      (comment: { pull_request_review_id: number; in_reply_to_id?: number }) =>
+        comment.pull_request_review_id === review.id && comment.in_reply_to_id == null,
+    );
     assert.equal(findings.length, state === 'APPROVED' ? 0 : 2);
     for (const value of [
       review.html_url,
@@ -88,6 +91,10 @@ while (Date.now() < deadline) {
     ])
       assert.ok(visible.includes(value), value);
     for (const finding of findings) {
+      assert.ok(
+        Number.isInteger(finding.original_line),
+        `missing reviewed line for ${finding.html_url}`,
+      );
       for (const value of [
         finding.body,
         finding.html_url,
