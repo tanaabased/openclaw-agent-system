@@ -22,6 +22,7 @@ describe('OpenClaw independent review', () => {
   it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
     const pr = fixturePullRequest(f.fixture);
     pr.draft = false;
+    f.fixture.item.title = 'Cloud Canon skill exclusions';
     f.enableClaims('local');
     f.consumeSend = true;
     const deps = f.service.dependencies;
@@ -67,11 +68,13 @@ describe('OpenClaw independent review', () => {
       totalCount: 1,
       nextPage: 1,
     });
+    const at = Date.parse('2020-01-01T00:00:00Z');
+    let requestedAt = at - 1;
     provider.reviewRequests.current = provider.reviewRequests.latest = async () => ({
       nodeId: 'E_review',
       databaseId: 33,
       event: 'review_requested',
-      createdAt: '2020-01-01T00:00:00Z',
+      createdAt: new Date(requestedAt).toISOString(),
       requester: account,
       reviewer: account,
     });
@@ -83,6 +86,7 @@ describe('OpenClaw independent review', () => {
       linkedIssueStatus: 'missing',
     });
     deps.connect = async () => provider;
+    deps.reviewBaseline = async () => at;
     deps.reviewOccurrence = async () => 1;
     f.manifest.github!.notifications!.reviewRequest = { allowed: [account] };
     const check = () => openClawReviewCheck(deps, f.manifest, f.root, AbortSignal.timeout(5000));
@@ -95,6 +99,28 @@ describe('OpenClaw independent review', () => {
       );
     assert.equal((await check()).changed, false);
     ci.state = 'settled';
+    for (const time of [at - 1, at]) {
+      requestedAt = time;
+      assert.equal((await check()).changed, false);
+      await call('scan');
+      const empty = await call('next');
+      assert.equal(empty.status, 'unchanged');
+      assert.ok(
+        'presentation' in empty &&
+          String(empty.presentation).includes('NO ELIGIBLE REVIEW REQUESTS'),
+      );
+    }
+    const discover = provider.discoverReviewRequests;
+    provider.discoverReviewRequests = async () => {
+      throw new Error('provider unavailable');
+    };
+    const failed = await call('scan');
+    assert.equal(failed.status, 'failed');
+    assert.ok(
+      'presentation' in failed && String(failed.presentation).includes('REVIEW SCAN FAILED'),
+    );
+    provider.discoverReviewRequests = discover;
+    requestedAt = at + 1;
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     const factories: OpenClawPluginToolFactory[] = [];
@@ -113,6 +139,7 @@ describe('OpenClaw independent review', () => {
       automationLifecycle: lifecycle,
       manifestService: deps.taskContext.manifestService,
     } as unknown as Parameters<typeof createDispatchTool>[0]);
+    adapter.service.dependencies.reviewBaseline = deps.reviewBaseline;
     adapter.service.dependencies.reviewOccurrence = async (_manifest, _workspace, caller) =>
       caller.jobId === 'review-job' ? 1 : undefined;
     adapter.tool.registerTools(api, {} as Parameters<typeof adapter.tool.registerTools>[1]);
@@ -150,10 +177,15 @@ describe('OpenClaw independent review', () => {
     await hooks.get('before_agent_reply')!({}, chat);
     assert.equal((await scan(chat)).code, 'review-native-caller-required');
     assert.equal((await call('next')).status, 'routing-required');
-    await call('prepare', {
+    const started = await call('prepare', {
       target,
       assessment: { complexity: 'medium', reason: 'Review CI failure.' },
     });
+    assert.ok(
+      'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
+    );
+    assert.equal((await f.record()).request?.label, '#3: REVIEW CLOUD CANON SKILL EXCLUSIONS');
+    assert.ok(JSON.stringify(f.sends()).includes('Cloud Canon skill exclusions'));
     assert.equal(f.creates().length, 1);
     assert.equal(f.preparedWorktrees, 0);
     assert.equal(f.sends().length, 1);
@@ -178,8 +210,15 @@ describe('OpenClaw independent review', () => {
             : {}),
         },
       );
-    assert.equal((await publish('publish')).status, 'published');
-    assert.equal((await publish('reconcile')).status, 'reconciled');
+    const published = await publish('publish');
+    assert.equal(published.status, 'published');
+    assert.ok(
+      'presentation' in published &&
+        String(published.presentation).includes('@operator Repair the failing assertion.'),
+    );
+    const reconciled = await publish('reconcile');
+    assert.equal(reconciled.status, 'reconciled');
+    assert.ok('presentation' in reconciled && reconciled.presentation === published.presentation);
     assert.equal(reviews.length, 1);
     f.active = false;
     ci.changeFingerprint = 'changed-description';
@@ -198,5 +237,28 @@ describe('OpenClaw independent review', () => {
     assert.equal((await f.record()).reviewAdmission!.head, ci.head);
     assert.equal(f.creates().length, 1);
     assert.equal((await check()).changed, false);
+
+    // With only Review Requests enabled, feedback still reaches this reviewer once.
+    delete f.manifest.github!.notifications!.issueAssignment;
+    const comment = {
+      nodeId: 'C_followup',
+      databaseId: 82,
+      author: account,
+      body: '@receiver please check the revised assertion.',
+      bodyTruncated: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    provider.listIssueComments = async () => ({ comments: [comment], truncated: false });
+    provider.getIssueComment = async () => comment;
+    const before = f.sends().length;
+    assert.equal((await check()).changed, true);
+    assert.equal((await call('next')).status, 'feedback-completed');
+    assert.equal((await call('next')).status, 'unchanged');
+    assert.equal(f.sends().length, before + 1);
+    assert.equal(
+      (await f.record()).feedback!.events.find((e) => e.sourceId === comment.nodeId)?.phase,
+      'delivered',
+    );
   });
 });

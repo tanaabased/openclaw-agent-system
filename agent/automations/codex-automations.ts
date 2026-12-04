@@ -1,3 +1,5 @@
+import { reviewBaseline } from './review-baseline.ts';
+import { reviewAutomationId } from './review-jobs.ts';
 import { withRegistrationThread } from '../storage/automation-backend.ts';
 import {
   readCodexAutomationSnapshot as snapshot,
@@ -660,6 +662,7 @@ export async function listCodexAutomations(
         enabled: declared?.enabled ?? false,
         nativeId: record?.nativeId ?? null,
         nativeStatus: actual?.definition.status ?? null,
+        ...(record?.reviewBaseline && { reviewBaseline: record.reviewBaseline }),
         removed: record?.removed ?? false,
         retired: Boolean(record?.retired),
         findings: result.findings.filter((finding) => finding.id === id),
@@ -1111,7 +1114,21 @@ export async function acknowledgeCodexAutomation(
       ).activate(enrollment.enrollment.id, actual.id, enrollment.nativeId);
     }
     const records = selected.ledger.records.filter((record) => record.id !== action.manifestId);
+    const prior = selected.ledger.records.find((record) => record.id === action.manifestId);
+    const receiver = selected.loaded.manifest.github?.username;
+    const wasActive =
+      prior?.nativeId === actual.id && !prior.removed && prior.definition.status === 'ACTIVE';
     const completed = {
+      ...(action.manifestId === reviewAutomationId &&
+        action.expected.status === 'ACTIVE' &&
+        typeof receiver === 'string' && {
+          reviewBaseline: reviewBaseline(
+            receiver,
+            wasActive ? prior.reviewBaseline : undefined,
+            (dependencies.now ?? Date.now)(),
+            wasActive ? 'upgrade' : 'activation',
+          ),
+        }),
       id: action.manifestId,
       nativeId: actual.id,
       definition: action.expected,

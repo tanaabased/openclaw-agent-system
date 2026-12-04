@@ -1,3 +1,8 @@
+import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
+import {
+  reviewIntake,
+  type ReviewNoticeItem,
+} from '../../../channels/github/presentation/review.ts';
 import OpenClawDispatchContext, {
   type OpenClawDispatchDependencies,
 } from '../dispatch/openclaw-dispatch-context.ts';
@@ -18,7 +23,7 @@ import { automationHash } from '../../automation-hash.ts';
 import type { OpenClawTurn } from '../../openclaw-turn-state.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import reviewPolicy from './review-policy.ts';
-import reviewContext, { reviewerInstructions, reviewTarget } from './review-context.ts';
+import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
 import { scanReviewFeedback } from './openclaw-review-feedback.ts';
 import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
 import authorizeFeedback from '../feedback/feedback-source-context.ts';
@@ -236,8 +241,27 @@ export default async function openClawReview(
     if (input.operation === 'scan') {
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
-      const obstacles = await discoverReviews(client, policy, binding, now, signal, retain);
-      return { status: 'observed', obstacles };
+      if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
+      const scan = await discoverReviews(
+        client,
+        policy,
+        binding,
+        now,
+        await deps.reviewBaseline(manifest, workspace, client.identity.login),
+        signal,
+        retain,
+      );
+      return {
+        ...scan,
+        ...(scan.obstacles.length
+          ? {
+              presentation: reviewIntake(
+                scan.status === 'failed' ? 'failed' : 'obstacles',
+                scan.obstacles,
+              ),
+            }
+          : {}),
+      };
     }
     if (!['next', 'prepare', 'reconcile'].includes(input.operation))
       throw new Error('review-operation-unavailable');
@@ -252,6 +276,7 @@ export default async function openClawReview(
     )
       throw new Error('review-coordinator-required');
     const obstacles: Array<{ target: string; code: string }> = [];
+    const waiting: ReviewNoticeItem[] = [];
     for (const record of candidates) {
       try {
         const admission = record.reviewAdmission!;
@@ -263,7 +288,14 @@ export default async function openClawReview(
           !!record.sessionCreation?.verified,
         );
         if (observed.status !== 'ready') {
-          if (target) return { status: observed.status, target: url };
+          if (observed.status === 'waiting-ci')
+            waiting.push({ target: url, code: observed.status });
+          if (target)
+            return {
+              status: observed.status,
+              target: url,
+              ...(waiting.length ? { presentation: reviewIntake('waiting', waiting) } : {}),
+            };
           continue;
         }
         if (record.sessionCreation?.verified) {
@@ -298,12 +330,11 @@ export default async function openClawReview(
                 save,
                 assertCurrent: fresh,
                 authorizeInput,
-                sourcePresentation:
-                  feedbackPresentation(
-                    event,
-                    admission.repository.owner.login + '/' + admission.repository.name,
-                  ) +
-                  '\n\nReview feedback. Respond through the source-bound reply composer. Keep fixes with the author.',
+                sourcePresentation: feedbackPresentation(
+                  event,
+                  admission.repository.owner.login + '/' + admission.repository.name,
+                  'review-request',
+                ),
               }),
             );
           }
@@ -322,7 +353,13 @@ export default async function openClawReview(
             if (
               openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup).available < 1
             ) {
-              if (target) return { status: 'at-capacity', target };
+              waiting.push({ target: url, code: 'at-capacity' });
+              if (target)
+                return {
+                  status: 'at-capacity',
+                  target,
+                  presentation: reviewIntake('waiting', waiting),
+                };
               continue;
             }
             if (!deps.claims) throw new Error('review-claim-store-required');
@@ -400,7 +437,7 @@ export default async function openClawReview(
             key: 'agent:' + manifest.agent.id + ':dashboard:agent-system-review-' + record.id,
             idempotencyKey: record.id,
             agentId: manifest.agent.id,
-            label: input.title ?? 'Review ' + url,
+            label: reviewOpening(admission, url, observed.item.title, input.title).title,
             category: managedGroupName(admission.repository.name, 512),
             cwd: current.workspace,
             model: routing.candidate.model,
@@ -426,6 +463,7 @@ export default async function openClawReview(
           if (live.status !== 'ready' || live.fingerprint !== observed.fingerprint)
             throw new Error('review-evidence-changed');
         };
+        const resumed = !!record.reviewObservation;
         if (!record.sessionCreation?.verified)
           await createIssueSession({
             record,
@@ -459,13 +497,13 @@ export default async function openClawReview(
             prepare: async () => ({
               runId: automationHash([record.id, fingerprint, caller.runId]),
               leaf: typeof session.leaf === 'string' ? session.leaf : null,
-              message:
-                reviewerInstructions +
-                '\n\nReview ' +
-                url +
-                ' at ' +
-                observed.ci.head +
-                '. Call dispatch review context for your configured review skill.',
+              message: reviewOpening(
+                admission,
+                url,
+                observed.item.title,
+                undefined,
+                observed.requester,
+              ).prompt,
             }),
             retain: (turn) => {
               record.nativeTurns = [{ role: 'review', turn }];
@@ -478,9 +516,31 @@ export default async function openClawReview(
             record.nativeTurns = record.nativeTurns?.filter((e) => e.role !== 'review');
             await save();
           }
-          return { status: receipt.status, target: url };
+          const chat =
+            buildControlUiSessionPath({
+              namespace: 'chat',
+              sessionKey: record.threadId!,
+              exactKey: true,
+            }) ?? undefined;
+          return {
+            status: receipt.status,
+            target: url,
+            presentation: reviewIntake(
+              receipt.status === 'delivered' ? (resumed ? 'resumed' : 'created') : 'obstacles',
+              [
+                {
+                  target: url,
+                  chat,
+                  ...(receipt.status === 'delivered' ? {} : { code: receipt.status }),
+                },
+              ],
+            ),
+          };
         });
-        if (!target && ['pending', 'busy'].includes(delivery.status)) continue;
+        if (!target && ['pending', 'busy'].includes(delivery.status)) {
+          waiting.push({ target: url, code: delivery.status });
+          continue;
+        }
         return delivery;
       } catch (error) {
         signal.throwIfAborted();
@@ -491,6 +551,13 @@ export default async function openClawReview(
         });
       }
     }
-    return obstacles.length ? { status: 'obstacles', obstacles } : { status: 'unchanged' };
+    return {
+      status: obstacles.length ? 'obstacles' : 'unchanged',
+      ...(obstacles.length ? { obstacles } : {}),
+      presentation: reviewIntake(
+        obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
+        [...obstacles, ...waiting],
+      ),
+    };
   });
 }

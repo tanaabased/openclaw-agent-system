@@ -1,3 +1,4 @@
+import { isIssueTask, missingIssueRecoveryTargets } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import {
   githubNotificationQuote,
@@ -32,12 +33,11 @@ export default function prepareDispatchReport(input: {
   const { state, intake } = input;
   const storage = dispatchStorageNotice(state);
   const discovery = discoveryNotice(state.discoveryProgress);
-  const active = state.records.filter((record) => !record.retirement && !record.reset);
-  const retiring = state.records.filter(
-    (record) => record.retirement && !awaitingReassignment(record),
-  );
-  const retained = state.records.filter(awaitingReassignment);
-  const retirementProblems = state.records.filter(
+  const issues = state.records.filter(isIssueTask);
+  const active = issues.filter((record) => !record.retirement && !record.reset);
+  const retiring = issues.filter((record) => record.retirement && !awaitingReassignment(record));
+  const retained = issues.filter(awaitingReassignment);
+  const retirementProblems = issues.filter(
     (record) =>
       !awaitingReassignment(record) &&
       record.retirement?.code &&
@@ -74,6 +74,10 @@ export default function prepareDispatchReport(input: {
       Boolean(record.blocker),
   );
   const observations = [
+    ...missingIssueRecoveryTargets(active, intake.records).map((item) => ({
+      ...item,
+      operation: 'recovery of ' + inlineCode(item.id),
+    })),
     ...(state.isolatedRecords ?? []).map((record) => ({
       id: record.id,
       code: record.code,
@@ -174,7 +178,7 @@ export default function prepareDispatchReport(input: {
     const item =
       intake.records.find((entry) => entry.id === intakeId) ??
       (intakeId
-        ? state.records.find((entry) => entry.manualIssue?.id === intakeId)?.manualIssue
+        ? issues.find((entry) => entry.manualIssue?.id === intakeId)?.manualIssue
         : undefined);
     return item
       ? text(item.repository.owner.login + '/' + item.repository.name + '#' + item.issue.number)
@@ -232,7 +236,7 @@ export default function prepareDispatchReport(input: {
   }
   if (delivered.length) lines.push('');
   for (const notice of notices.slice(0, 12)) {
-    const record = state.records.find((entry) => entry.id === notice.id);
+    const record = issues.find((entry) => entry.id === notice.id);
     if (notice.id === 'scan' && intakeAutomationNotice(notice.code)) {
       lines.push(
         `- **What happened:** ${notice.summary}`,

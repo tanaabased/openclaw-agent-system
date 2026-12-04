@@ -1129,15 +1129,42 @@ describe('agent/codex dispatch', () => {
     });
     fixtureState.now += 300001;
     await runCodexIntake(fixtureState.pluginData, false, fixtureState.deps);
+    // An older creation has no corresponding intake record. Its receipt must survive,
+    // but it must not take the newly available slot or return a targetless action.
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const orphanId = 'c'.repeat(64);
+    await journal.exclusive(async (state, save) => {
+      const owner = state.records[0]!;
+      state.records.push({
+        id: orphanId,
+        issueKey: 'a'.repeat(64),
+        intakeId: 'b'.repeat(64),
+        manifestDigest: owner.manifestDigest,
+        sourceThreadId: owner.sourceThreadId,
+        createdAt: owner.createdAt,
+        project: owner.project,
+        context: owner.context,
+        routing: owner.routing,
+        request: { ...owner.request!, prompt: 'earlier assignment' },
+        nativeInactive: true,
+      });
+      await save();
+    });
     const third = await launch(5);
     assert.notEqual(third.id, second.id);
     assert.deepEqual(await fixtureState.next(), { status: 'at-capacity', changed: false });
     const completed = await fixtureState.report();
-    assert.match(String(completed.response), /1 ISSUE STARTED/);
+    assert.match(String(completed.response), new RegExp(orphanId));
+    assert.equal(String(completed.response).split('](codex://threads/').length - 1, 1);
     assert.doesNotMatch(String(completed.response), /#3|PLAN READY/);
     assert.match(String(completed.response), /repo#5/);
     assert.equal((await fixtureState.report()).status, 'report');
-    assert.equal(((await fixtureState.readDispatchState()).records as unknown[]).length, 3);
+    const final = await journal.read();
+    assert.equal(final.records.length, 4);
+    assert.equal(
+      final.records.find((record) => record.id === orphanId)?.request?.prompt,
+      'earlier assignment',
+    );
   });
 
   it('should retry a verified denial only through a fresh operator recovery preview', async () => {

@@ -38,6 +38,7 @@ import feedbackContextMaterial from './feedback-context-material.ts';
 import { feedbackConversationMode } from './feedback-conversation-mode.ts';
 import { feedbackInputContext } from './feedback-input.ts';
 import feedbackPresentation from './feedback-presentation.ts';
+import { feedbackTarget } from './reply-target.ts';
 import { observeFeedbackPolicy } from './feedback-source.ts';
 import { retainedIssueProgression } from '../issue-progression.ts';
 import { WorkflowPolicyHeld } from '../live-workflow-policy.ts';
@@ -149,11 +150,15 @@ async function runCodexFeedbackScoped(
     if (occurrence && schedule && occurrence.automationId !== schedule.current.automationId)
       throw new Error('feedback-occurrence-mismatch');
     const snapshot = input.action === 'next' ? await store.read() : undefined;
+    const ownsFeedback = (record: DispatchRecord) =>
+      Boolean(record.reviewAdmission) === (workflow === 'review-request');
     const budget = new DiscoveryBudget();
     const scanTime = (deps.now ?? Date.now)();
     let discoveryFailure: ReturnType<typeof workflowFailure> | undefined;
     const scans =
-      snapshot && occurrence && snapshot.records.some((record) => record.threadId)
+      snapshot &&
+      occurrence &&
+      snapshot.records.some((record) => ownsFeedback(record) && record.threadId)
         ? await (async () =>
             scanCodexFeedback({
               state: snapshot,
@@ -188,14 +193,15 @@ async function runCodexFeedbackScoped(
       if (input.action === 'next') {
         let policyObserved = false;
         for (const record of state.records) {
-          if (record.supersededBy || record.reset || !record.feedback) continue;
+          if (!ownsFeedback(record) || record.supersededBy || record.reset || !record.feedback)
+            continue;
           const enabled = record.feedback.admission?.enabled;
           const observedAt = record.feedback.admission?.observedAt;
           observeFeedbackPolicy(
             record.feedback,
             current.manifest.github?.notifications,
             scanTime,
-            record.reviewAdmission ? 'review-request' : 'issue-assignment',
+            workflow,
           );
           policyObserved ||=
             enabled !== record.feedback.admission?.enabled ||
@@ -203,10 +209,10 @@ async function runCodexFeedbackScoped(
         }
         if (policyObserved) await save();
       }
-      if (snapshot && occurrence) {
+      if (snapshot && occurrence && workflow === 'issue-assignment') {
         const cycleAt = state.discoveryCycleAt ?? scanTime;
         const owners = state.records.filter(
-          (r) => !r.supersededBy && !r.retirement && !r.reset && r.threadId,
+          (r) => ownsFeedback(r) && !r.supersededBy && !r.retirement && !r.reset && r.threadId,
         );
         if (
           owners.some(
@@ -241,10 +247,7 @@ async function runCodexFeedbackScoped(
       };
       const records = state.records.filter(
         (record) =>
-          Boolean(record.reviewAdmission) === (workflow === 'review-request') &&
-          !record.supersededBy &&
-          !record.reset &&
-          record.threadId,
+          ownsFeedback(record) && !record.supersededBy && !record.reset && record.threadId,
       );
       const reconcileInput = async (
         record: DispatchRecord,
@@ -407,7 +410,7 @@ async function runCodexFeedbackScoped(
                 if (role !== workflow) throw new Error('feedback-source-owner-changed');
               }
             }
-            sourcePresentation = feedbackPresentation(event, owner + '/' + name);
+            sourcePresentation = feedbackPresentation(event, owner + '/' + name, workflow);
             const selfFeedback = source.author?.nodeId === provider.comments.identity.nodeId;
             const authorize = async () => {
               if (!nativeContext) {
@@ -485,6 +488,7 @@ async function runCodexFeedbackScoped(
               });
               return {
                 status: 'feedback-prepared',
+                source: feedbackTarget(owner + '/' + name, event),
                 id: record.id,
                 eventId: event.id,
                 request: attempt.request,

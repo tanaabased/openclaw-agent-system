@@ -14,7 +14,15 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
   const draft: ReviewDraft = {
     event,
     body: 'Reviewed the current change.',
-    comments: [{ path: 'api/example.ts', line: 1, side: 'RIGHT', body: 'Handle the empty list.' }],
+    comments: [
+      { path: 'api/example.ts', line: 1, side: 'RIGHT', body: 'Handle the empty list.' },
+      {
+        path: 'api/other.ts',
+        line: 7,
+        side: 'RIGHT',
+        body: 'Preserve `@literal` and @mentions.\nSecond paragraph.',
+      },
+    ],
   };
   const state = {
     ci: { head: pr.headSha, state: 'settled', passing: true } as ReviewCI,
@@ -52,13 +60,19 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
           getReviewCI: async () => state.ci,
           reviews: {
             listReviews: async () => ({ values: state.reviews, nextPage: 1 }),
-            getReviewComments: async () => [
-              reviewCommentFixture({
-                author: account,
-                originalCommitId: pr.headSha,
-                body: state.inlineChanged ? 'changed externally' : draft.comments[0]!.body,
-              }),
-            ],
+            getReviewComments: async () =>
+              draft.comments.map((finding, index) =>
+                reviewCommentFixture({
+                  databaseId: 82 + index,
+                  url: 'https://github.com/owner/repo/pull/3#discussion_r' + (82 + index),
+                  author: account,
+                  path: finding.path,
+                  originalLine: finding.line,
+                  side: finding.side,
+                  originalCommitId: pr.headSha,
+                  body: state.inlineChanged ? 'changed externally' : finding.body,
+                }),
+              ),
             submit: async (_owner, _name, _number, head, submitted) => {
               state.writes++;
               const result = reviewFixture({
@@ -81,8 +95,24 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
 describe('channels/github/publication/formal review', () => {
   it('should publish first-pass approval with grouped inline findings and verify the readback', async () => {
     const f = fixture('APPROVE');
-    assert.equal((await f.publisher().publish()).status, 'published');
-    assert.equal((await f.publisher().reconcile())?.status, 'reconciled');
+    const published = await f.publisher().publish();
+    assert.equal(published.status, 'published');
+    assert.ok(
+      'presentation' in published.receipt && typeof published.receipt.presentation === 'string',
+    );
+    for (const [index, finding] of f.draft.comments.entries()) {
+      for (const line of finding.body.split('\n'))
+        assert.ok(published.receipt.presentation.includes('> ' + line));
+      assert.ok(published.receipt.presentation.includes(finding.path + ':' + finding.line));
+      assert.ok(published.receipt.presentation.includes('#discussion_r' + (82 + index)));
+    }
+    const reconciled = await f.publisher().reconcile();
+    assert.equal(reconciled?.status, 'reconciled');
+    assert.ok(
+      reconciled &&
+        'presentation' in reconciled.receipt &&
+        reconciled.receipt.presentation === published.receipt.presentation,
+    );
     assert.equal(f.state.writes, 1);
   });
 

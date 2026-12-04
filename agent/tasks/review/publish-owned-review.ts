@@ -1,3 +1,4 @@
+import { cardCopyInstructions } from '../../../channels/github/presentation/card.ts';
 import reviewPublisher from '../../../channels/github/publication/review-publisher.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import type { Static } from 'typebox';
@@ -101,6 +102,11 @@ export default async function publishOwnedReview(
   await save();
   return {
     status: result.status,
+    presentation:
+      'presentation' in result.receipt && typeof result.receipt.presentation === 'string'
+        ? result.receipt.presentation
+        : undefined,
+    instruction: cardCopyInstructions,
     url: `${reviewTarget(owned)}#pullrequestreview-${result.receipt.databaseId}`,
   };
 }

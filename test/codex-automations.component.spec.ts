@@ -1,3 +1,4 @@
+import { codexAutomationDefinition } from '../agent/automations/codex-automation-plan.ts';
 import {
   readCodexAutomationSnapshot,
   type CodexAutomationDependencies,
@@ -46,7 +47,10 @@ import {
   reconcileCodexAutomationRetirements,
   syncCodexAutomationThreads,
 } from '../agent/automations/codex-automations.ts';
-import { inspectCodexPickupActivation } from '../agent/automations/codex-automation-activation.ts';
+import {
+  inspectCodexPickupActivation,
+  inspectCodexReviewActivation,
+} from '../agent/automations/codex-automation-activation.ts';
 import codexAutomationSchedule from '../agent/automations/codex-automation-schedule.ts';
 import {
   parseSavedAutomation,
@@ -2044,6 +2048,65 @@ describe('agent/codex-automations', () => {
     assert.equal(conversations.size, 1);
   });
 
+  it('should initialize a legacy review registration once using verified native activation or upgrade time', async () => {
+    await writeFile(
+      join(workspace, 'agent.yaml'),
+      JSON.stringify({
+        'schema-version': 1,
+        agent: { id: 'fixture' },
+        models: { default: { model: 'openai/gpt-6-astra', effort: 'high' } },
+        github: {
+          username: 'receiver',
+          runtimes: ['codex'],
+          routing: ['owner/*'],
+          'review-request': { allowed: [{ login: 'receiver', 'node-id': 'U_receiver' }] },
+        },
+      }),
+    );
+    let now = Date.parse('2026-12-01T12:00:00Z');
+    const dependencies = { ...deps(), now: () => now };
+    const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
+    const job = selected.jobs.find((job) => job.id === 'github-review-request');
+    assert.ok(job?.payload.kind === 'prompt');
+    const nativeId = 'fixture-review';
+    const definition: NativeAutomation = {
+      ...codexAutomationDefinition({ ...job, payload: job.payload }, selected.scope, 'fixture'),
+      kind: 'heartbeat',
+      destination: 'thread',
+      targetThreadId: 'review-chat',
+      notificationPolicy: null,
+    };
+    await nativeWrite(definition, nativeId);
+    selected.ledger.records.push({ id: job.id, nativeId, removed: false, definition });
+    selected.ledger.binding = {
+      agentId: 'fixture',
+      workspace: selected.workspace,
+      codexHome: selected.codexHome,
+    };
+    await selected.writeLedger(selected.ledger);
+    const savedPath = join(codexHome, 'automations', nativeId, 'automation.toml');
+    const saved = parse(await readFile(savedPath, 'utf8'));
+    for (const unchanged of [false, true]) {
+      const original = await ownership();
+      delete original.ledger.records[0]!.reviewBaseline;
+      await original.writeLedger(original.ledger);
+      const created = now - 60000;
+      saved.created_at = created;
+      saved.updated_at = unchanged ? created : now - 2000;
+      await writeFile(savedPath, stringify(saved));
+      const cutoff = unchanged ? created : now;
+      const activation = await inspectCodexReviewActivation(pluginData, dependencies);
+      assert.equal(await activation.baseline('receiver'), cutoff);
+      now += 1000;
+      const restarted = await inspectCodexReviewActivation(pluginData, dependencies);
+      assert.equal(await restarted.baseline('receiver'), cutoff);
+      assert.deepEqual((await ownership()).ledger.records[0]!.reviewBaseline, {
+        login: 'receiver',
+        at: cutoff,
+        source: unchanged ? 'activation' : 'upgrade',
+      });
+    }
+  });
   it('should list owned state through the planner and report native occurrence gaps without writes', async () => {
     const before = await readdir(pluginData);
     const initial = await listCodexAutomations(pluginData, inputs(), deps());

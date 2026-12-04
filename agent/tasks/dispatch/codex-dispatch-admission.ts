@@ -1,3 +1,4 @@
+import { isIssueTask } from '../task-admission.ts';
 import codexStorageLocation from '../../storage/codex-storage.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
@@ -408,6 +409,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
   );
   for (const pending of state.records.filter(
     (record) =>
+      isIssueTask(record) &&
       (record.retryAfter ?? 0) <= now &&
       !record.denial &&
       !record.supersededBy &&
@@ -416,6 +418,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
       record.request &&
       (!record.effective || (deps.claims && record.claimId && !record.claimAccepted)) &&
       (record.blocker === undefined ||
+        record.blocker === 'dispatch-intake-record-missing' ||
         record.blocker === 'dispatch-assignment-superseded' ||
         (dispatchCreationStatus(record) !== 'blocked' &&
           (Boolean(record.retry) || dispatchRecheckable(record.blocker))) ||
@@ -423,7 +426,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
           ['dispatch-assignment-removed', 'dispatch-issue-closed'].includes(record.blocker))),
   )) {
     const intake = dispatchAdmission(pending, admitted.records);
-    if (!intake) return fail(pending, new Error('dispatch-intake-record-missing'));
+    if (!intake) continue;
     try {
       await revalidateDispatchAssignment(current, intake, deps, signal);
       await recover(

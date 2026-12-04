@@ -13,6 +13,7 @@ import { githubNotificationCommentPresentation } from '../../../channels/github/
 export default function feedbackPresentation(
   event: Pick<FeedbackSourceEvent, 'source' | 'itemType' | 'number'>,
   repository: string,
+  workflow: 'issue-assignment' | 'review-request' = 'issue-assignment',
 ) {
   const source = JSON.parse(event.source) as GitHubCanonicalFeedback;
   const url = `https://github.com/${repository}/${event.itemType === 'issue' ? 'issues' : 'pull'}/${event.number}#issuecomment-${source.databaseId}`;
@@ -20,7 +21,7 @@ export default function feedbackPresentation(
   return safePresentation(
     () =>
       isReviewFeedback(source)
-        ? reviewFeedbackPresentation(source)
+        ? reviewFeedbackPresentation(source, workflow)
         : githubNotificationCommentPresentation({
             author: {
               label: source.author!.login,

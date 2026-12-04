@@ -1,3 +1,4 @@
+import { reviewBaselineSchema } from './review-baseline.ts';
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 
@@ -40,6 +41,7 @@ const recordSchema = Type.Object(
     generation: Type.Integer({ minimum: 1 }),
     anchorMs: Type.Number(),
     removed: Type.Boolean(),
+    reviewBaseline: Type.Optional(reviewBaselineSchema),
     retired: Type.Optional(
       Type.Object(
         {

@@ -1,3 +1,5 @@
+import { reviewBaseline } from './review-baseline.ts';
+import { reviewAutomationId } from './review-jobs.ts';
 import { bindAgentStore, listAgentStores } from '../storage/backend.ts';
 import type { SqliteInstallation } from '../storage/storage-lifecycle.ts';
 import { realpath } from 'node:fs/promises';
@@ -260,6 +262,7 @@ export default class AutomationService {
           applicable: declared?.runtimes.includes('openclaw') ?? true,
           nativeId: record?.nativeId ?? null,
           nativeEnabled: native?.enabled ?? null,
+          ...(record?.reviewBaseline && { reviewBaseline: record.reviewBaseline }),
           routing:
             native?.sessionTarget ??
             (declared && automationThreadSelection(declared, 'openclaw')
@@ -304,6 +307,27 @@ export default class AutomationService {
     if (!this.owned(record, [native], context.agentId))
       throw new AutomationError('automation-owned-job-missing');
     return { context, record, native };
+  }
+
+  async reviewRequestBaseline(manifest: AgentManifest, workspace: string, login: string) {
+    const { store } = await this.scope(manifest, workspace);
+    const ledger = await store.read();
+    const record = ledger.records.find(
+      (entry) =>
+        entry.id === reviewAutomationId && !entry.removed && !entry.retired && entry.nativeId,
+    );
+    if (!record) throw new AutomationError('review-request-activation-required');
+    const baseline = reviewBaseline(
+      login,
+      record.reviewBaseline,
+      (this.dependencies.now ?? Date.now)(),
+      'upgrade',
+    );
+    if (baseline !== record.reviewBaseline) {
+      record.reviewBaseline = baseline;
+      await store.write(ledger);
+    }
+    return baseline.at;
   }
 
   async occurrenceStartedAt(
@@ -1304,6 +1328,7 @@ export default class AutomationService {
             retainedOneShot(before)
           )
             desired.enabled = false;
+          const activationAt = (this.dependencies.now ?? Date.now)();
           const patch = automationPatch(before, desired);
           const changed = Object.keys(patch).length > 0;
           if (changed)
@@ -1316,6 +1341,18 @@ export default class AutomationService {
               patch,
               nativeAutomationHash(desired),
             );
+          if (
+            job.id === reviewAutomationId &&
+            native.enabled &&
+            typeof manifest.github?.username === 'string'
+          ) {
+            record.reviewBaseline = reviewBaseline(
+              manifest.github.username,
+              before.enabled ? record.reviewBaseline : undefined,
+              activationAt,
+              before.enabled ? 'upgrade' : 'activation',
+            );
+          }
           record.nativeHash = nativeAutomationHash(native);
           record.projectionTimezone = context.timezone;
           record.removed = false;

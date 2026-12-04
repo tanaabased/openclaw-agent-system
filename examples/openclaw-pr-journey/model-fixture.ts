@@ -371,7 +371,9 @@ function respond(
           reason: 'Check the disposable cleanup note and its collaborator change.',
         },
       });
-    return { content: String(result('review-prepare')?.status ?? next.status) };
+    return {
+      content: String(result('review-prepare')?.presentation ?? next.presentation ?? next.status),
+    };
   }
   if (options.independentReview && currentFacts(messages, false).stage === 'review') {
     const source = currentFacts(messages).feedback;
@@ -432,7 +434,7 @@ function respond(
             }
           : {
               event: 'REQUEST_CHANGES',
-              body: '@tanaabot Please address the inline finding on this PR.',
+              body: '@tanaabot Please address both inline findings on this PR.',
               comments: [
                 {
                   path,
@@ -440,11 +442,19 @@ function respond(
                   side: 'RIGHT',
                   body: 'Document that feedback changes stay on the original PR.',
                 },
+                {
+                  path:
+                    'collaborator-' + new URL(evidence.source).pathname.split('/').at(-1) + '.txt',
+                  line: 1,
+                  side: 'RIGHT',
+                  body: 'Preserve this collaborator edit when pushing the repair.',
+                },
               ],
             },
       });
     assert.ok(['published', 'reconciled'].includes(String(published.status)));
-    return { content: String(published.url) };
+    assert.equal(typeof published.presentation, 'string');
+    return { content: String(published.presentation) };
   }
   if (options.inspectDiscovery && prompt.includes('Inspect saved discovery for ')) {
     const target =

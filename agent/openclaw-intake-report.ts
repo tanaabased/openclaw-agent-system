@@ -1,3 +1,4 @@
+import { isIssueTask, missingIssueRecoveryTargets } from './tasks/task-admission.ts';
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 
 import { intakeRemediation, type IntakeState } from '../channels/github/intake/record-store.ts';
@@ -40,13 +41,14 @@ export default function openclawIntakeReport(input: {
 }) {
   const { state, intake, observation } = input;
   const storage = dispatchStorageNotice(state);
-  const active = state.records.filter((record) => !record.retirement && !record.reset);
-  const retiring = state.records.filter(
+  const issues = state.records.filter(isIssueTask);
+  const active = issues.filter((record) => !record.retirement && !record.reset);
+  const retiring = issues.filter(
     (record) => record.retirement && !record.reset && !awaitingReassignment(record),
   );
-  const retained = state.records.filter(awaitingReassignment);
+  const retained = issues.filter(awaitingReassignment);
   const retirementPending = retiring.length;
-  const retirementNotices = state.records
+  const retirementNotices = issues
     .filter((record) => !record.reset && record.retirement?.code && !awaitingReassignment(record))
     .map((record) => {
       const code = record.retirement!.code!;
@@ -70,7 +72,9 @@ export default function openclawIntakeReport(input: {
   const started = managing.filter((record) => record.intakeReportedAt === undefined).slice(0, 12);
   const pending =
     intake && observation.status === 'ready' ? pendingAssignments(state, intake).length : undefined;
+  const missingTargets = intake ? missingIssueRecoveryTargets(active, intake.records) : [];
   const failures = [
+    ...missingTargets,
     ...(state.isolatedRecords ?? []).map(({ id, code }) => ({ id, code })),
     ...(storage.level !== 'normal' ? [{ id: 'storage', code: storage.key }] : []),
     ...retirementNotices
@@ -98,6 +102,11 @@ export default function openclawIntakeReport(input: {
       .map((record) => ({ id: record.id, code: record.blocker! })),
   ].sort((a, b) => (a.id + a.code).localeCompare(b.id + b.code));
   const problems = failures.map(({ id, code }) => id + ':' + code);
+  const visibleFailures = failures.filter(
+    ({ id, code }) =>
+      code !== 'dispatch-recovery-target-missing' ||
+      !state.intakeReport?.problems.includes(id + ':' + code),
+  );
   const recovered = (state.intakeReport?.problems ?? []).filter((problem) => {
     if (problems.includes(problem)) return false;
     const id = problem.slice(0, problem.indexOf(':'));
@@ -106,7 +115,7 @@ export default function openclawIntakeReport(input: {
     if (id.startsWith('deferred-')) return true;
     if (id.startsWith('feedback-'))
       return Boolean(active.find((record) => record.id === id.slice(9) && !record.feedback?.code));
-    const retired = state.records.find((entry) => entry.id === id && entry.retirement);
+    const retired = issues.find((entry) => entry.id === id && entry.retirement);
     if (retired)
       return (
         !retired.retirement?.code || retirementNotice(retired.retirement.code)?.severity === 'info'
@@ -128,9 +137,9 @@ export default function openclawIntakeReport(input: {
       (Boolean(state.intakeReport) || problems.length > 0 || Boolean(pending)));
   const automationNotice = intakeAutomationNotice(observation.code ?? '');
   const title =
-    automationNotice && failures.length === 1
+    automationNotice && visibleFailures.length === 1
       ? `${automationNotice.emoji} ${automationNotice.title}`
-      : failures.length
+      : visibleFailures.length
         ? observation.status === 'blocked'
           ? '⚠️ Intake needs attention'
           : '⚠️ Intake checked — some items need attention'
@@ -140,9 +149,7 @@ export default function openclawIntakeReport(input: {
             ? `📥 Intake complete — ${delivered.length} feedback item${delivered.length === 1 ? '' : 's'} delivered to chats`
             : recovered.length
               ? recovered.some((problem) =>
-                  state.records.some(
-                    (record) => problem.startsWith(record.id + ':') && record.retirement,
-                  ),
+                  issues.some((record) => problem.startsWith(record.id + ':') && record.retirement),
                 )
                 ? '📥 Retirement blocker cleared'
                 : '📥 Intake resumed'
@@ -183,8 +190,17 @@ export default function openclawIntakeReport(input: {
       );
   }
   if (delivered.length) lines.push('');
-  for (const failure of failures.slice(0, 12)) {
+  for (const failure of visibleFailures.slice(0, 12)) {
     if (failure.id === 'storage') continue;
+    if (failure.code === 'dispatch-recovery-target-missing') {
+      const warning = workflowRecovery(failure.code)!;
+      lines.push(
+        `- **Recovery item:** ${inlineCode(failure.id)}`,
+        `  **What happened:** ${warning.summary}`,
+        `  **Action:** ${warning.next}`,
+      );
+      continue;
+    }
     const notice = intakeAutomationNotice(failure.code);
     if (failure.id === 'intake' && notice) {
       lines.push(
@@ -286,7 +302,7 @@ export default function openclawIntakeReport(input: {
       `  **What happened:** ${notice.summary}`,
       `  **Next step:** ${notice.next}`,
     );
-  if (failures.length) lines.push('');
+  if (visibleFailures.length) lines.push('');
   if (recovered.length)
     lines.push(
       'The earlier intake condition has cleared: ' +

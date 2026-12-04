@@ -22,14 +22,17 @@ describe('agent/tasks/review native first review', () => {
   let reviews: GitHubPullRequestReview[];
   let writes: number;
   let authorized: boolean;
+  let requestAt: number;
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
     const pr = fixturePullRequest(f.fixture);
+    f.fixture.item.title = 'Cloud Canon skill exclusions';
     pr.draft = false;
     ci = { head: pr.headSha, state: 'running', passing: false };
     reviews = [];
     writes = 0;
     authorized = true;
+    requestAt = Date.parse('2020-01-01T00:00:00Z');
     await writeFile(
       join(f.workspace, 'agent.yaml'),
       JSON.stringify({
@@ -45,7 +48,11 @@ describe('agent/tasks/review native first review', () => {
       threadId: 'review-coordinator',
       native: f.deps.native,
       git: f.deps.git,
-      activation: async () => ({ threadId: 'review-coordinator', nativeId: 'native-intake' }),
+      activation: async () => ({
+        threadId: 'review-coordinator',
+        nativeId: 'native-intake',
+        baseline: async () => 0,
+      }),
       claimClient: {
         verify: async () => {},
         list: async () => [],
@@ -92,7 +99,7 @@ describe('agent/tasks/review native first review', () => {
             nodeId: 'E_review',
             databaseId: 33,
             event: authorized ? 'review_requested' : 'review_request_removed',
-            createdAt: '2020-01-01T00:00:00Z',
+            createdAt: new Date(requestAt).toISOString(),
             requester: account,
             reviewer: account,
           }),
@@ -102,7 +109,7 @@ describe('agent/tasks/review native first review', () => {
                   nodeId: 'E_review',
                   databaseId: 33,
                   event: 'review_requested',
-                  createdAt: '2020-01-01T00:00:00Z',
+                  createdAt: new Date(requestAt).toISOString(),
                   requester: account,
                   reviewer: account,
                 }
@@ -132,11 +139,29 @@ describe('agent/tasks/review native first review', () => {
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
 
+  it('should admit only review events strictly after activation even on a delayed first scan', async () => {
+    const at = requestAt + 1000;
+    deps.activation = async () => ({
+      threadId: 'review-coordinator',
+      nativeId: 'native-intake',
+      baseline: async () => at,
+    });
+    for (const offset of [-1, 0, 1]) {
+      requestAt = at + offset;
+      const result = await call('scan');
+      assert.equal('admitted' in result && result.admitted, offset > 0 ? 1 : 0);
+    }
+    const again = await call('scan');
+    assert.equal('admitted' in again && again.admitted, 0);
+  });
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');
     assert.equal((await call('scan')).status, 'observed');
-    assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
+    const waiting = await call('next', { projects: f.projects });
+    assert.equal(waiting.status, 'unchanged');
+    assert.ok('presentation' in waiting && String(waiting.presentation).includes('Waiting for CI'));
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
     assert.equal(writes, 0);
     ci.state = 'settled';
@@ -146,6 +171,11 @@ describe('agent/tasks/review native first review', () => {
       assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
     });
     assert.equal(prepared.status, 'prepared');
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const request = (await journal.read()).records[0]!.request!;
+    assert.equal(request.title, '#3: REVIEW CLOUD CANON SKILL EXCLUSIONS');
+    assert.ok(request.prompt.includes('[@receiver](https://github.com/receiver)'));
+    assert.ok(request.prompt.includes('owner/repo#3 · Cloud Canon skill exclusions'));
     assert.equal((await call('reconcile', { target })).status, 'creation-uncertain');
     f.created();
     const context = await call('context', {}, 'issue-thread');
@@ -164,9 +194,13 @@ describe('agent/tasks/review native first review', () => {
     );
     assert.equal(result.status, 'published');
     assert.equal(writes, 1);
-    assert.equal((await call('reconcile', {}, 'issue-thread')).status, 'reconciled');
+    const recovered = await call('reconcile', {}, 'issue-thread');
+    assert.equal(recovered.status, 'reconciled');
+    assert.ok('presentation' in result && typeof result.presentation === 'string');
+    assert.ok(result.presentation.includes('@operator Fix the demonstrated failed assertion.'));
+    assert.ok(result.presentation.includes(target + '#pullrequestreview-81'));
+    assert.ok('presentation' in recovered && recovered.presentation === result.presentation);
     assert.equal(writes, 1);
-    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const { records } = await journal.read();
     assert.equal(records.length, 1);
     assert.equal(records[0]?.threadId, 'issue-thread');

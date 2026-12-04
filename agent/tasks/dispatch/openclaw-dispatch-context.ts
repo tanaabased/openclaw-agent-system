@@ -98,6 +98,7 @@ export interface OpenClawTaskDependencies {
     authority: DispatchAuthority,
   ): Promise<number | undefined>;
   reviewOccurrence?: OpenClawTaskDependencies['occurrenceStartedAt'];
+  reviewBaseline?(manifest: AgentManifest, workspace: string, login: string): Promise<number>;
   claimStore?: AssignmentClaimStore;
   claims?: OpenClawAssignmentClaims;
   config(): OpenClawConfig;

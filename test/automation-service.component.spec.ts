@@ -61,6 +61,39 @@ describe('agent/automation-service', () => {
   let afterWriteFailure: boolean;
   let loaded: boolean;
   let manifestDigest: string;
+  it('should keep the first upgraded review cutoff across concurrent readers and restarts', async () => {
+    const { store } = await service.scope(manifest, root);
+    const ledger = await store.read();
+    const id = 'github-review-request';
+    ledger.records.push({
+      id,
+      marker: store.marker(id),
+      nativeId: 'review-schedule',
+      hash: 'a'.repeat(64),
+      triggerHash: 'b'.repeat(64),
+      generation: 1,
+      anchorMs: now - 5000,
+      removed: false,
+    });
+    await store.write(ledger);
+    const first = now;
+    const reads = await Promise.allSettled([
+      service.reviewRequestBaseline(manifest, root, 'receiver'),
+      service.reviewRequestBaseline(manifest, root, 'receiver'),
+    ]);
+    assert.ok(reads.some((result) => result.status === 'fulfilled' && result.value === first));
+    for (const result of reads)
+      if (result.status === 'rejected') assert.equal(result.reason.code, 'automation-journal-busy');
+    now += 2000;
+    const restarted = new AutomationService(service.dependencies);
+    assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'RECEIVER'), first);
+    assert.deepEqual((await store.read()).records[0]?.reviewBaseline, {
+      login: 'receiver',
+      source: 'upgrade',
+      at: first,
+    });
+    assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'another-account'), now);
+  });
   it('should inject the installed prompt and reject stale, changed and cross-session bindings', async () => {
     manifest.automations = jobs([
       {

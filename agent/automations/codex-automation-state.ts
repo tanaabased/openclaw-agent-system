@@ -46,6 +46,7 @@ export interface SavedAutomation {
   id: string;
   definition: NativeAutomation;
   cwds?: string[];
+  createdActiveAt?: number;
 }
 const savedCommon = {
   version: Type.Literal(1),
@@ -84,7 +85,11 @@ const savedSchema = Type.Union([
 ]);
 
 /** normalize recorded native settings; a view acknowledgment is not a snapshot. */
-export function parseSavedAutomation(contents: string, id: string): SavedAutomation {
+export function parseSavedAutomation(
+  contents: string,
+  id: string,
+  includeActivationTime = false,
+): SavedAutomation {
   let value: unknown;
   try {
     value = parse(contents);
@@ -103,6 +108,12 @@ export function parseSavedAutomation(contents: string, id: string): SavedAutomat
   };
   return {
     id,
+    ...(includeActivationTime &&
+      value.kind === 'heartbeat' &&
+      value.status === 'ACTIVE' &&
+      value.created_at === value.updated_at &&
+      Number.isSafeInteger(value.created_at) &&
+      value.created_at > 0 && { createdActiveAt: value.created_at }),
     ...(value.kind === 'cron' ? { cwds: value.cwds } : {}),
     definition:
       value.kind === 'cron'
@@ -206,7 +217,7 @@ async function readSavedAutomations(
         !claimsAutomation(contents, options.selection.marker)
       )
         continue;
-      const saved = parseSavedAutomation(contents, entry.name);
+      const saved = parseSavedAutomation(contents, entry.name, Boolean(options.selection));
       if (saved.cwds)
         saved.cwds = await Promise.all(saved.cwds.map((cwd) => realpath(cwd).catch(() => cwd)));
       result.push(saved);

@@ -1,3 +1,4 @@
+import { publishedReview } from '../presentation/review.ts';
 import { Value } from 'typebox/value';
 
 import { automationHash } from '../../../agent/automation-hash.ts';
@@ -117,12 +118,12 @@ export default function reviewPublisher(
           .sort();
         if (JSON.stringify(expected) !== JSON.stringify(actual))
           throw new Error('review-reconciliation-conflict');
-        return review;
+        return { ...review, presentation: publishedReview(review, comments) };
       };
       return {
         client: {
           findOwnIssueComment: async (_owner, _name, _number, marker) => {
-            let found: GitHubPullRequestReview | undefined;
+            let found: Awaited<ReturnType<typeof verify>> | undefined;
             for (let page = 1; ;) {
               const result = await client.reviews.listReviews(owner, name, number, page);
               for (const review of result.values) {

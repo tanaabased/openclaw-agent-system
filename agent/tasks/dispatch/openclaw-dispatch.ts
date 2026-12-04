@@ -1,3 +1,4 @@
+import { hasIssueTarget } from '../task-admission.ts';
 import openClawReview from '../review/openclaw-review.ts';
 import openClawResponse from '../response/openclaw-response.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
@@ -838,12 +839,13 @@ export default class OpenClawDispatch {
       }
     }
     const snapshot = await current.journal.read();
+    const issueRecords = snapshot.records.filter(hasIssueTarget(current.admitted.records));
     const discoverFeedback =
       input.action === 'next' &&
       !caller.jobId &&
       (!snapshot.discoveryCheckedAt ||
         Date.now() - snapshot.discoveryCheckedAt > 120000 ||
-        snapshot.records.some(
+        issueRecords.some(
           (record) =>
             !record.supersededBy &&
             !record.retirement &&
@@ -872,7 +874,7 @@ export default class OpenClawDispatch {
     const scans = discoverFeedback
       ? await scanOpenClawFeedback({
           service: this,
-          state: snapshot,
+          state: { ...snapshot, records: issueRecords },
           manifest,
           workspace: current.workspace,
           sourceThreadId,

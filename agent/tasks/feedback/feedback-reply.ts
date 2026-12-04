@@ -22,7 +22,9 @@ import ReplyStore, { type ReplyBinding, type ReplyDraft } from './reply-store.ts
 import readReplyTarget, {
   feedbackTarget,
   feedbackReplyTarget,
+  matchesReplyTarget,
   replyLocator,
+  replyTargetIdentity,
   verifyReplyDestination,
   type ReplyTarget,
 } from './reply-target.ts';
@@ -362,7 +364,7 @@ async function runFeedbackReply(
     });
     const validate = async (record: ReplyDraft) => {
       await deps.assertCurrent();
-      if (record.target !== JSON.stringify(target)) throw new Error('reply-source-changed');
+      if (!matchesReplyTarget(record.target, target)) throw new Error('reply-source-changed');
       if (
         record.authorNodeId !== deps.provider.identity.nodeId ||
         record.authorLogin !== deps.provider.identity.login
@@ -458,7 +460,13 @@ async function runFeedbackReply(
                 ownerId: managed?.ownerId,
                 facts: statusUpdateIdentity(input.update),
               })
-            : automationHash({ scope: store.scope, target, ownerId, privateText, outcome }));
+            : automationHash({
+                scope: store.scope,
+                target: replyTargetIdentity(target),
+                ownerId,
+                privateText,
+                outcome,
+              }));
       draft ??= drafts.find((entry) => entry.id === id);
       if (draft?.attempted || draft?.receipt) {
         await validate(draft);
@@ -472,7 +480,7 @@ async function runFeedbackReply(
       }
       if (draft) {
         if (
-          draft.target !== JSON.stringify(target) ||
+          !matchesReplyTarget(draft.target, target) ||
           (!purpose && (draft.privateText !== privateText || draft.outcome !== outcome))
         )
           throw new Error('reply-draft-conflict');
@@ -609,7 +617,7 @@ async function runFeedbackReply(
         return;
       }
       const current = await readReplyTarget(deps.provider, url);
-      if (JSON.stringify(current) !== record.target) throw new Error('reply-source-changed');
+      if (!matchesReplyTarget(record.target, current)) throw new Error('reply-source-changed');
       const freshOwner = await deps.managed(
         current,
         purpose,
