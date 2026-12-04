@@ -289,7 +289,7 @@ cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
 node --import tsx "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/wait-review.mts" "$number" APPROVED > "$TMPDIR/notification-approval.json"
 jq -e --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile repair "$TMPDIR/notification-feedback.json" '.id != $first[0].id and .commit_id != $first[0].commit_id and .commit_id == $repair[0].delivery.pushedHead' "$TMPDIR/notification-approval.json"
-node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile approval "$TMPDIR/notification-approval.json" --slurpfile author "$TMPDIR/notification-feedback.json" '[.[].records[] | select(.reviewAdmission.issue.number == $pr)] | length == 1 and .[0].sessionCreation.verified and .[0].threadId != $author[0].threadId and .[0].worktree == null and .[0].reviewPublication.receipt.nodeId == $approval[0].node_id'
+node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile approval "$TMPDIR/notification-approval.json" --slurpfile author "$TMPDIR/notification-feedback.json" '[.[].records[] | select(.reviewAdmission.issue.number == $pr)] | length == 1 and .[0].sessionCreation.verified and .[0].threadId != $author[0].threadId and .[0].worktree == null and .[0].intakeReportedAt == null and all(.[0].nativeTurns[]?; .role != "assessment") and .[0].reviewPublication.receipt.nodeId == $approval[0].node_id'
 
 ```
 

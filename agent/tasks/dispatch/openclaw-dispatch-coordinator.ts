@@ -1,3 +1,4 @@
+import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
 import { workflowFeedbackAccepting } from '../../../channels/github/feedback-policy.ts';
@@ -189,8 +190,10 @@ export default class OpenClawDispatchCoordinator {
     const previousCodes = new Map(
       state.records.map((record) => [record.id, record.feedback?.code]),
     );
+    const issues = state.records.filter(hasIssueTarget(current.admitted.records));
+    const issueState = { ...state, records: issues };
     let scans: OpenClawFeedbackScan[] = [];
-    if (openClawFeedbackRecords(state).length) {
+    if (openClawFeedbackRecords(issueState).length) {
       const sourceThreadId = await budget.read('coordinator-binding', () =>
         this.context.dependencies.coordinator(manifest, current.workspace),
       );
@@ -200,7 +203,7 @@ export default class OpenClawDispatchCoordinator {
           scope: (...args) => this.context.scope(...args),
           validate: this.validate,
         },
-        state,
+        state: issueState,
         manifest,
         workspace: current.workspace,
         sourceThreadId,
@@ -212,7 +215,7 @@ export default class OpenClawDispatchCoordinator {
     }
     applyOpenClawFeedbackScans(state.records, scans);
     const feedbackAt = budget.clock();
-    const owners = state.records.filter(
+    const owners = issues.filter(
       (r) => !r.retirement && !r.reset && r.sessionCreation?.verified && r.threadId,
     );
     const more = Boolean(
@@ -248,7 +251,7 @@ export default class OpenClawDispatchCoordinator {
       false,
       'dispatch-commit',
     );
-    const feedbackPending = state.records.some(
+    const feedbackPending = issues.some(
       (record) =>
         !record.reset &&
         !record.supersededBy &&
@@ -264,7 +267,7 @@ export default class OpenClawDispatchCoordinator {
               !event.policyHeld),
         ),
     );
-    const recoverable = state.records.some(
+    const recoverable = issues.some(
       (record) =>
         !record.retirement &&
         !record.reset &&
@@ -289,18 +292,18 @@ export default class OpenClawDispatchCoordinator {
             intake.evidence?.projectWork?.pickup?.issueNodeId,
           ).available > 0,
       );
-    const announcementPending = state.records.some(
+    const announcementPending = issues.some(
       (record) =>
         announcementRecoveryAction(record, (this.context.dependencies.now ?? Date.now)()) ===
         'check',
     );
-    const workPending = state.records.some(
+    const workPending = issues.some(
       (record) => !record.reset && !record.supersededBy && openClawWorkSlot(record),
     );
     const actionable =
       announcementPending || feedbackPending || recoverable || workPending || pending;
     const code =
-      state.records.find((record) => !record.retirement && !record.reset && record.feedback?.code)
+      issues.find((record) => !record.retirement && !record.reset && record.feedback?.code)
         ?.feedback?.code ??
       lifecycleFailure ??
       intakeFailure;
@@ -396,8 +399,10 @@ export default class OpenClawDispatchCoordinator {
       sourceThreadId,
       now,
     } = tx;
+    const hasTarget = hasIssueTarget(current.admitted.records);
+    const issues = () => state.records.filter(hasTarget);
     let policyObserved = false;
-    for (const record of state.records) {
+    for (const record of issues()) {
       if (record.reset || !record.feedback) continue;
       const enabled = record.feedback.admission?.enabled;
       const observedAt = record.feedback.admission?.observedAt;
@@ -407,7 +412,7 @@ export default class OpenClawDispatchCoordinator {
         observedAt !== record.feedback.admission?.observedAt;
     }
     if (policyObserved) await save();
-    for (const record of state.records) {
+    for (const record of issues()) {
       if (
         record.retirement ||
         record.reset ||
@@ -459,7 +464,7 @@ export default class OpenClawDispatchCoordinator {
         await save();
       }
     }
-    const unfinished = state.records.flatMap((record) =>
+    const unfinished = issues().flatMap((record) =>
       (record.feedback?.events ?? [])
         .filter((event) => event.turn && !event.turn.inactive && event.phase !== 'delivered')
         .map((event) => ({ record, event })),
@@ -475,7 +480,7 @@ export default class OpenClawDispatchCoordinator {
         save,
         { ...authority, signal },
       );
-    for (const owner of state.records) {
+    for (const owner of issues()) {
       const receipts = new Set([
         ...(owner.announcement?.receipt ? [owner.announcement.receipt.nodeId] : []),
       ]);
@@ -486,7 +491,7 @@ export default class OpenClawDispatchCoordinator {
         }
     }
     await save();
-    const queued = state.records
+    const queued = issues()
       .filter((record) => !record.reset && !record.supersededBy)
       .flatMap((record) =>
         (record.feedback?.events ?? [])
@@ -520,7 +525,7 @@ export default class OpenClawDispatchCoordinator {
         { ...authority, signal },
       );
     }
-    for (const record of state.records
+    for (const record of issues()
       .filter((entry) => !entry.retirement && announcementRecoveryAction(entry, now) === 'check')
       .slice(0, 12))
       await recoverOpenClawAnnouncement(this.context, manifest, current.workspace, record, save, {
@@ -529,7 +534,7 @@ export default class OpenClawDispatchCoordinator {
         caller,
       });
     // Resolve finished native turns before freezing this pass's available slots.
-    for (const record of state.records
+    for (const record of issues()
       .filter(
         (entry) =>
           !entry.reset &&
@@ -546,7 +551,7 @@ export default class OpenClawDispatchCoordinator {
         caller,
       });
     }
-    // Capacity follows native activity even when feedback scanning is disabled or unavailable.
+    // Both workflows share the slot limit. Observing activity does not advance a task.
     for (const record of state.records.filter(
       (entry) =>
         entry.sessionCreation?.verified &&
@@ -599,7 +604,7 @@ export default class OpenClawDispatchCoordinator {
           .sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
           .slice(0, 12)
           .map(({ id }) => id),
-        recovery: state.records
+        recovery: issues()
           .filter((record) => continuationStatus(record))
           .slice(0, current.policy.policy.maxConcurrentItems)
           .map((record) => record.id),
@@ -610,7 +615,7 @@ export default class OpenClawDispatchCoordinator {
       // Saving refreshes non-keyed arrays; use the retained pass from the new snapshot.
       pass = state.openclawPasses!.find((entry) => sameIntakeRun(entry, caller))!;
     }
-    const continuing = state.records.find(
+    const continuing = issues().find(
       (record) =>
         pass.recovery.includes(record.id) &&
         !pass.selected.includes(record.id) &&
@@ -769,6 +774,7 @@ function continuationStatus(record: OpenClawDispatchRecord) {
     !record.sessionCreation ||
     record.retirement ||
     record.feedbackReactivation ||
+    record.supersededBy ||
     record.handoff ||
     record.reset
   )

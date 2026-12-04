@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import composeResponseBlocks from '../channels/github/presentation/response-blocks.ts';
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import { automationHash } from '../agent/automation-hash.ts';
+import { admitReview, reviewKey } from '../agent/tasks/review/review-admission.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import OpenClawDispatch from '../agent/tasks/dispatch/openclaw-dispatch.ts';
@@ -14,7 +15,13 @@ import { privateStateFileLockBusyErrorCode } from '../core/private-state-file-lo
 import GitCommandError from '../tools/git/command-error.ts';
 import { RepositoryPreparationError } from '../tools/git/repository-service.ts';
 import GitWorktreeConflict from '../tools/git/worktree-conflict.ts';
-import { baseline, removeFixtureAssignment } from './github-intake-fixture.ts';
+import {
+  account,
+  baseline,
+  fixturePullRequest,
+  intakeFixture,
+  removeFixtureAssignment,
+} from './github-intake-fixture.ts';
 import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 
 describe('agent/openclaw dispatch', () => {
@@ -1053,6 +1060,117 @@ describe('agent/openclaw dispatch', () => {
       assert.equal(fixtureState.preparedWorktrees, 1);
       assert.match(comments[0]!.body, /^Assignment accepted on /u);
     });
+
+  it('should start an admitted issue beside an orphaned recovery and an independent reviewer', async () => {
+    const f = fixtureState;
+    await f.assignments(2, 3);
+    const first = await f.next();
+    await f.prepare(first);
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const originalIntakeId = (await f.record()).intakeId;
+    const pr = intakeFixture();
+    fixturePullRequest(pr);
+    const admission = admitReview({
+      scope: journal.scope,
+      workspaceDir: f.root,
+      agentId: f.manifest.agent.id,
+      identity: account,
+      repository: pr.repository,
+      item: pr.item,
+      policy: f.manifest.github!.notifications!,
+      now: baseline,
+      operator: {
+        kind: 'operator',
+        session: 'review-coordinator',
+        turn: 'review',
+        input: 'launch',
+      },
+    });
+    await journal.exclusive(async (state, save) => {
+      const orphan = state.records[0]!;
+      orphan.intakeId = automationHash('unavailable assignment');
+      orphan.intakeReportedAt = baseline;
+      const reviewer = structuredClone(orphan);
+      delete reviewer.intakeId;
+      delete reviewer.worktree;
+      delete reviewer.worktreeAttemptId;
+      reviewer.sessionCreation!.sessionId = 'review-session';
+      delete reviewer.intakeReportedAt;
+      reviewer.nativeInactive = false;
+      reviewer.id = admission.id;
+      reviewer.reviewAdmission = admission;
+      reviewer.issueKey = reviewKey(admission);
+      reviewer.sourceThreadId = 'review-coordinator';
+      reviewer.threadId = reviewer.request!.key = 'agent:receiver:review:3';
+      reviewer.request!.cwd = f.root;
+      reviewer.feedback!.events = (['queued', 'delivered'] as const).map((phase, index) => ({
+        id: automationHash(phase),
+        sourceId: 'review-comment-' + index,
+        number: admission.issue.number,
+        nodeId: admission.issue.nodeId,
+        itemType: 'pull-request',
+        source: '{}',
+        revision: automationHash('revision'),
+        createdAt: baseline,
+        phase,
+      }));
+      state.records.unshift(reviewer);
+      await save();
+    });
+    const before = await journal.read();
+    f.coordinator.runId = 'normal-pass';
+    const next = await f.service.runModel(f.manifest, f.root, f.coordinator, { action: 'next' });
+    assert.equal(next.status, 'routing-required');
+    assert.ok('target' in next && next.target === 'https://github.com/owner/repo/issues/4');
+    const prepared = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'prepare',
+      target: next.target,
+      title: 'repair',
+      assessment: { complexity: 'medium', reason: 'Bounded fixture.' },
+    });
+    assert.equal(prepared.status, 'session-created');
+    assert.equal(f.creates().length, 2);
+    const report = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'report',
+    });
+    assert.ok('response' in report);
+    assert.match(String(report.response), new RegExp(first.id));
+    assert.match(String(report.response), /owner\/repo#4/);
+    assert.doesNotMatch(String(report.response), /review-coordinator|review:3/);
+    const after = await journal.read();
+    assert.deepEqual(
+      after.records.find((r) => r.reviewAdmission),
+      before.records[0],
+    );
+    assert.equal(
+      after.records.find((r) => r.id === first.id)!.intakeId,
+      before.records[1]!.intakeId,
+    );
+    f.coordinator.runId = 'following-pass';
+    const recovery = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'next',
+    });
+    assert.equal(recovery.status, 'assessment-required');
+    assert.ok('target' in recovery && recovery.target === next.target);
+    const repeated = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'report',
+    });
+    assert.ok('response' in repeated);
+    assert.doesNotMatch(String(repeated.response), new RegExp(first.id));
+    assert.equal(f.creates().length, 2);
+    assert.equal(f.sends().length, 0);
+    await journal.exclusive(async (state, save) => {
+      state.records.find((r) => r.id === first.id)!.intakeId = originalIntakeId;
+      await save();
+    });
+    f.coordinator.runId = 'restored-admission';
+    const restored = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'next',
+    });
+    assert.equal(restored.status, 'assessment-required');
+    assert.ok('target' in restored && restored.target === 'https://github.com/owner/repo/issues/3');
+    assert.equal(f.creates().length, 2);
+  });
 
   it('should use an available slot for the next assignment after an item validation failure', async () => {
     const { items } = await fixtureState.assignments(2, 1);

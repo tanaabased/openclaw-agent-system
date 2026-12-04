@@ -30,6 +30,21 @@ const input = {
   currentTimeIso: '2026-10-12T12:00:00.000Z',
 };
 describe('agent/codex-dispatch-report', () => {
+  it('should leave independent review starts and delivered feedback to the review workflow', () => {
+    const reviewer = {
+      id: 'review',
+      threadId: 'review-chat',
+      dispatchedAt: 1,
+      effective: { status: 'verified' },
+      reviewAdmission: {},
+      feedback: { baseline: {}, events: [{ id: 'comment', phase: 'delivered' }] },
+    } as DispatchRecord;
+    const report = prepareDispatchReport({ ...input, state: { ...state, records: [reviewer] } });
+    assert.deepEqual(report.started, []);
+    assert.deepEqual(report.delivered, []);
+    assert.match(report.response, /DONT_NOTIFY/);
+  });
+
   it('should count dormant owners separately without warning or starting them', () => {
     const record = {
       id: 'held',

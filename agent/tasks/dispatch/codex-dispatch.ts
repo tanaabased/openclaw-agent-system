@@ -450,7 +450,8 @@ async function executeCodexDispatch(
       if (action === 'observe-denials') {
         // reconcile anchored refusals before selecting or reclassifying any pending operation.
         for (const record of state.records.filter(
-          (entry) => !entry.supersededBy && !entry.reset && !entry.retirement,
+          (entry) =>
+            !entry.reviewAdmission && !entry.supersededBy && !entry.reset && !entry.retirement,
         )) {
           try {
             await reconcileIntakeDenial(record, tx);

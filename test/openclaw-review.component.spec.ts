@@ -198,5 +198,28 @@ describe('OpenClaw independent review', () => {
     assert.equal((await f.record()).reviewAdmission!.head, ci.head);
     assert.equal(f.creates().length, 1);
     assert.equal((await check()).changed, false);
+
+    // With only Review Requests enabled, feedback still reaches this reviewer once.
+    delete f.manifest.github!.notifications!.issueAssignment;
+    const comment = {
+      nodeId: 'C_followup',
+      databaseId: 82,
+      author: account,
+      body: '@receiver please check the revised assertion.',
+      bodyTruncated: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    provider.listIssueComments = async () => ({ comments: [comment], truncated: false });
+    provider.getIssueComment = async () => comment;
+    const before = f.sends().length;
+    assert.equal((await check()).changed, true);
+    assert.equal((await call('next')).status, 'feedback-completed');
+    assert.equal((await call('next')).status, 'unchanged');
+    assert.equal(f.sends().length, before + 1);
+    assert.equal(
+      (await f.record()).feedback!.events.find((e) => e.sourceId === comment.nodeId)?.phase,
+      'delivered',
+    );
   });
 });

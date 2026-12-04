@@ -1,3 +1,4 @@
+import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { type default as IntakeRecordStore } from '../../../channels/github/intake/record-store.ts';
 import { githubNotificationMarkdownCode as inlineCode } from '../../../channels/github/presentation/card.ts';
@@ -73,10 +74,11 @@ export default async function reportDispatch(
       };
     }
   }
+  const issues = state.records.filter(hasIssueTarget(scan.records));
   const pendingDiscovery = Boolean(
     scan.discovery ||
     state.discoveryCycleAt ||
-    state.records.some(
+    issues.some(
       (r) =>
         !r.reset &&
         (r.feedback?.discoveryPending || Object.keys(r.feedback?.discovery ?? {}).length),
@@ -85,7 +87,7 @@ export default async function reportDispatch(
   if (pendingDiscovery || state.discoveryProgress)
     state.discoveryProgress = {
       pending: pendingDiscovery,
-      sources: state.records.filter((r) => !r.reset && r.threadId).length,
+      sources: issues.filter((r) => !r.reset && r.threadId).length,
       ...(state.discoveryProgress?.pending === pendingDiscovery
         ? { reported: state.discoveryProgress.reported }
         : {}),
