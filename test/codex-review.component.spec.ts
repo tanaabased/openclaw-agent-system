@@ -26,6 +26,7 @@ describe('agent/tasks/review native first review', () => {
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
     const pr = fixturePullRequest(f.fixture);
+    f.fixture.item.title = 'Cloud Canon skill exclusions';
     pr.draft = false;
     ci = { head: pr.headSha, state: 'running', passing: false };
     reviews = [];
@@ -158,7 +159,9 @@ describe('agent/tasks/review native first review', () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');
     assert.equal((await call('scan')).status, 'observed');
-    assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
+    const waiting = await call('next', { projects: f.projects });
+    assert.equal(waiting.status, 'unchanged');
+    assert.ok('presentation' in waiting && String(waiting.presentation).includes('Waiting for CI'));
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
     assert.equal(writes, 0);
     ci.state = 'settled';
@@ -168,6 +171,11 @@ describe('agent/tasks/review native first review', () => {
       assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
     });
     assert.equal(prepared.status, 'prepared');
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const request = (await journal.read()).records[0]!.request!;
+    assert.equal(request.title, '#3: REVIEW CLOUD CANON SKILL EXCLUSIONS');
+    assert.ok(request.prompt.includes('[@receiver](https://github.com/receiver)'));
+    assert.ok(request.prompt.includes('owner/repo#3 · Cloud Canon skill exclusions'));
     assert.equal((await call('reconcile', { target })).status, 'creation-uncertain');
     f.created();
     const context = await call('context', {}, 'issue-thread');
@@ -186,9 +194,13 @@ describe('agent/tasks/review native first review', () => {
     );
     assert.equal(result.status, 'published');
     assert.equal(writes, 1);
-    assert.equal((await call('reconcile', {}, 'issue-thread')).status, 'reconciled');
+    const recovered = await call('reconcile', {}, 'issue-thread');
+    assert.equal(recovered.status, 'reconciled');
+    assert.ok('presentation' in result && typeof result.presentation === 'string');
+    assert.ok(result.presentation.includes('@operator Fix the demonstrated failed assertion.'));
+    assert.ok(result.presentation.includes(target + '#pullrequestreview-81'));
+    assert.ok('presentation' in recovered && recovered.presentation === result.presentation);
     assert.equal(writes, 1);
-    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const { records } = await journal.read();
     assert.equal(records.length, 1);
     assert.equal(records[0]?.threadId, 'issue-thread');

@@ -223,5 +223,9 @@ export function githubResponseWorkItem(input: unknown) {
     };
   }
 
-  return { ...item, itemType: 'pull-request' as const };
+  return {
+    ...item,
+    itemType: 'pull-request' as const,
+    ...(typeof value.title === 'string' ? { title: value.title } : {}),
+  };
 }

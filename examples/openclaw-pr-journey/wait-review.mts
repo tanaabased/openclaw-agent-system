@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { callGatewayFromCli } from 'openclaw/plugin-sdk/gateway-runtime';
 import { notificationCli } from '../../scripts/refresh-notifications.ts';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'GitHub Actions only.');
@@ -22,6 +23,79 @@ while (Date.now() < deadline) {
   );
   if (reviews.length) {
     assert.equal(reviews.length, 1, 'one formal review per head');
+    const review = reviews[0];
+    const journals = execFileSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        fileURLToPath(new URL('../../scripts/review-journey-state.ts', import.meta.url)),
+        'dispatch',
+      ],
+      { encoding: 'utf8', timeout: remaining() },
+    )
+      .trim()
+      .split('\n');
+    const [record] = journals
+      .flatMap((line) => JSON.parse(line).records)
+      .filter(
+        (record) =>
+          record.reviewAdmission?.issue.number === Number(number) &&
+          record.reviewPublication?.head === head &&
+          record.reviewPublication?.draft.event ===
+            (state === 'APPROVED' ? 'APPROVE' : 'REQUEST_CHANGES'),
+      );
+    assert.ok(record?.threadId && record.reviewPublication.turnId);
+    const turn = record.reviewPublication.turnId;
+    execFileSync(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        fileURLToPath(new URL('../../scripts/wait-for-agent-run.ts', import.meta.url)),
+        turn,
+        String(remaining()),
+      ],
+      { timeout: remaining(), stdio: ['ignore', 2, 2] },
+    );
+    const history = (await callGatewayFromCli(
+      'chat.history',
+      { json: true },
+      { sessionKey: record.threadId, inputRunIds: [turn], limit: 200, maxChars: 100000 },
+      { scopes: ['operator.admin'], progress: false, sharedStateMode: 'read-only' },
+    )) as {
+      messages: Array<{
+        role: string;
+        stopReason?: string;
+        __openclaw?: { runId: string };
+        content: string | Array<{ text?: string }>;
+      }>;
+    };
+    const answers = history.messages.filter(
+      (m) => m.role === 'assistant' && m.stopReason === 'stop' && m.__openclaw?.runId === turn,
+    );
+    assert.equal(answers.length, 1);
+    const content = answers[0]!.content;
+    const visible =
+      typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('');
+    const findings = gh('api', route + '/reviews/' + review.id + '/comments');
+    assert.equal(findings.length, state === 'APPROVED' ? 0 : 2);
+    for (const value of [
+      review.html_url,
+      head,
+      review.state.replaceAll('_', ' '),
+      review.body.split('\n\n<!-- agent-system-github-publication:')[0],
+    ])
+      assert.ok(visible.includes(value), value);
+    for (const finding of findings) {
+      for (const value of [
+        finding.body,
+        finding.html_url,
+        finding.user.login,
+        finding.path + ':' + finding.original_line,
+      ])
+        assert.ok(visible.includes(value), value);
+    }
     process.stdout.write(JSON.stringify(reviews[0]) + '\n');
     break;
   }

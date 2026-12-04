@@ -43,7 +43,7 @@ export default async function openClawReviewCheck(
     throw new Error('review-account-mismatch');
   await current.store.identities.resolve(policy, client, 'review');
   if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
-  const obstacles = await discoverReviews(
+  const { obstacles } = await discoverReviews(
     client,
     policy,
     { scope, workspaceDir: workspace, agentId: manifest.agent.id },

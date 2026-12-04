@@ -18,7 +18,7 @@ export interface GitHubNotificationCommentEventProjection {
 export interface GitHubCommentCardInput {
   body: string;
   author?: { label: string; url: string };
-  label: 'Comment' | 'Reply' | 'Review comment' | 'Plan assessment' | 'PR announcement';
+  label: 'Comment' | 'Reply' | 'Finding' | 'Review comment' | 'Plan assessment' | 'PR announcement';
   connector: 'from' | 'by';
   publication: { url: string } | { draft: true };
 }
@@ -26,7 +26,10 @@ export interface GitHubCommentCardInput {
 /** decorate local prose, then wrap it once; only confirmed sources receive a comment link. */
 export function githubCommentCard(
   input: GitHubCommentCardInput,
-  { style = 'quoted' }: { style?: 'quoted' | 'unquoted' } = {},
+  {
+    style = 'quoted',
+    verbatim = false,
+  }: { style?: 'quoted' | 'unquoted'; verbatim?: boolean } = {},
 ): string {
   return safePresentation(
     () => {
@@ -37,7 +40,7 @@ export function githubCommentCard(
       const author = input.author
         ? `[@${githubNotificationMarkdownText(input.author.label)}](${input.author.url})`
         : 'author unavailable';
-      const body = mentionLinks(input.body).replace(/\r\n|\r/gu, '\n');
+      const body = (verbatim ? input.body : mentionLinks(input.body)).replace(/\r\n|\r/gu, '\n');
       const card = `${body}\n\n&nbsp;  \n*${label} ${input.connector} ${author}*`;
       return style === 'quoted' ? githubNotificationQuote(card) : card;
     },

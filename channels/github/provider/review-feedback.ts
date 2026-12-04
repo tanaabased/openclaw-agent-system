@@ -249,7 +249,10 @@ function reviewDiffPreview(finding: GitHubPullRequestReviewComment): string {
   ].join('\n\n');
 }
 
-export function reviewFeedbackPresentation(comment: GitHubReviewFeedback): string {
+export function reviewFeedbackPresentation(
+  comment: GitHubReviewFeedback,
+  workflow: 'issue-assignment' | 'review-request' = 'issue-assignment',
+): string {
   const { review, receipt } = comment.feedback;
   const context = reviewFeedbackContext(comment);
   const sourceUrl = receipt.kind === 'review' ? review.url : context.findings[0]!.url;
@@ -274,6 +277,9 @@ export function reviewFeedbackPresentation(comment: GitHubReviewFeedback): strin
       connector: 'from',
       publication: { url: sourceUrl },
     },
-    { style: 'unquoted' },
+    {
+      style:
+        workflow === 'review-request' && receipt.kind === 'review-comment' ? 'quoted' : 'unquoted',
+    },
   );
 }

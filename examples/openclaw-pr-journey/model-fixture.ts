@@ -29,7 +29,6 @@ const dispatchStages = [
   'context',
   'result',
   'report',
-  'review-launch',
   'review-scan',
   'review-next',
   'review-prepare',
@@ -342,23 +341,15 @@ function respond(
   };
   const dispatch = (stage: string, args: unknown) =>
     call(retryStage(stage, attempts.get(stage) ?? 0), 'agent_system_dispatch', args);
-  const launchReview = prompt.includes('Launch the disposable PR review: ');
   const scanReviews = prompt.includes('Use agent_system_dispatch action review. Call scan');
-  if (options.independentReview && (launchReview || scanReviews)) {
-    if (scanReviews && !result('review-scan'))
+  if (options.independentReview && scanReviews) {
+    if (!result('review-scan'))
       return dispatch('review-scan', { action: 'review', operation: 'scan' });
     // Only the disposable PR created by this runner may receive a fixture review.
     const receipt = JSON.parse(readFileSync(join(tmpdir(), 'notification-delivery.json'), 'utf8'));
     const target =
       'https://github.com/tanaabased/big-test-bucket/pull/' +
       receipt.delivery.pullRequest.pullRequestNumber;
-    if (launchReview) {
-      assert.ok(prompt.includes('Launch the disposable PR review: ' + target));
-      const launched = result('review-launch');
-      if (!launched)
-        return dispatch('review-launch', { action: 'review', operation: 'launch', target });
-      assert.equal(launched.status, 'admitted');
-    }
     const next = result('review-next');
     if (!next) return dispatch('review-next', { action: 'review', operation: 'next', target });
     if (next.status === 'routing-required' && !result('review-prepare'))
@@ -371,7 +362,9 @@ function respond(
           reason: 'Check the disposable cleanup note and its collaborator change.',
         },
       });
-    return { content: String(result('review-prepare')?.status ?? next.status) };
+    return {
+      content: String(result('review-prepare')?.presentation ?? next.presentation ?? next.status),
+    };
   }
   if (options.independentReview && currentFacts(messages, false).stage === 'review') {
     const source = currentFacts(messages).feedback;
@@ -432,7 +425,7 @@ function respond(
             }
           : {
               event: 'REQUEST_CHANGES',
-              body: '@tanaabot Please address the inline finding on this PR.',
+              body: '@tanaabot Please address both inline findings on this PR.',
               comments: [
                 {
                   path,
@@ -440,11 +433,19 @@ function respond(
                   side: 'RIGHT',
                   body: 'Document that feedback changes stay on the original PR.',
                 },
+                {
+                  path:
+                    'collaborator-' + new URL(evidence.source).pathname.split('/').at(-1) + '.txt',
+                  line: 1,
+                  side: 'RIGHT',
+                  body: 'Preserve this collaborator edit when pushing the repair.',
+                },
               ],
             },
       });
     assert.ok(['published', 'reconciled'].includes(String(published.status)));
-    return { content: String(published.url) };
+    assert.equal(typeof published.presentation, 'string');
+    return { content: String(published.presentation) };
   }
   if (options.inspectDiscovery && prompt.includes('Inspect saved discovery for ')) {
     const target =

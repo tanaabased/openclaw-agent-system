@@ -6,7 +6,7 @@ publish a reply. Verify that another scan repeats none of the completed actions.
 
 ## What Belongs Here
 
-- Launch an independent GitHub-only review, address its inline finding, and verify approval on the repaired revision in the same reviewer chat.
+- Request an independent review, follow both inline findings and the threaded reply, and verify approval of the repaired revision in the original reviewer chat.
 - Preserve a real collaborator commit while pushing approved feedback to the same PR.
 
 - An initial question shown in chat and on GitHub, followed by an approved answer entering Work without rewriting the assessment or requiring another handoff.
@@ -226,10 +226,9 @@ cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
 branch=$(jq -er .delivery.binding.branch "$TMPDIR/notification-delivery.json")
 openclaw agent-system tool gh -- api --method PUT "repos/tanaabased/big-test-bucket/contents/collaborator-$number.txt" -f message="preserve disposable collaborator evidence" -f branch="$branch" -f content=Q29sbGFib3JhdG9yIHdvcmsuCg== > "$TMPDIR/notification-collaborator.json"
-target="https://github.com/tanaabased/big-test-bucket/pull/$number"
-params=$(jq -nc --arg target "$target" '{sessionKey:"agent:notifications-emori:manual-review",agentId:"notifications-emori",message:("Launch the disposable PR review: " + $target),deliver:false,idempotencyKey:"notification-review-launch"}')
-node --input-type=module -e 'import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime"; console.log(JSON.stringify(await callGatewayFromCli("chat.send", {json:true}, JSON.parse(process.argv[1]), {scopes:["operator.admin"],progress:false,sharedStateMode:"read-only"})));' "$params" | jq -es --arg expected "notification-review-launch" -f "$GITHUB_WORKSPACE/scripts/assert-chat-send.jq"
-node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" notification-review-launch 600000
+cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
+openclaw agent-system tool gh -- api --method POST "repos/tanaabased/big-test-bucket/pulls/$number/requested_reviewers" -F 'reviewers[]=emoriwan' | jq -e 'any(.requested_reviewers[]; .login == "emoriwan")'
+cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 node --import tsx "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/wait-review.mts" "$number" CHANGES_REQUESTED > "$TMPDIR/notification-feedback-source.json"
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
 run_id=$(node --import tsx "$GITHUB_WORKSPACE/scripts/refresh-notifications.ts" --repository tanaabased/big-test-bucket --kind issue --number "$(jq -er .number "$TMPDIR/notification-issue.json")")
@@ -270,7 +269,7 @@ cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
 number=$(jq -er .feedback.events[1].number "$TMPDIR/notification-feedback.json")
 openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/pulls/$number/comments" > "$TMPDIR/notification-feedback-replies.json"
 node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" replies | jq -s '[.[] | .]' > "$TMPDIR/notification-reply-drafts.json"
-node --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; const read=n=>JSON.parse(readFileSync(process.env.TMPDIR+"/notification-"+n+".json","utf8")); const record=read("feedback"); const replies=read("feedback-replies"); const history=read("feedback-history"); assert.equal(record.feedback.events.length,2); const event=record.feedback.events[1]; assert.equal(event.itemType,"pull-request"); assert.equal(JSON.parse(event.source).nodeId,read("feedback-source").node_id); assert.equal(history.requestedRunId,event.turn.runId); const draft=read("reply-drafts").find(d=>d.feedback?.eventId===event.id); assert.ok(draft); const found=replies.filter(c=>c.node_id===draft.receipt.nodeId); assert.equal(found.length,1); assert.equal(found[0].user.login,"tanaabot"); assert.ok(found[0].body.includes(draft.publicText)); const root=replies.filter(c=>c.pull_request_review_id===read("feedback-source").id && !c.in_reply_to_id); assert.equal(root.length,1); assert.equal(found[0].in_reply_to_id,root[0].id); const answer=history.messages.filter(m=>m.role==="assistant" && m.__openclaw?.runId===event.turn.runId && m.stopReason==="stop"); assert.equal(answer.length,1); const text=typeof answer[0].content==="string"?answer[0].content:answer[0].content.map(c=>c.text??"").join(""); assert.ok(text.includes(draft.privateText)); assert.ok(text.includes(draft.publicText.replace(/^@([a-z\d-]+), /iu, "[@$1](https://github.com/$1), "))); assert.ok(text.includes("[Reply ↗]("+found[0].html_url+") from [@tanaabot](https://github.com/tanaabot)")); assert.ok(!text.includes("Reply published")); assert.equal(replies.filter(c=>c.user.login==="tanaabot" && c.body.includes("<!-- agent-system-github-publication:")).length,1);'
+node --input-type=module -e 'import assert from "node:assert/strict"; import {readFileSync} from "node:fs"; const read=n=>JSON.parse(readFileSync(process.env.TMPDIR+"/notification-"+n+".json","utf8")); const record=read("feedback"); const replies=read("feedback-replies"); const history=read("feedback-history"); assert.equal(record.feedback.events.length,2); const event=record.feedback.events[1]; assert.equal(event.itemType,"pull-request"); assert.equal(JSON.parse(event.source).nodeId,read("feedback-source").node_id); assert.equal(history.requestedRunId,event.turn.runId); const draft=read("reply-drafts").find(d=>d.feedback?.eventId===event.id); assert.ok(draft); const found=replies.filter(c=>c.node_id===draft.receipt.nodeId); assert.equal(found.length,1); assert.equal(found[0].user.login,"tanaabot"); assert.ok(found[0].body.includes(draft.publicText)); const root=replies.filter(c=>c.pull_request_review_id===read("feedback-source").id && !c.in_reply_to_id); assert.equal(root.length,2); assert.equal(found[0].in_reply_to_id,root.find(c=>c.html_url===JSON.parse(draft.target).url)?.id); const answer=history.messages.filter(m=>m.role==="assistant" && m.__openclaw?.runId===event.turn.runId && m.stopReason==="stop"); assert.equal(answer.length,1); const text=typeof answer[0].content==="string"?answer[0].content:answer[0].content.map(c=>c.text??"").join(""); assert.ok(text.includes(draft.privateText)); assert.ok(text.includes(draft.publicText.replace(/^@([a-z\d-]+), /iu, "[@$1](https://github.com/$1), "))); assert.ok(text.includes("[Reply ↗]("+found[0].html_url+") from [@tanaabot](https://github.com/tanaabot)")); assert.ok(!text.includes("Reply published")); assert.equal(replies.filter(c=>c.user.login==="tanaabot" && c.body.includes("<!-- agent-system-github-publication:")).length,1);'
 run_id=$(node --import tsx "$GITHUB_WORKSPACE/scripts/refresh-notifications.ts" --repository tanaabased/big-test-bucket --kind issue --number "$(jq -er .number "$TMPDIR/notification-issue.json")")
 node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "$run_id" 600000
 node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --slurpfile owner "$TMPDIR/notification-dispatch-before.json" '[.[].records[] | select(.id == $owner[0].id)] | length == 1 and (.[0].feedback.events | length) == 2 and all(.[0].feedback.events[]; .turn.status == "consumed" and .phase == "delivered")'
@@ -288,9 +287,32 @@ node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch |
 # should review the repaired revision in the original independent reviewer chat
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
+cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
+openclaw agent-system tool gh -- api --method POST "repos/tanaabased/big-test-bucket/pulls/$number/requested_reviewers" -F 'reviewers[]=emoriwan' | jq -e 'any(.requested_reviewers[]; .login == "emoriwan")'
+cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 node --import tsx "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/wait-review.mts" "$number" APPROVED > "$TMPDIR/notification-approval.json"
 jq -e --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile repair "$TMPDIR/notification-feedback.json" '.id != $first[0].id and .commit_id != $first[0].commit_id and .commit_id == $repair[0].delivery.pushedHead' "$TMPDIR/notification-approval.json"
 node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile approval "$TMPDIR/notification-approval.json" --slurpfile author "$TMPDIR/notification-feedback.json" '[.[].records[] | select(.reviewAdmission.issue.number == $pr)] | length == 1 and .[0].sessionCreation.verified and .[0].threadId != $author[0].threadId and .[0].worktree == null and .[0].intakeReportedAt == null and all(.[0].nativeTurns[]?; .role != "assessment") and .[0].reviewPublication.receipt.nodeId == $approval[0].node_id'
+
+# should display one reply from the reviewer in the original inline thread
+cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
+number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
+job=github-review-request
+run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
+node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id"
+source_id=$(jq -er '[.[] | select(.user.login == "tanaabot" and .in_reply_to_id != null and (.body | contains("agent-system-github-publication:")))] | if length == 1 then .[0].node_id else error("expected one author reply") end' "$TMPDIR/notification-feedback-replies.json")
+node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --arg source "$source_id" '[.[].records[] | select(.reviewAdmission.issue.number == $pr) | {threadId,events:[.feedback.events[]? | select(.sourceId == $source)]}] | if length == 1 and (.[0].events | length) == 1 then .[0] else error("expected one reviewer chat and one incoming reply") end' > "$TMPDIR/notification-reviewer-reply.json"
+turn=$(jq -er .events[0].turn.runId "$TMPDIR/notification-reviewer-reply.json")
+node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "$turn" 600000
+openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/pulls/$number/comments" > "$TMPDIR/notification-review-thread.json"
+openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$(jq -er .threadId "$TMPDIR/notification-reviewer-reply.json")" --arg turn "$turn" '{sessionKey:$key,inputRunIds:[$turn],limit:200,maxChars:100000}')" --json | jq -e --arg turn "$turn" --arg source "$source_id" --slurpfile thread "$TMPDIR/notification-review-thread.json" '
+  ($thread[0][] | select(.node_id == $source)) as $incoming |
+  [$thread[0][] | select(.user.login == "emoriwan" and .in_reply_to_id == $incoming.in_reply_to_id)] as $answers |
+  def message: .content | if type == "string" then . else map(.text // "") | join("") end;
+  ($answers | length) == 1 and
+  any(.messages[]; .role == "user" and (message | contains($incoming.html_url))) and
+  any(.messages[]; .role == "assistant" and .stopReason == "stop" and .__openclaw.runId == $turn and
+    (message | contains($answers[0].html_url) and contains("Thanks for addressing the finding on the original PR.")))'
 
 ```
 

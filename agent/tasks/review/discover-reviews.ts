@@ -19,13 +19,25 @@ export default async function discoverReviews(
   signal: AbortSignal,
   retain: (admission: ReviewAdmission) => Promise<void>,
 ) {
-  const obstacles: Array<{ code: string }> = [];
+  const obstacles: Array<{ code: string; target?: string }> = [];
   for (let page = 1; ;) {
-    const result = await client.discoverReviewRequests(page);
-    if (result.incomplete) throw new Error('review-discovery-incomplete');
+    let result;
+    try {
+      result = await client.discoverReviewRequests(page);
+    } catch (error) {
+      signal.throwIfAborted();
+      obstacles.push({ code: workflowFailure(error, 'review-discovery-failed').code });
+      return { status: page === 1 ? ('failed' as const) : ('partial' as const), obstacles };
+    }
+    if (result.incomplete) {
+      obstacles.push({ code: 'review-discovery-incomplete' });
+      break;
+    }
     for (const candidate of result.candidates) {
+      let target: string | undefined;
       try {
         const { owner, name } = githubRepositoryPath(candidate.repositoryPath);
+        target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
         const repository = await client.getRepository(owner!, name!);
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
         const item = await client.getItem(owner!, name!, candidate.number);
@@ -53,13 +65,18 @@ export default async function discoverReviews(
       } catch (error) {
         signal.throwIfAborted();
         obstacles.push({
+          target,
           code: workflowFailure(error, 'review-request-observation-failed').code,
         });
       }
     }
     if (!result.nextPage || result.nextPage === 1) break;
-    if (page >= 10) throw new Error('review-discovery-incomplete'); // GitHub search exposes at most 1,000 results.
+    // GitHub search exposes at most 1,000 results.
+    if (page >= 10) {
+      obstacles.push({ code: 'review-discovery-incomplete' });
+      break;
+    }
     page = result.nextPage;
   }
-  return obstacles;
+  return { status: obstacles.length ? ('partial' as const) : ('observed' as const), obstacles };
 }

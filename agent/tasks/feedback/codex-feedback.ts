@@ -410,7 +410,7 @@ async function runCodexFeedbackScoped(
                 if (role !== workflow) throw new Error('feedback-source-owner-changed');
               }
             }
-            sourcePresentation = feedbackPresentation(event, owner + '/' + name);
+            sourcePresentation = feedbackPresentation(event, owner + '/' + name, workflow);
             const selfFeedback = source.author?.nodeId === provider.comments.identity.nodeId;
             const authorize = async () => {
               if (!nativeContext) {

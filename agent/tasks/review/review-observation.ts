@@ -45,6 +45,8 @@ export default async function observeReview(
   )
     throw new Error('review-request-repository-excluded');
   let requestId: string | undefined;
+  let requester =
+    admission.origin.kind === 'request' ? admission.origin.requester.login : undefined;
   if (admission.origin.kind === 'request') {
     const origin = admission.origin;
     if (retained) {
@@ -59,6 +61,7 @@ export default async function observeReview(
       )
         throw new Error('review-request-requester-unapproved');
       requestId = latest.nodeId;
+      requester = latest.requester.login;
     } else {
       if (
         !policy.reviewRequest!.allowed.some((actor) =>
@@ -87,6 +90,7 @@ export default async function observeReview(
     item,
     repository,
     ci,
+    requester,
     fingerprint: 'review:' + automationHash([ci.head, ...evidence]),
     // Upgrade retained observations only if the original revision and evidence still match.
     legacyFingerprints: sameRevision

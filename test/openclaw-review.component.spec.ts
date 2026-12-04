@@ -22,6 +22,7 @@ describe('OpenClaw independent review', () => {
   it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
     const pr = fixturePullRequest(f.fixture);
     pr.draft = false;
+    f.fixture.item.title = 'Cloud Canon skill exclusions';
     f.enableClaims('local');
     f.consumeSend = true;
     const deps = f.service.dependencies;
@@ -102,8 +103,23 @@ describe('OpenClaw independent review', () => {
       requestedAt = time;
       assert.equal((await check()).changed, false);
       await call('scan');
-      assert.equal((await call('next')).status, 'unchanged');
+      const empty = await call('next');
+      assert.equal(empty.status, 'unchanged');
+      assert.ok(
+        'presentation' in empty &&
+          String(empty.presentation).includes('NO ELIGIBLE REVIEW REQUESTS'),
+      );
     }
+    const discover = provider.discoverReviewRequests;
+    provider.discoverReviewRequests = async () => {
+      throw new Error('provider unavailable');
+    };
+    const failed = await call('scan');
+    assert.equal(failed.status, 'failed');
+    assert.ok(
+      'presentation' in failed && String(failed.presentation).includes('REVIEW SCAN FAILED'),
+    );
+    provider.discoverReviewRequests = discover;
     requestedAt = at + 1;
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
@@ -161,10 +177,15 @@ describe('OpenClaw independent review', () => {
     await hooks.get('before_agent_reply')!({}, chat);
     assert.equal((await scan(chat)).code, 'review-native-caller-required');
     assert.equal((await call('next')).status, 'routing-required');
-    await call('prepare', {
+    const started = await call('prepare', {
       target,
       assessment: { complexity: 'medium', reason: 'Review CI failure.' },
     });
+    assert.ok(
+      'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
+    );
+    assert.equal((await f.record()).request?.label, '#3: REVIEW CLOUD CANON SKILL EXCLUSIONS');
+    assert.ok(JSON.stringify(f.sends()).includes('Cloud Canon skill exclusions'));
     assert.equal(f.creates().length, 1);
     assert.equal(f.preparedWorktrees, 0);
     assert.equal(f.sends().length, 1);
@@ -189,8 +210,15 @@ describe('OpenClaw independent review', () => {
             : {}),
         },
       );
-    assert.equal((await publish('publish')).status, 'published');
-    assert.equal((await publish('reconcile')).status, 'reconciled');
+    const published = await publish('publish');
+    assert.equal(published.status, 'published');
+    assert.ok(
+      'presentation' in published &&
+        String(published.presentation).includes('@operator Repair the failing assertion.'),
+    );
+    const reconciled = await publish('reconcile');
+    assert.equal(reconciled.status, 'reconciled');
+    assert.ok('presentation' in reconciled && reconciled.presentation === published.presentation);
     assert.equal(reviews.length, 1);
     f.active = false;
     ci.changeFingerprint = 'changed-description';
