@@ -33,9 +33,11 @@ export const githubIdentityReferenceSchema = Type.Union([
 ]);
 const identities = () => Type.Array(githubIdentityReferenceSchema);
 const customization = Type.Optional(assessmentConfigurationSchema);
+const intervalMinutes = Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 }));
 const trigger = {
   paused: Type.Optional(Type.Boolean()),
   allowed: Type.Optional(identities()),
+  'interval-minutes': intervalMinutes,
 };
 
 export const githubV3Properties = {
@@ -47,7 +49,7 @@ export const githubV3Properties = {
       uniqueItems: true,
     }),
   ),
-  'interval-minutes': Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
+  'interval-minutes': intervalMinutes,
   'max-concurrent-items': Type.Optional(Type.Integer({ minimum: 1 })),
   'issue-assignment': Type.Optional(
     Type.Object(
@@ -117,6 +119,9 @@ export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificat
           issueAssignment: {
             ...(issue.model === undefined ? {} : { model: issue.model }),
             ...(issue.effort === undefined ? {} : { effort: issue.effort }),
+            ...(issue['interval-minutes'] === undefined
+              ? {}
+              : { intervalMinutes: issue['interval-minutes'] }),
             paused: issue.paused ?? false,
             allowed: (issue.allowed ?? []).map(identity),
             mode: issue.mode ?? 'auto',
@@ -147,6 +152,9 @@ export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificat
             paused: review.paused ?? false,
             ...(review.model ? { model: review.model } : {}),
             ...(review.effort ? { effort: review.effort } : {}),
+            ...(review['interval-minutes'] === undefined
+              ? {}
+              : { intervalMinutes: review['interval-minutes'] }),
             allowed: (review.allowed ?? []).map(identity),
             ...(review.review ? { review: decodeAssessmentConfiguration(review.review) } : {}),
             feedback: {

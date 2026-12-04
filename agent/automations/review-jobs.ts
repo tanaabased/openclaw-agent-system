@@ -3,10 +3,11 @@ import automationModels from './automation-models.ts';
 import codexDispatchHandoff from '../tasks/dispatch/codex-dispatch-handoff.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
+import { githubWorkflowIntervalMinutes } from '../../channels/github/workflow-policy.ts';
 
 export const reviewAutomationId = 'github-review-request';
 
-/** one native coordinator inherits the shared cadence; it never sends progress nudges. */
+/** project the review coordinator to the selected runtime. */
 export default function reviewJobs(
   manifest: AgentManifest,
   runtime?: { entrypoint: string; pluginData: string },
@@ -23,7 +24,11 @@ export default function reviewJobs(
         displayName: '🔎 REVIEW REQUESTS',
         enabled: !settings.paused,
         runtimes: [adapter],
-        schedule: { kind: 'every', missedRun: 'native', seconds: policy.intervalMinutes * 60 },
+        schedule: {
+          kind: 'every',
+          missedRun: 'native',
+          seconds: githubWorkflowIntervalMinutes(policy, 'reviewRequest') * 60,
+        },
         thread: { name: 'REVIEW REQUESTS' },
         model: settings.model ?? (manifest.models?.low ? 'low' : 'default'),
         ...(settings.effort === undefined ? {} : { effort: settings.effort }),

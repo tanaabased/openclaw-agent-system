@@ -332,6 +332,9 @@ describe('github readiness channel', () => {
     assert.equal((await snapshot()).statusState, 'awaiting-first-scan');
     checkpoint = baseline - 20 * 60_000;
     assert.equal((await snapshot()).stateReason, 'intake-scan-overdue');
+    value.github!.notifications!.issueAssignment!.intervalMinutes = 10;
+    assert.equal((await snapshot()).statusState, 'healthy');
+    delete value.github!.notifications!.issueAssignment!.intervalMinutes;
     code = 'intake-policy-reconciliation-required';
     assert.notEqual((await snapshot()).statusState, 'sync-required');
     code = 'intake-automation-update-required';

@@ -10,7 +10,7 @@ conversation remains usable independently of the schedule.
 - Retired repository-owner configuration is rejected before binding, with direction to routing.
 - Installed runtime/caller/receipt boundaries before managed workflow effects.
 - Built-in assignment model/effort selection with real app-server chat readback, without activating its schedule or generating a model response.
-- A native schedule request using the installed runtime and bound plugin data, without global scanner rules; its saved launch block survives replacement of the host PATH Node executable.
+- Native schedule requests with independent polling intervals and bound plugin data, without global scanner rules. The saved launch block survives replacement of the host PATH Node executable.
 
 ## What Does Not Belong Here
 
@@ -516,16 +516,16 @@ rmSync(node);
 await assert.rejects(run(), /codex-node-unavailable:.*PATH/u);
 NODE
 
-# should update planned cadence without replacing the activated workflow authority
+# should plan independent polling intervals without changing the assignment prompt
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
 runtime="$plugin_root/dist/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/before-timing.json"
-sed 's/  schema-version: 3/  schema-version: 3\n  interval-minutes: 17\n  max-concurrent-items: 8/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"
+sed -e 's/  schema-version: 3/  schema-version: 3\n  interval-minutes: 17\n  max-concurrent-items: 8/' -e 's/  review-request:/  review-request:\n    interval-minutes: 60/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"
 mv "$root/timing-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/after-timing.json"
-jq -es '.[0].actions[0].expected.prompt as $before | .[1].actions[0].expected | (.prompt != null and .prompt == $before) and (.rrule | contains("INTERVAL=17"))' "$root/before-timing.json" "$root/after-timing.json"
+jq -es '[.[0].actions[] | select(.manifestId == "github-issue-assignment")][0].expected.prompt as $before | .[1].actions | any(.[]; .manifestId == "github-issue-assignment" and .expected.prompt == $before and .expected.rrule == "FREQ=MINUTELY;INTERVAL=17") and any(.[]; .manifestId == "github-review-request" and .expected.rrule == "FREQ=HOURLY;INTERVAL=1")' "$root/before-timing.json" "$root/after-timing.json"
 test ! -d "$CODEX_HOME/automations"
 
 ```

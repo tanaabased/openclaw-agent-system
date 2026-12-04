@@ -1242,6 +1242,72 @@ describe('agent/codex-automations', () => {
       assert.equal(saved.find(({ id }) => id === 'peer-schedule')?.definition.status, 'PAUSED');
     });
 
+  it('should save a changed review cadence without replacing the assignment schedule', async () => {
+    const configure = (interval?: number) =>
+      writeFile(
+        join(workspace, 'agent.yaml'),
+        JSON.stringify({
+          'schema-version': 1,
+          agent: { id: 'fixture' },
+          github: {
+            username: 'receiver',
+            routing: ['owner/*'],
+            'issue-assignment': { model: 'openai/gpt-6-luna', effort: 'medium' },
+            'review-request': {
+              model: 'openai/gpt-6-luna',
+              effort: 'medium',
+              'interval-minutes': interval,
+            },
+          },
+        }),
+      );
+    const chats = new Map<string, AutomationThread>();
+    const { client } = intakeFixture();
+    const dependencies: CodexAutomationDependencies = {
+      ...deps(),
+      intake: { connect: async () => client },
+      threadAdapter: {
+        async lookup(id) {
+          return chats.get(id) ?? null;
+        },
+        async create(_record, save, _fresh, settings) {
+          const id = `notification-chat-${chats.size}`;
+          await save(id);
+          chats.set(id, { id, ...settings });
+          return id;
+        },
+        async rename(id, name) {
+          chats.get(id)!.name = name;
+        },
+      },
+    };
+    await configure();
+    await syncThreads(dependencies);
+    await syncOne(dependencies, 'notification-schedule-one');
+    await syncOne(dependencies, 'notification-schedule-two');
+    await configure(60);
+    const plan = await inspectCodexAutomations(pluginData, inputs(), dependencies);
+    assert.deepEqual(
+      plan.actions.map(({ manifestId }) => manifestId),
+      ['github-review-request'],
+    );
+    await syncOne(dependencies);
+    assert.equal(
+      (await inspectCodexAutomations(pluginData, inputs(), dependencies)).status,
+      'aligned',
+    );
+    const saved = await readCodexAutomations(codexHome);
+    assert.equal(saved.length, 2);
+    assert.equal(
+      saved.find(({ definition }) => definition.name === '📥 ISSUE ASSIGNMENTS')?.definition.rrule,
+      'FREQ=MINUTELY;INTERVAL=5',
+    );
+    assert.equal(
+      saved.find(({ definition }) => definition.name === '🔎 REVIEW REQUESTS')?.definition.rrule,
+      'FREQ=HOURLY;INTERVAL=1',
+    );
+  });
+
   it('should preserve intake on coordinator repair and retarget a reset only while paused', async () => {
     await writeFile(
       join(workspace, 'agent.yaml'),
