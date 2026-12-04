@@ -307,7 +307,7 @@ openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$(jq -er .th
   ($thread[0][] | select(.node_id == $source)) as $incoming |
   [$thread[0][] | select(.user.login == "emoriwan" and .in_reply_to_id == $incoming.in_reply_to_id)] as $answers |
   def message: .content | if type == "string" then . else map(.text // "") | join("") end;
-  ($answers[0].body // "" | split("\n\n<!-- agent-system-github-publication:")[0] | sub("^@[A-Za-z0-9-]+, "; "")) as $body |
+  ($answers[0].body // "" | split("\n\n<!-- agent-system-github-publication:")[0] // "" | sub("^@[A-Za-z0-9-]+,?[[:space:]]+"; "")) as $body |
   ($answers | length) == 1 and ($body | length) > 0 and
   any(.messages[]; .role == "user" and (message | contains($incoming.html_url))) and
   any(.messages[]; .role == "assistant" and .stopReason == "stop" and .__openclaw.runId == $turn and
