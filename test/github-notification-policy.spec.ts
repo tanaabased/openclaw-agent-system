@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 
 import { stringify } from 'yaml';
 
+import { codexIntakeJobs } from '../agent/automations/codex-intake-policy.ts';
+import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
 import {
   githubNotificationRuntimeBlocker,
   githubNotificationRuntimeDiagnostics,
@@ -30,6 +32,45 @@ function parsed(configuration: unknown) {
 }
 
 describe('channels/github/notification-policy', () => {
+  const pollingIntervals = [
+    { name: 'review override only', review: 60, expected: [5, 60] },
+    { name: 'assignment override only', assignment: 1, expected: [1, 5] },
+    {
+      name: 'both overrides over a global interval',
+      global: 11,
+      assignment: 9,
+      review: 1440,
+      expected: [9, 1440],
+    },
+    { name: 'the global interval', global: 17, expected: [17, 17] },
+    { name: 'the default interval', expected: [5, 5] },
+  ];
+  for (const { name, global, assignment, review, expected } of pollingIntervals) {
+    it(`should project ${name} to both runtimes`, () => {
+      const model = 'openai/gpt-6-luna';
+      const result = parse({
+        ...policy,
+        'interval-minutes': global,
+        'issue-assignment': { model, 'interval-minutes': assignment },
+        'review-request': { model, 'interval-minutes': review },
+      });
+      if (result.status !== 'valid') assert.fail(JSON.stringify(result.diagnostics));
+      for (const jobs of [codexIntakeJobs, openclawIntakeJobs]) {
+        const projected = jobs(result.manifest);
+        for (const [id, minutes] of [
+          ['github-issue-assignment', expected[0]!],
+          ['github-review-request', expected[1]!],
+        ] as const) {
+          assert.deepEqual(projected.find((job) => job.id === id)?.schedule, {
+            kind: 'every',
+            missedRun: 'native',
+            seconds: minutes * 60,
+          });
+        }
+      }
+    });
+  }
+
   it('should allow native OpenClaw assignment and review workflows', () => {
     const supported = {
       ...policy,
@@ -190,6 +231,12 @@ describe('channels/github/notification-policy', () => {
       { 'schema-version': 4 },
     ])
       assert.equal(parse({ ...policy, ...extra }).status, 'invalid', JSON.stringify(extra));
+    for (const workflow of ['issue-assignment', 'review-request']) {
+      for (const interval of [0, 1441, 1.5]) {
+        const configuration = { ...policy, [workflow]: { 'interval-minutes': interval } };
+        assert.equal(parse(configuration).status, 'invalid', JSON.stringify(configuration));
+      }
+    }
     assert.equal(parse({ 'schema-version': 3 }).status, 'invalid');
     for (const username of [null, '', { 'from-environment': 'GH_USER' }]) {
       assert.equal(parse(policy, username).status, 'invalid');

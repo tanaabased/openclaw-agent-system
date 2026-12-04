@@ -6,6 +6,7 @@ import { issueChatTitleGuidance } from '../tasks/dispatch/issue-chat-title.ts';
 import { taskUpdateConsent } from '../tasks/feedback/task-update-instructions.ts';
 import assignmentIntakePolicy from './assignment-intake-policy.ts';
 import { IntakeError } from '../../channels/github/intake/record-store.ts';
+import { githubWorkflowIntervalMinutes } from '../../channels/github/workflow-policy.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 
@@ -51,7 +52,7 @@ export default function openclawIntakeJobs(manifest: AgentManifest): ResolvedAut
           runtimes: ['openclaw'],
           schedule: {
             kind: 'every',
-            seconds: selected.policy.intervalMinutes * 60,
+            seconds: githubWorkflowIntervalMinutes(selected.policy, 'issueAssignment') * 60,
             missedRun: 'native',
           },
           thread: { name: 'ISSUE ASSIGNMENTS' },

@@ -18,6 +18,7 @@ import type AgentManifestService from '../../manifest/service.ts';
 import type OpenClawIntake from '../../agent/openclaw-intake.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import { githubChannelMetadata, githubChannelSchema } from './channel-schema.ts';
+import { githubWorkflowIntervalMinutes } from './workflow-policy.ts';
 
 interface Account {
   accountId: string;
@@ -122,7 +123,7 @@ export default function createGitHubStatusChannel(
       ).filter(({ status }) => status === 'warning');
       if (!intake.checkpoint && !warnings.length) return result('awaiting-first-scan');
       const policy = loaded.manifest.github!.notifications!;
-      const interval = policy.intervalMinutes;
+      const interval = githubWorkflowIntervalMinutes(policy, 'issueAssignment');
       if (
         intake.checkpoint &&
         (dependencies.now?.() ?? Date.now()) - intake.checkpoint > interval * 60_000 * 3

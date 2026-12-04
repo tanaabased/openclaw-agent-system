@@ -96,8 +96,11 @@ does not transfer a task already in progress. Use the original installation to
 | ------------------- | -------- | ------- |
 | integer, `1`–`1440` | no       | `5`     |
 
-Sets how often the native assignment automation runs and the cadence used to detect
-overdue intake. Run Install after changing it to update the saved schedule.
+Sets the default polling interval for issue assignments and review requests in standalone
+Codex and OpenClaw. Set `github.issue-assignment.interval-minutes` or
+`github.review-request.interval-minutes` to override that interval for either workflow.
+Both overrides accept integers from `1` to `1440`. Run Install after changing an interval
+to update the saved schedules.
 
 ### `max-concurrent-items`
 

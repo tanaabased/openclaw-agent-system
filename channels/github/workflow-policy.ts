@@ -32,6 +32,7 @@ export interface GitHubNotificationPolicy {
   maxConcurrentItems: number;
   routing: RepositoryRoute[];
   issueAssignment?: AutomationModelSettings & {
+    intervalMinutes?: number;
     paused?: boolean;
     allowed: GitHubApprovedActor[];
     mode: 'plan' | 'work' | 'auto';
@@ -41,11 +42,19 @@ export interface GitHubNotificationPolicy {
     feedback?: GitHubFeedbackPolicy;
   };
   reviewRequest?: AutomationModelSettings & {
+    intervalMinutes?: number;
     paused?: boolean;
     allowed: GitHubApprovedActor[];
     review?: AssessmentConfiguration;
     feedback?: GitHubFeedbackPolicy;
   };
+}
+
+export function githubWorkflowIntervalMinutes(
+  policy: GitHubNotificationPolicy,
+  workflow: 'issueAssignment' | 'reviewRequest',
+): number {
+  return policy[workflow]?.intervalMinutes ?? policy.intervalMinutes;
 }
 
 export type GitHubNotificationsDeclaration = GitHubNotificationPolicy;

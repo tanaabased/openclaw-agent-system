@@ -1686,6 +1686,18 @@ describe('agent/automation-service', () => {
     await service.reconcile(manifest, root);
     assert.equal(native.find((job) => job.id === pickup.id)!.enabled, true);
     assert.deepEqual((await enrollments.read()).records, [enrollment]);
+
+    const pickupSchedule = structuredClone(pickup.schedule);
+    policy.issueAssignment!.intervalMinutes = 5;
+    policy.reviewRequest = { allowed: [], intervalMinutes: 60 };
+    await service.reconcile(manifest, root);
+    assert.equal(native.find((job) => job.id === identity)?.schedule.everyMs, 300_000);
+    assert.equal(
+      native.find((job) => job.displayName === '🔎 REVIEW REQUESTS')?.schedule.everyMs,
+      3_600_000,
+    );
+    assert.deepEqual(native.find((job) => job.id === pickup.id)?.schedule, pickupSchedule);
+    assert.deepEqual((await enrollments.read()).records, [enrollment]);
   });
 
   it('should register without selecting settings and select reports through the enrolled credential', async () => {

@@ -26,3 +26,5 @@ github:
     allowed:
       - login: tanaabot
         node-id: __RECEIVER_NODE_ID__
+  review-request:
+    interval-minutes: 60
