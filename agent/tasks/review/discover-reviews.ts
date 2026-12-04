@@ -15,6 +15,7 @@ export default async function discoverReviews(
   policy: GitHubNotificationPolicy,
   binding: Pick<ReviewAdmission, 'scope' | 'workspaceDir' | 'agentId'>,
   now: number,
+  baselineAt: number,
   signal: AbortSignal,
   retain: (admission: ReviewAdmission) => Promise<void>,
 ) {
@@ -31,6 +32,7 @@ export default async function discoverReviews(
         const request = await client.reviewRequests.current(owner!, name!, candidate.number);
         if (
           !request ||
+          !(Date.parse(request.createdAt) > baselineAt) ||
           !policy.reviewRequest?.allowed.some(
             (actor) =>
               actor.nodeId === request.requester.nodeId &&

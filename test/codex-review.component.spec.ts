@@ -22,6 +22,7 @@ describe('agent/tasks/review native first review', () => {
   let reviews: GitHubPullRequestReview[];
   let writes: number;
   let authorized: boolean;
+  let requestAt: number;
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
     const pr = fixturePullRequest(f.fixture);
@@ -30,6 +31,7 @@ describe('agent/tasks/review native first review', () => {
     reviews = [];
     writes = 0;
     authorized = true;
+    requestAt = Date.parse('2020-01-01T00:00:00Z');
     await writeFile(
       join(f.workspace, 'agent.yaml'),
       JSON.stringify({
@@ -45,7 +47,11 @@ describe('agent/tasks/review native first review', () => {
       threadId: 'review-coordinator',
       native: f.deps.native,
       git: f.deps.git,
-      activation: async () => ({ threadId: 'review-coordinator', nativeId: 'native-intake' }),
+      activation: async () => ({
+        threadId: 'review-coordinator',
+        nativeId: 'native-intake',
+        baseline: async () => 0,
+      }),
       claimClient: {
         verify: async () => {},
         list: async () => [],
@@ -92,7 +98,7 @@ describe('agent/tasks/review native first review', () => {
             nodeId: 'E_review',
             databaseId: 33,
             event: authorized ? 'review_requested' : 'review_request_removed',
-            createdAt: '2020-01-01T00:00:00Z',
+            createdAt: new Date(requestAt).toISOString(),
             requester: account,
             reviewer: account,
           }),
@@ -102,7 +108,7 @@ describe('agent/tasks/review native first review', () => {
                   nodeId: 'E_review',
                   databaseId: 33,
                   event: 'review_requested',
-                  createdAt: '2020-01-01T00:00:00Z',
+                  createdAt: new Date(requestAt).toISOString(),
                   requester: account,
                   reviewer: account,
                 }
@@ -131,6 +137,22 @@ describe('agent/tasks/review native first review', () => {
   });
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
+
+  it('should admit only review events strictly after activation even on a delayed first scan', async () => {
+    const at = requestAt + 1000;
+    deps.activation = async () => ({
+      threadId: 'review-coordinator',
+      nativeId: 'native-intake',
+      baseline: async () => at,
+    });
+    for (const offset of [-1, 0, 1]) {
+      requestAt = at + offset;
+      const result = await call('scan');
+      assert.equal('admitted' in result && result.admitted, offset > 0 ? 1 : 0);
+    }
+    const again = await call('scan');
+    assert.equal('admitted' in again && again.admitted, 0);
+  });
 
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');

@@ -1,3 +1,4 @@
+import { reviewBaseline } from './review-baseline.ts';
 import { workflowFeedbackAvailable } from '../../channels/github/feedback-policy.ts';
 import { reviewAutomationId } from './review-jobs.ts';
 import { issuePickupAutomationId } from './issue-pickup-jobs.ts';
@@ -71,7 +72,14 @@ export async function inspectSelectedCodexPickupActivation(
     throw new CodexAutomationError(prefix + '-automation-drift');
   if (!acceptedOccurrence && (!job.enabled || record.definition.status !== 'ACTIVE'))
     throw new CodexAutomationError(prefix + '-paused');
-  return { threadId: record.definition.targetThreadId, nativeId: record.nativeId };
+  return {
+    threadId: record.definition.targetThreadId,
+    nativeId: record.nativeId,
+    ...(jobId === reviewAutomationId &&
+      matches[0]!.createdActiveAt !== undefined && {
+        createdActiveAt: matches[0]!.createdActiveAt,
+      }),
+  };
 }
 
 export async function inspectCodexReviewActivation(
@@ -79,11 +87,30 @@ export async function inspectCodexReviewActivation(
   dependencies: CodexAutomationDependencies = {},
   acceptedOccurrence = false,
 ) {
-  return inspectSelectedCodexPickupActivation(
-    await readCodexAutomationSnapshot(pluginData, dependencies),
+  const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
+  const activation = await inspectSelectedCodexPickupActivation(
+    selected,
     acceptedOccurrence,
     reviewAutomationId,
   );
+  return {
+    ...activation,
+    baseline: async (login: string) => {
+      const record = selected.ledger.records.find((entry) => entry.id === reviewAutomationId)!;
+      const activationAt = record.reviewBaseline ? undefined : activation.createdActiveAt;
+      const baseline = reviewBaseline(
+        login,
+        record.reviewBaseline,
+        activationAt ?? (dependencies.now ?? Date.now)(),
+        activationAt === undefined ? 'upgrade' : 'activation',
+      );
+      if (baseline !== record.reviewBaseline) {
+        record.reviewBaseline = baseline;
+        await selected.writeLedger(selected.ledger);
+      }
+      return baseline.at;
+    },
+  };
 }
 
 /** caller is supplied by the native runtime, never by a feedback tool argument. */

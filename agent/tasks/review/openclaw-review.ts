@@ -236,7 +236,16 @@ export default async function openClawReview(
     if (input.operation === 'scan') {
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
-      const obstacles = await discoverReviews(client, policy, binding, now, signal, retain);
+      if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
+      const obstacles = await discoverReviews(
+        client,
+        policy,
+        binding,
+        now,
+        await deps.reviewBaseline(manifest, workspace, client.identity.login),
+        signal,
+        retain,
+      );
       return { status: 'observed', obstacles };
     }
     if (!['next', 'prepare', 'reconcile'].includes(input.operation))

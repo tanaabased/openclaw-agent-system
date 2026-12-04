@@ -122,6 +122,8 @@ export default async function codexReview(
         ['launch', 'retire'].includes(input.operation) ||
         (record?.reviewAdmission?.origin.kind === 'operator' && record.sourceThreadId === caller);
       let turnId: string;
+      let baseline:
+        Awaited<ReturnType<typeof inspectCodexReviewActivation>>['baseline'] | undefined;
       let operatorInput: Awaited<ReturnType<typeof native.operatorInput>> | undefined;
       if (currentOwner) turnId = currentOwner.native.turnId!;
       else if (operator) {
@@ -138,6 +140,7 @@ export default async function codexReview(
           throw new Error('review-native-occurrence-mismatch');
         await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
         turnId = occurrence.id;
+        baseline = activation.baseline;
       }
       const client = deps.connect
         ? await deps.connect(current.workspace, signal)
@@ -193,6 +196,7 @@ export default async function codexReview(
       };
       const obstacles: Array<{ target?: string; code: string }> = [];
       if (input.operation === 'scan') {
+        if (!baseline) throw new Error('review-native-occurrence-mismatch');
         let admitted = 0;
         obstacles.push(
           ...(await discoverReviews(
@@ -204,6 +208,7 @@ export default async function codexReview(
               agentId: current.agentId,
             },
             now,
+            await baseline(client.identity.login),
             signal,
             async (admission) => {
               if (state.records.some((entry) => entry.id === admission.id)) return;

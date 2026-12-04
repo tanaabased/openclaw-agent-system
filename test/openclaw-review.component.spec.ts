@@ -67,11 +67,13 @@ describe('OpenClaw independent review', () => {
       totalCount: 1,
       nextPage: 1,
     });
+    const at = Date.parse('2020-01-01T00:00:00Z');
+    let requestedAt = at - 1;
     provider.reviewRequests.current = provider.reviewRequests.latest = async () => ({
       nodeId: 'E_review',
       databaseId: 33,
       event: 'review_requested',
-      createdAt: '2020-01-01T00:00:00Z',
+      createdAt: new Date(requestedAt).toISOString(),
       requester: account,
       reviewer: account,
     });
@@ -83,6 +85,7 @@ describe('OpenClaw independent review', () => {
       linkedIssueStatus: 'missing',
     });
     deps.connect = async () => provider;
+    deps.reviewBaseline = async () => at;
     deps.reviewOccurrence = async () => 1;
     f.manifest.github!.notifications!.reviewRequest = { allowed: [account] };
     const check = () => openClawReviewCheck(deps, f.manifest, f.root, AbortSignal.timeout(5000));
@@ -95,6 +98,13 @@ describe('OpenClaw independent review', () => {
       );
     assert.equal((await check()).changed, false);
     ci.state = 'settled';
+    for (const time of [at - 1, at]) {
+      requestedAt = time;
+      assert.equal((await check()).changed, false);
+      await call('scan');
+      assert.equal((await call('next')).status, 'unchanged');
+    }
+    requestedAt = at + 1;
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     const factories: OpenClawPluginToolFactory[] = [];
@@ -113,6 +123,7 @@ describe('OpenClaw independent review', () => {
       automationLifecycle: lifecycle,
       manifestService: deps.taskContext.manifestService,
     } as unknown as Parameters<typeof createDispatchTool>[0]);
+    adapter.service.dependencies.reviewBaseline = deps.reviewBaseline;
     adapter.service.dependencies.reviewOccurrence = async (_manifest, _workspace, caller) =>
       caller.jobId === 'review-job' ? 1 : undefined;
     adapter.tool.registerTools(api, {} as Parameters<typeof adapter.tool.registerTools>[1]);

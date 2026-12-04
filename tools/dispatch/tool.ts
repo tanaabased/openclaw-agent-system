@@ -116,6 +116,8 @@ export default function createDispatchTool(input: {
     assessmentGit: input.assessmentGit,
     discoveryTrace: (event) =>
       api.logger?.debug?.(`code=dispatch-discovery ${JSON.stringify(event)}`),
+    reviewBaseline: (manifest, workspace, login) =>
+      input.automations.reviewRequestBaseline(manifest, workspace, login),
     reviewOccurrence: (manifest, workspace, caller, authority) =>
       input.credential.use(authority, (request) =>
         input.automations.occurrenceStartedAt(

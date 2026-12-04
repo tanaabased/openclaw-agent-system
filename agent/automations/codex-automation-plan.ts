@@ -1,3 +1,4 @@
+import { reviewBaselineSchema } from './review-baseline.ts';
 import { realpath } from 'node:fs/promises';
 
 import { Type, type Static } from 'typebox';
@@ -24,6 +25,7 @@ export const automationRecordSchema = Type.Object(
     id: text,
     nativeId: text,
     removed: Type.Boolean(),
+    reviewBaseline: Type.Optional(reviewBaselineSchema),
     definition: nativeAutomationSchema,
     retired: Type.Optional(
       Type.Object(

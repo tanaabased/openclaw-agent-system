@@ -94,6 +94,7 @@ registration_diagnostics() {
 trap registration_diagnostics EXIT
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 openclaw agent-system install --yes --json
+openclaw agent-system automations list --json | jq -e 'any(.jobs[]; .id == "github-review-request" and .reviewBaseline.login == "emoriwan" and .reviewBaseline.source == "activation" and .reviewBaseline.at > 0)'
 
 # should install tanaabot and activate native intake with explicit dispatch enrollment
 set -o pipefail
