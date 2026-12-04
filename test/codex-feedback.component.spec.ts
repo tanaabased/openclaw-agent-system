@@ -998,6 +998,29 @@ describe('agent/codex-feedback', () => {
       );
       await save();
     });
+    // Both attempts were prepared in the same sender turn, but only the
+    // second request was sent. Its arrival is not a mismatch of the first.
+    await store.exclusive(async (state, save) => {
+      const other = state.records[0]!.feedback!.events[1]!.attempt!;
+      other.sourceTurnId = attempt.sourceTurnId;
+      delete other.sourceThreadId; // older receipts use the record's sender
+      other.request = altered;
+      await save();
+    });
+    const competing = (await store.read()).records[0]!.feedback!.events;
+    await assert.rejects(acknowledge(source), /feedback-acknowledgment-mismatch-unverified/);
+    const afterRefusal = (await store.read()).records[0]!.feedback!.events;
+    assert.deepEqual(afterRefusal, competing);
+    assert.equal(pendingRecoveryFeedback(afterRefusal[0]!), true);
+
+    await store.exclusive(async (state, save) => {
+      state.records[0]!.feedback!.events[1]!.attempt = {
+        ...attempt,
+        id: otherId,
+        sourceTurnId: 'another-send',
+      };
+      await save();
+    });
     const before = (await store.read()).records[0]!.feedback!.events;
     const beforeReport = await feedbackReport();
     assert.ok('response' in beforeReport && typeof beforeReport.response === 'string');

@@ -41,6 +41,20 @@ export default async function acknowledgeCodexFeedback(
         return { status: 'acknowledged-mismatch' as const, source, repeated: true };
       if (event.phase !== 'prepared' && event.phase !== 'running')
         throw new Error('feedback-acknowledgment-attempt-not-pending');
+      // An altered call has no exact request match. A sole send to this chat
+      // does not identify which retained attempt it belongs to.
+      const sender = attempt.sourceThreadId ?? record.sourceThreadId;
+      const competing = state.records.some((other) =>
+        other.feedback?.events.some(
+          ({ attempt: candidate }) =>
+            candidate &&
+            candidate !== attempt &&
+            (candidate.sourceThreadId ?? other.sourceThreadId) === sender &&
+            candidate.sourceTurnId === attempt.sourceTurnId &&
+            candidate.request.threadId === attempt.request.threadId,
+        ),
+      );
+      if (competing) throw new Error('feedback-acknowledgment-mismatch-unverified');
       const connection = await (deps.connect ?? connectCodexThreads)(
         current.workspace,
         current.codexHome,
