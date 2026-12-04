@@ -152,6 +152,16 @@ codex-tools cache check --repo-root "$root/package/package" --json | tee "$root/
 ## Testing
 
 ```bash
+# should keep feedback mismatch acknowledgment out of a codex turn
+root="$TMPDIR/agent-system-codex-notifications"
+plugin_root=$(jq -r .cachePath "$root/cache.json")
+runtime="$plugin_root/dist/codex/codex-runtime.js"
+status=0
+CODEX_THREAD_ID=fixture-intake node "$runtime" operator --plugin-data "$root/uncreated-ack-data" acknowledge-feedback 'https://github.com/owner/repo/pull/42#pullrequestreview-123' --json > "$root/ack-result.json" || status=$?
+test "$status" -ne 0
+jq -e '.status == "blocked" and .code == "approval_denied"' "$root/ack-result.json"
+test ! -e "$root/uncreated-ack-data"
+
 # should diagnose missing workflow input before accessing private state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")

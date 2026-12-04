@@ -54,7 +54,9 @@ export default function prepareDispatchReport(input: {
     ({ record, intake: item }) => !record?.creationFailure?.terminal || record.intakeId !== item.id,
   ).length;
   const feedback = active.flatMap((record) =>
-    (record.feedback?.events ?? []).map((event) => ({ record, event })),
+    (record.feedback?.events ?? []).flatMap((event) =>
+      event.mismatchAcknowledgment ? [] : [{ record, event }],
+    ),
   );
   const delivered = feedback.filter(
     ({ record, event }) =>
