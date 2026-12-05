@@ -390,6 +390,12 @@ async function executeCodexDispatch(
     .exclusive(async (state, save, signal) => {
       if (!operatorAction && !childAction) {
         const occurrence = await withNative(current, deps, (host) => host.occurrence(caller));
+        if (
+          'nativeId' in activation &&
+          activation.nativeId &&
+          activation.nativeId !== occurrence.automationId
+        )
+          throw new Error('dispatch-occurrence-mismatch');
         await acceptCodexIntakeOccurrence(
           state,
           occurrence,

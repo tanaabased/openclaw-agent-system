@@ -4,6 +4,7 @@ import {
 } from '../../../channels/github/presentation/review.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
 import GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
+import codexIssueNotice from '../../codex-issue-notice.ts';
 import discoverReviews from './discover-reviews.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import GitHubAssignmentClaimClient from '../../../channels/github/provider/assignment-claim-client.ts';
@@ -135,12 +136,23 @@ export default async function codexReview(
         operatorInput = await native.operatorInput(caller);
         turnId = operatorInput.turnId;
       } else {
-        const occurrence = await native.occurrence(caller);
-        const activation = await (deps.activation ?? inspectCodexReviewActivation)(
-          pluginData,
-          deps,
-          state.run?.id === occurrence.id,
+        const inspect = (turnId: string) =>
+          (deps.activation ?? inspectCodexReviewActivation)(
+            pluginData,
+            deps,
+            state.run?.id === turnId,
+          );
+        let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
+        const occurrence = await native.occurrence(
+          caller,
+          input.operation === 'scan'
+            ? async (id) => {
+                scanActivation = await inspect(id);
+                return scanActivation.nativeId;
+              }
+            : undefined,
         );
+        const activation = scanActivation ?? (await inspect(occurrence.id));
         if (activation.threadId !== caller || activation.nativeId !== occurrence.automationId)
           throw new Error('review-native-occurrence-mismatch');
         await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
@@ -221,15 +233,27 @@ export default async function codexReview(
             if (state.records.length > count) admitted++;
           },
         );
+        if (scan.status === 'failed') {
+          const notice = codexIssueNotice({
+            event: 'failure',
+            scan: 'Review requests',
+            changed: true,
+            code: scan.obstacles[0]?.code,
+          });
+          return {
+            ...scan,
+            admitted,
+            presentation: notice.message,
+            response: codexHeartbeatEnvelope(state.run!.automationId, notice.message, true),
+            instruction: 'Return response unchanged as the final heartbeat.',
+          };
+        }
         return {
           ...scan,
           admitted,
           ...(scan.obstacles.length
             ? {
-                presentation: reviewIntake(
-                  scan.status === 'failed' ? 'failed' : 'obstacles',
-                  scan.obstacles,
-                ),
+                presentation: reviewIntake('obstacles', scan.obstacles),
               }
             : {}),
           instruction:

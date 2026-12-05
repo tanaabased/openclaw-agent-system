@@ -39,14 +39,18 @@ export default async function reportDispatch(
 ) {
   const { state, intakeStore, now, save, slots } = context;
   if (
-    Object.keys(input).some((key) => !['automationId', 'currentTimeIso'].includes(key)) ||
+    Object.keys(input).some((key) => !['runId', 'automationId', 'currentTimeIso'].includes(key)) ||
     typeof input.automationId !== 'string' ||
     typeof input.currentTimeIso !== 'string'
   )
     throw new Error('dispatch-request-invalid');
   const run = state.run;
   if (!run) throw new Error('dispatch-native-occurrence-unavailable');
-  if (input.automationId !== run.automationId || input.currentTimeIso !== run.currentTimeIso)
+  if (
+    (input.runId !== undefined && input.runId !== run.id) ||
+    input.automationId !== run.automationId ||
+    input.currentTimeIso !== run.currentTimeIso
+  )
     return {
       status: 'continue',
       nextAction: 'next',

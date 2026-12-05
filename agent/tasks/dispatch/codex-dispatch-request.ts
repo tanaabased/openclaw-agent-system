@@ -15,7 +15,11 @@ const schemas = {
   inspect: object(dispatchInspectionProperties),
   'observe-denials': object({}),
   next: object({ projects: Type.Optional(Type.Unknown()), threads: Type.Optional(Type.Unknown()) }),
-  report: object({ automationId: Type.String(), currentTimeIso: Type.String() }),
+  report: object({
+    runId: Type.Optional(Type.String()),
+    automationId: Type.String(),
+    currentTimeIso: Type.String(),
+  }),
   handoff: object({ ...recovery, apply: Type.Optional(Type.Boolean()) }),
   reset: object({ ...recovery, apply: Type.Optional(Type.Boolean()) }),
   retire: Type.Union([

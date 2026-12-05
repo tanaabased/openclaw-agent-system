@@ -437,7 +437,7 @@ describe('agent/codex-intake', () => {
     unavailable = true;
     const first = await runCodexIntake(pluginData, false, deps);
     assert.ok('notice' in first);
-    assert.equal(first.notice?.severity, 'warning');
+    assert.equal(first.notice?.severity, 'error');
     assert.equal(first.notice?.notify, true);
     assert.doesNotMatch(first.notice!.message, /sensitive provider output/);
     const repeat = await runCodexIntake(pluginData, false, deps);
@@ -700,7 +700,7 @@ describe('agent/codex-intake', () => {
         await (await snapshot()).writeLedger(pendingLedger);
         assert.deepEqual(
           await inspectCodexDispatchActivation(pluginData, deps, false, false, 'intake'),
-          { sourceThreadId: 'intake-thread' },
+          { sourceThreadId: 'intake-thread', nativeId },
         );
       }
       const pendingIntakeLedger = structuredClone(original);
@@ -745,7 +745,7 @@ describe('agent/codex-intake', () => {
       assert.equal(blocked.status, 'blocked');
       assert.ok('code' in blocked);
       assert.equal(blocked.code, 'intake-automation-update-required');
-      assert.ok('notice' in blocked && blocked.notice!.message.startsWith('> ## ✨ '));
+      assert.ok('notice' in blocked && blocked.notice!.message.includes('❌ SCAN BLOCKED'));
       assert.equal((await selected.store.read())!.baselineAt, before!.baselineAt);
       assert.deepEqual((await selected.store.read())!.records, before!.records);
       const update = await plan();
@@ -880,6 +880,7 @@ describe('agent/codex-intake', () => {
     if (disable === 'workflow disable') {
       assert.deepEqual(await inspectCodexDispatchActivation(pluginData, deps, false, true), {
         sourceThreadId: 'intake-thread',
+        nativeId,
       });
     }
     await writeFile(join(workspace, 'agent.yaml'), JSON.stringify(manifest));

@@ -46,6 +46,7 @@ export default async function codexDispatchBinding(
       const occurrence = await codexDispatchNative(connection.request).occurrence(threadId);
       return {
         action: 'report',
+        runId: occurrence.id,
         automationId: occurrence.automationId,
         currentTimeIso: occurrence.currentTimeIso,
       };

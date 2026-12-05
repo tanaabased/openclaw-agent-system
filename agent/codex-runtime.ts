@@ -560,7 +560,12 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
         !/^[a-z][a-z0-9-]{0,127}$/u.test(input.code)
       )
         throw new Error('heartbeat-request-invalid');
-      const notice = codexIssueNotice({ event: 'failure', changed: true, code: input.code });
+      const notice = codexIssueNotice({
+        event: 'failure',
+        scan: 'Issue assignments',
+        changed: true,
+        code: input.code,
+      });
       writeJson({
         status: 'failure',
         response: codexHeartbeatEnvelope(input.automationId, notice.message, true),
@@ -760,6 +765,13 @@ runCodexRuntime().catch((error: unknown) => {
           event: 'failure',
           changed: true,
           code: 'code' in details ? details.code : undefined,
+          ...(process.argv[2] === 'intake' && process.argv[3] === 'scan'
+            ? { scan: 'Issue assignments' }
+            : process.argv[2] === 'dispatch' &&
+                process.argv[3] === 'review' &&
+                process.argv[4] === 'scan'
+              ? { scan: 'Review requests' }
+              : {}),
           providerDiagnostic: evidence.providerDiagnostic,
         })
       : undefined;

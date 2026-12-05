@@ -83,15 +83,14 @@ describe('agent/codex-issue-notice', () => {
     }
   });
 
-  it('should distinguish waiting for a scheduled trigger from an approval rejection', () => {
+  it('should report a missing scheduled turn as a blocked scan', () => {
     const notice = codexIssueNotice({
       event: 'failure',
       code: 'dispatch-native-occurrence-unavailable',
       changed: true,
     });
-    assert.equal(notice.severity, 'warning');
-    assert.match(notice.next, /wait for the next scheduled intake/i);
-    assert.match(notice.next, /during a scheduled run/);
+    assert.equal(notice.severity, 'error');
+    assert.equal(notice.title, 'Scan blocked');
     assert.match(notice.message, /dispatch-native-occurrence-unavailable/);
     assert.equal(
       codexIssueNotice({ event: 'failure', code: 'native-approval-denied', changed: true })

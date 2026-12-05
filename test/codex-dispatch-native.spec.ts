@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { realpath } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { CodexThreadRequest } from '../agent/codex-thread-client.ts';
 import {
@@ -97,6 +99,8 @@ describe('agent/codex-dispatch-native', () => {
     };
     item = nativeTrigger;
     assert.deepEqual(await native.occurrence('intake'), expected);
+    item = { ...nativeTrigger, namespace: 'agent', name: 'automation_run' };
+    assert.deepEqual(await native.occurrence('intake'), expected);
     const textOutput = [{ type: 'input_text', text: nativeTrigger.output }];
     item = { ...nativeTrigger, output: textOutput };
     assert.deepEqual(await native.occurrence('intake'), expected);
@@ -130,6 +134,70 @@ describe('agent/codex-dispatch-native', () => {
       content: [{ type: 'text', text: 'I authorize ongoing intake for eligible assignments.' }],
     };
     await assert.rejects(native.occurrence('intake'), /dispatch-native-occurrence-unavailable/);
+  });
+
+  it('should scan a registered job without a heartbeat item and verify scheduled effects separately', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'scheduled-input-'));
+    const path = join(root, 'rollout-intake.jsonl');
+    const id = 'current-turn';
+    const startedAt = 1796483252;
+    const envelope =
+      '<heartbeat><automation_id>native-job</automation_id><current_time_iso>2026-12-05T15:07:32.717Z</current_time_iso>';
+    const native = codexDispatchNative(async (method) => {
+      if (method === 'thread/turns/list') return { data: [{ id, startedAt }] };
+      if (method === 'thread/read') return { thread: { id: 'intake', path } };
+      assert.equal(method, 'thread/items/list');
+      return { data: [{ turnId: id, item: { type: 'commandExecution' } }] };
+    });
+    try {
+      const expected = {
+        id,
+        automationId: 'native-job',
+        currentTimeIso: new Date(startedAt * 1000).toISOString(),
+      };
+      assert.deepEqual(await native.occurrence('intake', 'native-job'), expected);
+      for (const trigger of [
+        'automation_heartbeat_scheduled',
+        'automation_heartbeat_run_now',
+        'user',
+      ]) {
+        const start = {
+          type: 'event_msg',
+          payload: {
+            type: 'task_started',
+            turn_id: id,
+            turn_attribution: { turn_id: id, turn_trigger: trigger },
+          },
+        };
+        const heartbeat = {
+          type: 'response_item',
+          payload: {
+            type: 'function_call_output',
+            namespace: 'agent',
+            name: 'automation_run',
+            output: envelope,
+            internal_chat_message_metadata_passthrough: { turn_id: id },
+          },
+        };
+        const unrelated = {
+          type: 'response_item',
+          payload: { type: 'message', content: 'x'.repeat(70000) },
+        };
+        await writeFile(
+          path,
+          [start, heartbeat, unrelated].map((record) => JSON.stringify(record)).join('\n') +
+            '\n{"type":"response_item","payload":{"type":"function_call_output","output":',
+        );
+        if (trigger === 'user')
+          await assert.rejects(
+            native.occurrence('intake'),
+            /dispatch-native-occurrence-unavailable/,
+          );
+        else assert.deepEqual(await native.occurrence('intake'), expected);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('should require one exact terminal native rejection rather than reported denial or uncertainty', async () => {

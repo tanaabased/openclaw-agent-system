@@ -135,7 +135,7 @@ export async function runCodexIntake(
         try {
           const occurrence = await (
             deps.intakeNative ?? codexDispatchNative(connection!.request)
-          ).occurrence(caller);
+          ).occurrence(caller, 'nativeId' in activation ? activation.nativeId : undefined);
           const journal = current.journal;
           await journal.observeIntake(async (state, save) =>
             acceptCodexIntakeOccurrence(
@@ -188,6 +188,7 @@ export async function runCodexIntake(
         ? {
             notice: codexIssueNotice({
               event: 'failure',
+              scan: 'Issue assignments',
               changed: result.changed,
               code: 'code' in result ? result.code : undefined,
             }),
@@ -249,7 +250,12 @@ export async function runCodexIntake(
       await save(next);
       return {
         ...result,
-        notice: codexIssueNotice({ event: 'failure', code: error.code, changed: result.changed }),
+        notice: codexIssueNotice({
+          event: 'failure',
+          scan: 'Issue assignments',
+          code: error.code,
+          changed: result.changed,
+        }),
       };
     });
   }
@@ -320,7 +326,10 @@ export async function runCodexIssuePickup(
       try {
         const occurrence = await (
           deps.intakeNative ?? codexDispatchNative(connection!.request)
-        ).occurrence(deps.threadId);
+        ).occurrence(
+          deps.threadId,
+          input.selection || input.cancel ? undefined : retained.nativeId,
+        );
         const acceptedOccurrence = Boolean(
           (await journal.inspectIntake()).issuePickup?.operations.some(
             (entry) => entry.runId === occurrence.id,
@@ -403,15 +412,28 @@ export async function runCodexIssuePickup(
                   : 'Follow next until the complete material is restored before selection.',
           };
         const reportPolicy = await readPolicy();
-        const report = issuePickupReport({
-          outcome: result,
-          debug: current.manifest.debug,
-          capacity: {
-            occupied: codexCapacity(state, reportPolicy.maxConcurrentItems, state.issuePickup)
-              .occupied,
-            limit: reportPolicy.maxConcurrentItems,
-          },
-        });
+        const report =
+          result.status === 'failed' && !input.selection
+            ? {
+                response: codexIssueNotice({
+                  event: 'failure',
+                  scan: 'Issue pickup',
+                  changed: true,
+                  code: result.code,
+                  providerDiagnostic:
+                    'providerDiagnostic' in result ? result.providerDiagnostic : undefined,
+                }).message,
+                notify: true,
+              }
+            : issuePickupReport({
+                outcome: result,
+                debug: current.manifest.debug,
+                capacity: {
+                  occupied: codexCapacity(state, reportPolicy.maxConcurrentItems, state.issuePickup)
+                    .occupied,
+                  limit: reportPolicy.maxConcurrentItems,
+                },
+              });
         return {
           ...omit(result, ['selectionGuidance']),
           response: codexHeartbeatEnvelope(
@@ -428,7 +450,11 @@ export async function runCodexIssuePickup(
     );
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error;
-    throw new IssuePickupFailure(error, { debug, automationId: nativeOccurrence?.automationId });
+    throw new IssuePickupFailure(error, {
+      scan: !input.selection,
+      debug,
+      automationId: nativeOccurrence?.automationId,
+    });
   }
 }
 

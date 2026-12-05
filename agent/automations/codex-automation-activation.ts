@@ -213,7 +213,10 @@ export async function inspectCodexDispatchActivation(
       );
   }
   if (capability === 'intake' || capability === 'assessment')
-    return { sourceThreadId: record.definition.targetThreadId };
+    return {
+      sourceThreadId: record.definition.targetThreadId,
+      ...((capability === 'intake' || retainedWork) && { nativeId: record.nativeId }),
+    };
   // New workflows require current activation; retained tasks keep their recorded scope.
   if (
     (capability === 'review' && workflow !== 'review-request') ||

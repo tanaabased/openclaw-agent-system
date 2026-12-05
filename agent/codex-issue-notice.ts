@@ -42,6 +42,13 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
         : 'Installation database needs an update before this operation can continue.',
       next: 'Run Agent System Install, then retry this operation.',
     };
+  if (code === 'dispatch-assessment-guidance-unreadable')
+    return {
+      severity: 'error',
+      title: 'Configured guidance is unavailable',
+      summary: 'The configured guidance could not be read.',
+      next: 'Check the configured guidance and restore a readable source.',
+    };
   if (code === 'feedback-send-unresolved')
     return {
       severity: 'warning',
@@ -124,12 +131,15 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       summary: 'A retained reset must be reconciled before this operation can continue.',
       next: 'Reconcile the existing reset and native receipt; preserve the chat and worktree.',
     };
-  if (code === 'dispatch-native-occurrence-unavailable')
+  if (
+    code === 'dispatch-native-occurrence-unavailable' ||
+    code === 'dispatch-native-turn-unavailable'
+  )
     return {
-      severity: 'warning',
-      title: 'Waiting for a scheduled intake run',
-      summary: 'This operation could not verify a current native scheduled intake run.',
-      next: 'After an ordinary operator message, wait for the next scheduled intake. Do not repeat the authorization or reuse an earlier trigger. If this happens during a scheduled run, inspect its native trigger and retained state; do not reset assignments or create replacement chats.',
+      severity: 'error',
+      title: 'Scan blocked',
+      summary: 'Codex could not verify the current automation run.',
+      next: 'Check the registered coordinator and its native run evidence before resuming.',
     };
   if (code === 'delivery-body-required')
     return {
@@ -362,6 +372,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
 /** classify user impact independently of polling status and never render raw errors. */
 export default function codexIssueNotice(input: {
   event: IssueNoticeEvent;
+  scan?: string;
   changed: boolean;
   emoji?: string;
   code?: string;
@@ -379,9 +390,13 @@ export default function codexIssueNotice(input: {
       )
     : undefined;
   const code = input.code && /^[a-z][a-z0-9-]{0,127}$/u.test(input.code) ? input.code : undefined;
-  const copy =
+  const reason =
     input.event === 'failure' ? failure(code ?? 'unknown', diagnostic) : events[input.event];
+  const copy: NoticeCopy = input.scan
+    ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
+    : reason;
   const facts = [
+    ...(input.scan ? [{ label: 'Workflow', value: text(input.scan) }] : []),
     ...(input.issue
       ? [{ label: 'Issue', value: `[${text(input.issue.label)}](${input.issue.url})` }]
       : []),
