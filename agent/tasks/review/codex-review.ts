@@ -26,6 +26,7 @@ import {
   type ClaimClient,
 } from '../dispatch/assignment-claim.ts';
 import { recordUnsubmittedCreation } from '../dispatch/codex-dispatch-unsubmitted.ts';
+import type { DispatchState } from '../dispatch/codex-dispatch-state.ts';
 import codexCapacity from '../dispatch/codex-capacity.ts';
 import { inspectCodexReviewActivation } from '../../automations/codex-automation-activation.ts';
 import acceptCodexIntakeOccurrence from '../../codex-intake-occurrence.ts';
@@ -105,7 +106,143 @@ export default async function codexReview(
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
   const native = deps.native ?? codexDispatchNative(connection!.request);
+  const registerOccurrence = async (state: DispatchState, save: () => Promise<void>) => {
+    const inspect = (turnId: string) =>
+      (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, state.run?.id === turnId);
+    let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
+    const occurrence = await native.occurrence(
+      caller,
+      input.operation === 'scan'
+        ? async (id) => {
+            scanActivation = await inspect(id);
+            return scanActivation.nativeId;
+          }
+        : undefined,
+    );
+    const activation = scanActivation ?? (await inspect(occurrence.id));
+    if (activation.threadId !== caller || activation.nativeId !== occurrence.automationId)
+      throw new Error('review-native-occurrence-mismatch');
+    await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
+    return { occurrence, activation };
+  };
+  const connect = async (signal: AbortSignal) => {
+    const client = deps.connect
+      ? await deps.connect(current.workspace, signal)
+      : new GitHubWorkEventClient(
+          (await connectCodexGitHubAccount(current.workspace, signal)).account,
+        );
+    if (
+      typeof current.manifest.github?.username !== 'string' ||
+      client.identity.login.toLowerCase() !== current.manifest.github.username.toLowerCase()
+    )
+      throw new Error('review-account-mismatch');
+    await current.store.identities.resolve(policy, client, 'review');
+    return client;
+  };
+  const fresh = async (signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const next = await selectCodexTaskContext(pluginData, deps, {
+      resolvePolicy: false,
+      inspectionOnly: true,
+    });
+    if (
+      next.workspace !== current.workspace ||
+      next.agentId !== current.agentId ||
+      next.digest !== current.digest
+    )
+      throw new Error('review-policy-changed');
+  };
+  const retain = async (
+    admission: ReturnType<typeof admitReview>,
+    state: DispatchState,
+    save: () => Promise<void>,
+    signal: AbortSignal,
+    scanOwners?: Map<string, string>,
+  ) => {
+    if (state.records.some((entry) => entry.id === admission.id)) return false;
+    const key = reviewKey(admission);
+    const existing = state.records.find(
+      (entry) => entry.issueKey === key && !entry.reset && !entry.supersededBy,
+    );
+    if (existing?.request) return false;
+    if (scanOwners && existing?.id !== scanOwners.get(key)) throw new Error('review-owner-changed');
+    await fresh(signal);
+    if (existing) existing.supersededBy = admission.id;
+    state.records.push({
+      id: admission.id,
+      reviewAdmission: admission,
+      issueKey: key,
+      sourceThreadId: caller,
+      createdAt: admission.admittedAt,
+      manifestDigest: current.digest,
+    });
+    await save();
+    scanOwners?.set(key, admission.id);
+    return true;
+  };
   try {
+    if (input.operation === 'scan') {
+      const now = Date.now();
+      const { occurrence, activation, resetGeneration, owners } = await journal.exclusive(
+        async (state, save) => ({
+          ...(await registerOccurrence(state, save)),
+          resetGeneration: state.resetGeneration,
+          owners: new Map(
+            state.records
+              .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
+              .map((r) => [r.issueKey, r.id]),
+          ),
+        }),
+      );
+      const signal = new AbortController().signal;
+      const client = await connect(signal);
+      let admitted = 0;
+      const scan = await discoverReviews(
+        client,
+        policy,
+        {
+          scope: journal.scope,
+          workspaceDir: current.workspace,
+          agentId: current.agentId,
+        },
+        now,
+        await activation.baseline(client.identity.login),
+        signal,
+        async (admission) => {
+          await journal.exclusive(async (state, save, commitSignal) => {
+            if (state.resetGeneration !== resetGeneration)
+              throw new Error('notification-reset-stale-operation');
+            if (await retain(admission, state, save, commitSignal, owners)) admitted++;
+          });
+        },
+      );
+      if (scan.status === 'failed') {
+        const notice = codexIssueNotice({
+          event: 'failure',
+          scan: 'Review requests',
+          changed: true,
+          code: scan.obstacles[0]?.code,
+        });
+        return {
+          ...scan,
+          admitted,
+          presentation: notice.message,
+          response: codexHeartbeatEnvelope(occurrence.automationId, notice.message, true),
+          instruction: 'Return response unchanged as the final heartbeat.',
+        };
+      }
+      return {
+        ...scan,
+        admitted,
+        ...(scan.obstacles.length
+          ? {
+              presentation: reviewIntake('obstacles', scan.obstacles),
+            }
+          : {}),
+        instruction:
+          'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
+      };
+    }
     return await journal.exclusive(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
@@ -137,130 +274,18 @@ export default async function codexReview(
         operatorInput = await native.operatorInput(caller);
         turnId = operatorInput.turnId;
       } else {
-        const inspect = (turnId: string) =>
-          (deps.activation ?? inspectCodexReviewActivation)(
-            pluginData,
-            deps,
-            state.run?.id === turnId,
-          );
-        let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
-        const occurrence = await native.occurrence(
-          caller,
-          input.operation === 'scan'
-            ? async (id) => {
-                scanActivation = await inspect(id);
-                return scanActivation.nativeId;
-              }
-            : undefined,
-        );
-        const activation = scanActivation ?? (await inspect(occurrence.id));
-        if (activation.threadId !== caller || activation.nativeId !== occurrence.automationId)
-          throw new Error('review-native-occurrence-mismatch');
-        await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
+        const { occurrence, activation } = await registerOccurrence(state, save);
         turnId = occurrence.id;
         baseline = activation.baseline;
       }
-      const client = deps.connect
-        ? await deps.connect(current.workspace, signal)
-        : new GitHubWorkEventClient(
-            (await connectCodexGitHubAccount(current.workspace, signal)).account,
-          );
+      const client = await connect(signal);
       const claimClient = () => {
         if (deps.claimClient) return deps.claimClient;
         if (!(client instanceof GitHubWorkEventClient))
           throw new Error('review-provider-binding-required');
         return new GitHubAssignmentClaimClient(client);
       };
-      if (
-        typeof current.manifest.github?.username !== 'string' ||
-        client.identity.login.toLowerCase() !== current.manifest.github.username.toLowerCase()
-      )
-        throw new Error('review-account-mismatch');
-      await current.store.identities.resolve(policy, client, 'review');
-      const fresh = async () => {
-        signal.throwIfAborted();
-        const next = await selectCodexTaskContext(pluginData, deps, {
-          resolvePolicy: false,
-          inspectionOnly: true,
-        });
-        if (
-          next.workspace !== current.workspace ||
-          next.agentId !== current.agentId ||
-          next.digest !== current.digest
-        )
-          throw new Error('review-policy-changed');
-      };
-      const retain = async (admission: ReturnType<typeof admitReview>) => {
-        const existing = state.records.find(
-          (entry) => entry.issueKey === reviewKey(admission) && !entry.reset && !entry.supersededBy,
-        );
-        if (existing?.request) return existing;
-        let retained = state.records.find((entry) => entry.id === admission.id);
-        if (!retained) {
-          if (existing) existing.supersededBy = admission.id;
-          retained = {
-            id: admission.id,
-            reviewAdmission: admission,
-            issueKey: reviewKey(admission),
-            sourceThreadId: caller,
-            createdAt: now,
-            manifestDigest: current.digest,
-          };
-          state.records.push(retained);
-          await fresh();
-          await save();
-        }
-        return retained;
-      };
       const obstacles: Array<{ target?: string; code: string }> = [];
-      if (input.operation === 'scan') {
-        if (!baseline) throw new Error('review-native-occurrence-mismatch');
-        let admitted = 0;
-        const scan = await discoverReviews(
-          client,
-          policy,
-          {
-            scope: journal.scope,
-            workspaceDir: current.workspace,
-            agentId: current.agentId,
-          },
-          now,
-          await baseline(client.identity.login),
-          signal,
-          async (admission) => {
-            if (state.records.some((entry) => entry.id === admission.id)) return;
-            const count = state.records.length;
-            await retain(admission);
-            if (state.records.length > count) admitted++;
-          },
-        );
-        if (scan.status === 'failed') {
-          const notice = codexIssueNotice({
-            event: 'failure',
-            scan: 'Review requests',
-            changed: true,
-            code: scan.obstacles[0]?.code,
-          });
-          return {
-            ...scan,
-            admitted,
-            presentation: notice.message,
-            response: codexHeartbeatEnvelope(state.run!.automationId, notice.message, true),
-            instruction: 'Return response unchanged as the final heartbeat.',
-          };
-        }
-        return {
-          ...scan,
-          admitted,
-          ...(scan.obstacles.length
-            ? {
-                presentation: reviewIntake('obstacles', scan.obstacles),
-              }
-            : {}),
-          instruction:
-            'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
-        };
-      }
       if (input.operation === 'launch') {
         if (!operatorInput || !input.target) throw new Error('review-operator-target-required');
         const match =
@@ -287,7 +312,7 @@ export default async function codexReview(
           now,
         });
         if (input.overrides) admission.selections = input.overrides;
-        if (!selected[0]) await retain(admission);
+        if (!selected[0]) await retain(admission, state, save, signal);
         else if (
           input.overrides &&
           automationHash(selected[0].reviewAdmission!.selections) !==
@@ -320,7 +345,7 @@ export default async function codexReview(
             workspace: current.workspace,
             resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
           });
-        return publishOwnedReview(owned, input, turnId, client, policy, fresh, save);
+        return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
       }
       if (input.operation === 'context' || input.operation === 'publish')
         throw new Error('review-native-owner-required');
@@ -384,7 +409,7 @@ export default async function codexReview(
           git: deps.git,
           readConfiguration:
             deps.readCleanupConfiguration ?? (() => codexCleanupConfiguration(pluginData)),
-          fresh,
+          fresh: () => fresh(signal),
           save,
         });
         if (retirement) return retirement;
@@ -438,7 +463,7 @@ export default async function codexReview(
                 admission.origin.kind === 'request' ? pending.request : undefined,
               );
               if (proof) {
-                await fresh();
+                await fresh(signal);
                 recordUnsubmittedCreation(pending, proof, now);
                 await save();
                 if (pending.creationFailure?.terminal) throw new Error(pending.blocker);
@@ -566,7 +591,7 @@ export default async function codexReview(
                       pending.reviewObservation = fingerprint;
                       delete pending.nativeInactive;
                     },
-                    assertCurrent: fresh,
+                    assertCurrent: () => fresh(signal),
                     save,
                   });
                   return {
@@ -682,7 +707,7 @@ export default async function codexReview(
               thinking: settings.thinking,
               target: { type: 'projectless' },
             };
-            await fresh();
+            await fresh(signal);
             if (!operator && state.run) state.run.actions++;
             await save();
             return {

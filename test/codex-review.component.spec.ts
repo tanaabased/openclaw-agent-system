@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 
 import codexReview, { type CodexReviewDependencies } from '../agent/tasks/review/codex-review.ts';
@@ -138,6 +139,68 @@ describe('agent/tasks/review native first review', () => {
   });
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
+
+  it('should register issue assignments while a review request lookup is in flight', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const lookup = client.reviewRequests.current;
+    client.reviewRequests.current = async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return lookup(...args);
+    };
+    deps.connect = async () => client;
+    const scan = call('scan');
+    const assignment = {
+      id: 'concurrent-assignment',
+      automationId: 'issue-assignments',
+      currentTimeIso: new Date(f.now).toISOString(),
+    };
+    try {
+      await Promise.race([
+        started.promise,
+        scan.then(() => {
+          throw new Error('lookup was skipped');
+        }),
+      ]);
+      // Fail immediately if discovery holds the real per-agent dispatch lock.
+      await journal.exclusive(
+        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        false,
+        'occurrence-registration',
+      );
+    } finally {
+      resume.resolve();
+      await scan;
+    }
+    const result = await scan;
+    assert.equal('admitted' in result && result.admitted, 1);
+    const state = await journal.read();
+    assert.equal(state.run?.id, assignment.id);
+    assert.equal(state.records.length, 1);
+    assert.equal(state.records[0]?.reviewAdmission?.issue.number, 3);
+  });
+
+  it('should preserve a manual review admitted during discovery of the same pr', async () => {
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const lookup = client.reviewRequests.current;
+    client.reviewRequests.current = async (...args) => {
+      const event = await lookup(...args);
+      assert.equal((await call('launch', { target }, 'operator')).status, 'admitted');
+      return event;
+    };
+    deps.connect = async () => client;
+    const result = await call('scan');
+    assert.equal(result.status, 'partial');
+    assert.equal('admitted' in result && result.admitted, 0);
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const { records } = await journal.read();
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.reviewAdmission?.origin.kind, 'operator');
+    assert.equal(records[0]?.supersededBy, undefined);
+  });
 
   it('should admit only review events strictly after activation even on a delayed first scan', async () => {
     const at = requestAt + 1000;
