@@ -16,7 +16,6 @@ import {
   issuePickupConfigurationCode,
   issuePickupErrorCode,
 } from './automations/issue-pickup-jobs.ts';
-import reconcileIssuePickup from './issue-pickup-reconcile.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
 import openClawCapacity, { openClawItemOccupied } from './tasks/dispatch/openclaw-capacity.ts';
@@ -206,26 +205,27 @@ export default class OpenClawIntake {
     if (!selected || !pickupStore) throw new IntakeError('issue-pickup-activation-required');
     const code = issuePickupConfigurationCode(selected.policy);
     if (code) throw new IntakeError(code);
-    await pickupStore.owner();
-    const client = (await this.dependencies.connect(
-      { manifest, workspaceDir: workspace },
-      AbortSignal.timeout(30_000),
-    )) as IssuePickupClient;
-    if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
-      throw new IntakeError('intake-github-identity-mismatch');
-    await store.identities.resolve(selected.policy, client, 'assignment');
-    return dispatch(store.location.root).exclusive(async (state, save) =>
-      pickupStore.prepare({
+    return pickupStore.prepare(
+      {
         policy: selected.policy,
         runtime: 'openclaw',
         scope: store.location.scope,
         workspaceDir: workspace,
         agentId: manifest.agent.id,
-        client,
+        client: async () => {
+          const client = (await this.dependencies.connect(
+            { manifest, workspaceDir: workspace },
+            AbortSignal.timeout(30_000),
+          )) as IssuePickupClient;
+          if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
+            throw new IntakeError('intake-github-identity-mismatch');
+          await store.identities.resolve(selected.policy, client, 'assignment');
+          return client;
+        },
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         now: (this.dependencies.now ?? Date.now)(),
-        reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
-      }),
+      },
+      dispatch(store.location.root),
     );
   }
   async inspectPickup(manifest: AgentManifest, workspaceDir: string) {

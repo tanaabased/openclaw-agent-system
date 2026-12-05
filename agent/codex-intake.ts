@@ -2,7 +2,6 @@ import { codexPickupStore } from './storage/codex-storage.ts';
 import { withDispatchTask } from './tasks/dispatch/dispatch-task-scope.ts';
 import IssuePickupFailure from './issue-pickup-failure.ts';
 import { omit } from 'lodash-es';
-import reconcileIssuePickup from './issue-pickup-reconcile.ts';
 import workflowFailure from './tasks/workflow-failure.ts';
 import type { GitHubNotificationPolicy } from '../channels/github/workflow-policy.ts';
 import issuePickupReport from './issue-pickup-report.ts';
@@ -469,23 +468,18 @@ export async function prepareCodexPickupEnrollment(
   const code = issuePickupConfigurationCode(policy);
   if (code) throw new IntakeError(code);
   const store = await codexPickupStore(pluginData, current.manifest);
-  await store.owner();
-  const client = (await connectSelected(
-    current,
-    deps,
-    AbortSignal.timeout(30_000),
-  )) as IssuePickupClient;
-  return current.journal.exclusive(async (state, save) =>
-    store.prepare({
+  return store.prepare(
+    {
       policy,
       runtime: 'codex',
       scope: current.store.location.scope,
       workspaceDir: current.workspace,
       agentId: current.agentId,
-      client,
+      client: () =>
+        connectSelected(current, deps, AbortSignal.timeout(30_000)) as Promise<IssuePickupClient>,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       now: (deps.now ?? Date.now)(),
-      reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
-    }),
+    },
+    current.journal,
   );
 }
