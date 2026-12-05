@@ -251,12 +251,13 @@ export default function createDispatchTool(input: {
             let result;
             if (params.action === 'review' && params.operation === 'check')
               result = await openClawConditionCheck(async (budget) => {
-                const binding = await loaded(context);
+                const binding = await budget.read('manifest-binding', () => loaded(context));
                 return openClawReviewCheck(
                   service.dependencies,
                   binding.manifest,
                   binding.scope.workspaceDir,
-                  budget.signal,
+                  signal,
+                  budget,
                 );
               }, signal);
             else if (params.action === 'check')

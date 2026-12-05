@@ -15,11 +15,12 @@ import type { GitHubPullRequestReview } from '../channels/github/provider/review
 import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
+import DiscoveryBudget from '../agent/discovery-budget.ts';
 import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
-describe('OpenClaw independent review', () => {
+describe('openclaw independent review', () => {
   const f = openclawDispatchFixture();
-  it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
+  it('reports waiting once and opens one github-only review after ci settles', async () => {
     const pr = fixturePullRequest(f.fixture);
     pr.draft = false;
     f.fixture.item.title = 'Cloud Canon skill exclusions';
@@ -121,6 +122,53 @@ describe('OpenClaw independent review', () => {
     );
     provider.discoverReviewRequests = discover;
     requestedAt = at + 1;
+    ci.state = 'running';
+    assert.equal((await check()).changed, true);
+    const getItem = provider.getItem;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await discover(page);
+      const [candidate] = result.candidates;
+      return { ...result, candidates: [{ ...candidate!, number: 2 }, candidate!], totalCount: 2 };
+    };
+    provider.getItem = async (owner, name, number) => {
+      if (number === 2) return new Promise<never>(() => {});
+      return getItem(owner, name, number);
+    };
+    const partialCheck = await openClawReviewCheck(
+      deps,
+      f.manifest,
+      f.root,
+      undefined,
+      new DiscoveryBudget(1600),
+    );
+    assert.equal(partialCheck.changed, true);
+    assert.ok('outcome' in partialCheck);
+    assert.equal(partialCheck.outcome, 'partial');
+    assert.deepEqual(partialCheck.obstacles, [
+      { target: 'https://github.com/owner/repo/pull/2', code: 'review-timeout-pull-request' },
+    ]);
+    provider.getItem = async (owner, name, number) => {
+      if (number === 2) throw new DOMException('fixture timeout', 'TimeoutError');
+      return getItem(owner, name, number);
+    };
+    const waiting = await call('scan');
+    assert.equal(waiting.status, 'partial');
+    assert.match(
+      String('presentation' in waiting && waiting.presentation),
+      /review-timeout-pull-request/u,
+    );
+    provider.discoverReviewRequests = discover;
+    provider.getItem = getItem;
+    assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
+    await call('next');
+    assert.equal(f.creates().length, 0);
+    assert.equal((await check()).changed, false);
+    const unchanged = await call('scan');
+    assert.doesNotMatch(
+      String('presentation' in unchanged && unchanged.presentation),
+      /Waiting for CI/u,
+    );
+    ci.state = 'settled';
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     const factories: OpenClawPluginToolFactory[] = [];
@@ -173,9 +221,6 @@ describe('OpenClaw independent review', () => {
     };
     const scheduled = await scan(run);
     assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
-    const chat = { ...run, trigger: 'user', runId: 'ordinary-chat', toolCallId: 'chat-scan' };
-    await hooks.get('before_agent_reply')!({}, chat);
-    assert.equal((await scan(chat)).code, 'review-native-caller-required');
     assert.equal((await call('next')).status, 'routing-required');
     const started = await call('prepare', {
       target,

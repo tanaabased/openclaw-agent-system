@@ -4,6 +4,25 @@ import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import workflowFailure from '../workflow-failure.ts';
 import { admitReview, type ReviewAdmission } from './review-admission.ts';
+import type DiscoveryBudget from '../../discovery-budget.ts';
+import { DiscoveryPaused } from '../../discovery-budget.ts';
+
+export function reviewDiscoveryFailure(
+  error: unknown,
+  fallback: string,
+  budget?: DiscoveryBudget,
+  target?: string,
+) {
+  return {
+    target,
+    code:
+      budget &&
+      (error instanceof DiscoveryPaused ||
+        (error instanceof Error && error.name === 'TimeoutError'))
+        ? `review-timeout-${budget.operation}`
+        : workflowFailure(error, fallback).code,
+  };
+}
 
 export default async function discoverReviews(
   client: Pick<
@@ -18,15 +37,17 @@ export default async function discoverReviews(
   baselineAt: number,
   signal: AbortSignal,
   retain: (admission: ReviewAdmission) => Promise<void>,
+  budget?: DiscoveryBudget,
 ) {
   const obstacles: Array<{ code: string; target?: string }> = [];
   for (let page = 1; ;) {
     let result;
     try {
-      result = await client.discoverReviewRequests(page);
+      const search = () => client.discoverReviewRequests(page);
+      result = await (budget ? budget.read('request-search', search) : search());
     } catch (error) {
       signal.throwIfAborted();
-      obstacles.push({ code: workflowFailure(error, 'review-discovery-failed').code });
+      obstacles.push(reviewDiscoveryFailure(error, 'review-discovery-failed', budget));
       return { status: page === 1 ? ('failed' as const) : ('partial' as const), obstacles };
     }
     if (result.incomplete) {
@@ -35,13 +56,21 @@ export default async function discoverReviews(
     }
     for (const candidate of result.candidates) {
       let target: string | undefined;
+      // reserve time for later candidates rather than letting one stalled read consume it all.
+      const slice = budget?.fork(budget.remaining / 2);
+      const read = <T>(step: string, operation: () => Promise<T>) =>
+        slice ? slice.read(step, operation) : operation();
       try {
         const { owner, name } = githubRepositoryPath(candidate.repositoryPath);
         target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
-        const repository = await client.getRepository(owner!, name!);
+        const repository = await read('repository', () => client.getRepository(owner!, name!));
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
-        const item = await client.getItem(owner!, name!, candidate.number);
-        const request = await client.reviewRequests.current(owner!, name!, candidate.number);
+        const item = await read('pull-request', () =>
+          client.getItem(owner!, name!, candidate.number),
+        );
+        const request = await read('request-timeline', () =>
+          client.reviewRequests.current(owner!, name!, candidate.number),
+        );
         if (
           !request ||
           !(Date.parse(request.createdAt) > baselineAt) ||
@@ -64,10 +93,10 @@ export default async function discoverReviews(
         await retain(admission);
       } catch (error) {
         signal.throwIfAborted();
-        obstacles.push({
-          target,
-          code: workflowFailure(error, 'review-request-observation-failed').code,
-        });
+        obstacles.push(
+          reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+        );
+        if (budget?.exhausted) return { status: 'partial' as const, obstacles };
       }
     }
     if (!result.nextPage || result.nextPage === 1) break;

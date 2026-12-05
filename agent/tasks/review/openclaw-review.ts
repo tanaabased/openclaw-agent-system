@@ -9,7 +9,6 @@ import OpenClawDispatchContext, {
 import reconcileOpenClawLifecycle from '../dispatch/openclaw-assignment-lifecycle.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
 import { operatorInputEvent } from '../../openclaw-session-input.ts';
-import workflowFailure from '../workflow-failure.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
 import GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
@@ -29,7 +28,8 @@ import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
 import authorizeFeedback from '../feedback/feedback-source-context.ts';
 import feedbackPresentation from '../feedback/feedback-presentation.ts';
 import publishOwnedReview from './publish-owned-review.ts';
-import discoverReviews from './discover-reviews.ts';
+import DiscoveryBudget from '../../discovery-budget.ts';
+import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
 import observeReview from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
@@ -242,22 +242,72 @@ export default async function openClawReview(
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
       if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
+      const budget = new DiscoveryBudget(20_000, signal);
+      const baseline = await budget
+        .read('review-baseline', () =>
+          deps.reviewBaseline!(manifest, workspace, client.identity.login),
+        )
+        .catch((error: unknown) => {
+          signal.throwIfAborted();
+          return reviewDiscoveryFailure(error, 'review-baseline-failed', budget);
+        });
+      if (typeof baseline !== 'number')
+        return {
+          status: 'failed',
+          obstacles: [baseline],
+          presentation: reviewIntake('failed', [baseline]),
+        };
       const scan = await discoverReviews(
         client,
         policy,
         binding,
         now,
-        await deps.reviewBaseline(manifest, workspace, client.identity.login),
+        baseline,
         signal,
         retain,
+        budget.fork(budget.remaining / 2),
       );
+      const waiting: ReviewNoticeItem[] = [];
+      const unchecked = active.filter(
+        (record) => !record.supersededBy && !record.request && !record.reviewWaitingNotice,
+      );
+      for (const record of unchecked) {
+        const slice = budget.fork(budget.remaining / 2);
+        const target = reviewTarget(record);
+        try {
+          const observed = await observeReview(
+            record.reviewAdmission!,
+            client,
+            policy,
+            false,
+            slice,
+          );
+          if (observed.status === 'waiting-ci') {
+            record.reviewWaitingNotice = true;
+            waiting.push({ target, code: 'waiting-ci' });
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          scan.obstacles.push(
+            reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+          );
+          if (budget.exhausted) break;
+        }
+      }
+      if (waiting.length) {
+        await fresh();
+        await save();
+      }
+      const status =
+        scan.status === 'failed' ? 'failed' : scan.obstacles.length ? 'partial' : scan.status;
       return {
         ...scan,
-        ...(scan.obstacles.length
+        status,
+        ...(scan.obstacles.length || waiting.length
           ? {
               presentation: reviewIntake(
-                scan.status === 'failed' ? 'failed' : 'obstacles',
-                scan.obstacles,
+                status === 'failed' ? 'failed' : scan.obstacles.length ? 'obstacles' : 'waiting',
+                [...scan.obstacles, ...waiting],
               ),
             }
           : {}),
@@ -277,7 +327,11 @@ export default async function openClawReview(
       throw new Error('review-coordinator-required');
     const obstacles: Array<{ target: string; code: string }> = [];
     const waiting: ReviewNoticeItem[] = [];
+    const observationBudget =
+      !target && coordinator ? new DiscoveryBudget(20_000, signal) : undefined;
+    let alreadyWaiting = false;
     for (const record of candidates) {
+      const slice = observationBudget?.fork(observationBudget.remaining / 2);
       try {
         const admission = record.reviewAdmission!;
         const url = reviewTarget(record);
@@ -286,10 +340,13 @@ export default async function openClawReview(
           client,
           policy,
           !!record.sessionCreation?.verified,
+          slice,
         );
         if (observed.status !== 'ready') {
-          if (observed.status === 'waiting-ci')
-            waiting.push({ target: url, code: observed.status });
+          if (observed.status === 'waiting-ci') {
+            if (target || !coordinator) waiting.push({ target: url, code: observed.status });
+            else alreadyWaiting = true;
+          }
           if (target)
             return {
               status: observed.status,
@@ -547,17 +604,22 @@ export default async function openClawReview(
         if (target) throw error;
         obstacles.push({
           target: reviewTarget(record),
-          code: workflowFailure(error, 'review-operation-failed').code,
+          code: reviewDiscoveryFailure(error, 'review-operation-failed', slice).code,
         });
+        if (observationBudget?.exhausted) break;
       }
     }
     return {
       status: obstacles.length ? 'obstacles' : 'unchanged',
       ...(obstacles.length ? { obstacles } : {}),
-      presentation: reviewIntake(
-        obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
-        [...obstacles, ...waiting],
-      ),
+      ...(alreadyWaiting && !obstacles.length && !waiting.length
+        ? {}
+        : {
+            presentation: reviewIntake(
+              obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
+              [...obstacles, ...waiting],
+            ),
+          }),
     };
   });
 }
