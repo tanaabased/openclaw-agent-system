@@ -71,19 +71,17 @@ export function assertDispatchProjectInventory(projects: unknown): asserts proje
     throw new Error('dispatch-project-inventory-invalid');
 }
 
-/** verify one saved project's primary checkout; repository preparation remains a separate step. */
-export async function resolveDispatchProject(
+/** Match and verify a saved local checkout without preparing any refs. */
+export async function findDispatchProject(
   input: {
     projects: unknown;
     repository: string;
-    defaultBranch: string;
-    startingHead?: { headRef: string; headSha: string; baseRef?: string };
-    reviewHead?: { number: number; sha: string };
     workspace: string;
     explicitPath?: string;
+    skipIneligiblePaths?: boolean;
   },
   git: DispatchGit = dispatchGit,
-): Promise<DispatchProject> {
+) {
   assertDispatchProjectInventory(input.projects);
   const configured = input.explicitPath;
   const expectedPath =
@@ -118,8 +116,21 @@ export async function resolveDispatchProject(
       return undefined;
     });
     if (!path) continue;
-    if (path !== project.path) throw new Error('dispatch-project-path-unsafe');
-    await ensureRepositoryDirectory(path, false);
+    if (path !== project.path) {
+      if (input.skipIneligiblePaths) continue;
+      throw new Error('dispatch-project-path-unsafe');
+    }
+    try {
+      await ensureRepositoryDirectory(path, false);
+    } catch (error) {
+      if (
+        input.skipIneligiblePaths &&
+        error instanceof RepositoryPreparationError &&
+        ['repository-path-unsafe', 'repository-path-missing'].includes(error.code)
+      )
+        continue;
+      throw error;
+    }
     let origin: string;
     try {
       if (!(await git(path, ['remote'])).split('\n').includes('origin')) continue;
@@ -131,14 +142,27 @@ export async function resolveDispatchProject(
     if (githubOrigin(origin) === input.repository.toLowerCase())
       matches.push({ id: project.projectId, path });
   }
-  if (matches.length !== 1)
-    throw new Error(matches.length ? 'dispatch-project-ambiguous' : 'dispatch-project-missing');
-  const project = matches[0]!;
+  if (matches.length > 1) throw new Error('dispatch-project-ambiguous');
+  const project = matches[0];
+  if (!project) return;
   if (
     (await git(project.path, ['rev-parse', '--is-bare-repository'])) !== 'false' ||
     (await git(project.path, ['rev-parse', '--show-toplevel'])) !== project.path
   )
     throw new RepositoryPreparationError('dispatch-project-workspace-required', project.path);
+  return project;
+}
+
+export async function resolveDispatchProject(
+  input: Parameters<typeof findDispatchProject>[0] & {
+    defaultBranch: string;
+    startingHead?: { headRef: string; headSha: string; baseRef?: string };
+    reviewHead?: { number: number; sha: string };
+  },
+  git: DispatchGit = dispatchGit,
+): Promise<DispatchProject> {
+  const project = await findDispatchProject(input, git);
+  if (!project) throw new Error('dispatch-project-missing');
   if (input.reviewHead) {
     const { number, sha } = input.reviewHead;
     if (!Number.isSafeInteger(number) || number < 1 || !/^[a-f0-9]{40,64}$/u.test(sha))

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { automationHash } from '../agent/automation-hash.ts';
 
@@ -48,6 +48,7 @@ describe('agent/tasks/review native first review', () => {
       threadId: 'review-coordinator',
       native: f.deps.native,
       git: f.deps.git,
+      readProjects: async () => [],
       activation: async () => ({
         threadId: 'review-coordinator',
         nativeId: 'native-intake',
@@ -154,6 +155,51 @@ describe('agent/tasks/review native first review', () => {
     const again = await call('scan');
     assert.equal('admitted' in again && again.admitted, 0);
   });
+
+  for (const matching of [true, false]) {
+    it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
+      const unrelated = join(f.workspace, 'unrelated');
+      await mkdir(unrelated);
+      await chmod(unrelated, 0o775);
+      const saved = {
+        path: f.source,
+        projectId: 'review-project',
+        projectKind: 'local',
+        hostId: 'local',
+        isGitRepository: true,
+      };
+      deps.readProjects = async () => [
+        { ...saved, path: unrelated, projectId: 'unrelated-project' },
+        ...(matching ? [saved] : []),
+      ];
+      const git = deps.git!;
+      deps.git = async (cwd, argv, signal) => {
+        assert.notEqual(argv[0], 'fetch');
+        assert.notEqual(cwd, unrelated);
+        return git(cwd, argv, signal);
+      };
+      ci.state = 'settled';
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      const prepared = await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+      });
+      assert.equal(prepared.status, 'prepared');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const record = (await journal.read()).records[0]!;
+      assert.deepEqual(
+        record.request?.target,
+        matching
+          ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
+          : { type: 'projectless' },
+      );
+      assert.equal(record.project, undefined);
+      assert.equal(record.worktree, undefined);
+      f.created();
+      assert.equal((await call('reconcile', { target })).status, 'reconciled');
+    });
+  }
 
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
