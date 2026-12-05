@@ -9,6 +9,7 @@ import { claimRouteEligibility, readAssignmentClaims } from '../dispatch/assignm
 import reviewClaimSource from './review-claim-source.ts';
 import reviewPolicy from './review-policy.ts';
 import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
+import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 import observeReview from './review-observation.ts';
 import { reviewKey, type ReviewAdmission } from './review-admission.ts';
 import { assertNotificationManagement } from '../../notification-reset-state.ts';
@@ -53,6 +54,7 @@ export default async function openClawReviewCheck(
   const baseline = await budget.read('review-baseline', () =>
     deps.reviewBaseline!(manifest, workspace, client.identity.login),
   );
+  const order = reviewReadOrder(deps, scope, 'check');
   const scan = await discoverReviews(
     client,
     policy,
@@ -65,6 +67,7 @@ export default async function openClawReviewCheck(
       if (!records.some((r) => r.issueKey === key && r.request)) pending.set(key, admission);
     },
     pending.size ? budget.fork(budget.remaining / 2) : budget,
+    order,
   );
   const { obstacles } = scan;
   const result = (changed: boolean) => ({
@@ -73,7 +76,9 @@ export default async function openClawReviewCheck(
     outcome: obstacles.length ? (scan.status === 'failed' ? 'failed' : 'partial') : 'observed',
     obstacles,
   });
-  for (const [key, admission] of pending) {
+  let attempted = 0;
+  for (const [key, admission] of rotateReviewReads([...pending], budget, order, 'ci')) {
+    attempted++;
     const slice = budget.fork(budget.remaining / 2);
     const target = `https://github.com/${admission.repository.owner.login}/${admission.repository.name}/pull/${admission.issue.number}`;
     try {
@@ -146,5 +151,6 @@ export default async function openClawReviewCheck(
       if (budget.exhausted) break;
     }
   }
+  if (attempted < pending.size) obstacles.push({ code: 'review-observation-budget-exhausted' });
   return result(obstacles.length > 0);
 }

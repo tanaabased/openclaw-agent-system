@@ -147,20 +147,75 @@ describe('openclaw independent review', () => {
     assert.deepEqual(partialCheck.obstacles, [
       { target: 'https://github.com/owner/repo/pull/2', code: 'review-timeout-pull-request' },
     ]);
+    let clock = 0;
+    const slowSearch = provider.discoverReviewRequests;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await slowSearch(page);
+      const [candidate, healthy] = result.candidates;
+      return {
+        ...result,
+        candidates: [
+          candidate!,
+          { ...candidate!, number: 4 },
+          { ...candidate!, number: 5 },
+          healthy!,
+        ],
+        totalCount: 4,
+      };
+    };
+    let healthyReads = 0;
+    provider.getItem = async (owner, name, number) => {
+      if (number !== 3) {
+        clock += 450;
+        throw new DOMException('fixture timeout', 'TimeoutError');
+      }
+      healthyReads++;
+      return getItem(owner, name, number);
+    };
+    const boundedCheck = () =>
+      openClawReviewCheck(
+        deps,
+        f.manifest,
+        f.root,
+        undefined,
+        new DiscoveryBudget(1300, undefined, () => clock),
+      );
+    await boundedCheck();
+    assert.equal(healthyReads, 0);
+    await boundedCheck();
+    assert.ok(healthyReads > 0, 'later request must get a turn despite the same stalled prefix');
+    provider.discoverReviewRequests = slowSearch;
     provider.getItem = async (owner, name, number) => {
       if (number === 2) throw new DOMException('fixture timeout', 'TimeoutError');
       return getItem(owner, name, number);
     };
-    const waiting = await call('scan');
-    assert.equal(waiting.status, 'partial');
+    provider.getReviewCI = async () => {
+      throw new DOMException('fixture timeout', 'TimeoutError');
+    };
+    const scanWithTimeout = await call('scan');
+    assert.equal(scanWithTimeout.status, 'partial');
     assert.match(
-      String('presentation' in waiting && waiting.presentation),
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /review-timeout-ci/u,
+    );
+    assert.doesNotMatch(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /Waiting for CI/u,
+    );
+    provider.getReviewCI = async () => ci;
+    assert.match(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
       /review-timeout-pull-request/u,
     );
     provider.discoverReviewRequests = discover;
     provider.getItem = getItem;
+    const waiting = await call('next');
     assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
-    await call('next');
+    const repeatedNext = await call('next');
+    assert.doesNotMatch(
+      String('presentation' in repeatedNext && repeatedNext.presentation),
+      /Waiting for CI/u,
+    );
     assert.equal(f.creates().length, 0);
     assert.equal((await check()).changed, false);
     const unchanged = await call('scan');

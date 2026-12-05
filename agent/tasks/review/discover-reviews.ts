@@ -4,8 +4,8 @@ import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import workflowFailure from '../workflow-failure.ts';
 import { admitReview, type ReviewAdmission } from './review-admission.ts';
-import type DiscoveryBudget from '../../discovery-budget.ts';
-import { DiscoveryPaused } from '../../discovery-budget.ts';
+import { type default as DiscoveryBudget, DiscoveryPaused } from '../../discovery-budget.ts';
+import { type reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 
 export function reviewDiscoveryFailure(
   error: unknown,
@@ -38,9 +38,13 @@ export default async function discoverReviews(
   signal: AbortSignal,
   retain: (admission: ReviewAdmission) => Promise<void>,
   budget?: DiscoveryBudget,
+  order?: ReturnType<typeof reviewReadOrder>,
 ) {
   const obstacles: Array<{ code: string; target?: string }> = [];
-  for (let page = 1; ;) {
+  const firstPage = order?.page ?? 1;
+  const visitedPages = new Set<number>();
+  for (let page = firstPage; !visitedPages.has(page);) {
+    visitedPages.add(page);
     let result;
     try {
       const search = () => client.discoverReviewRequests(page);
@@ -48,13 +52,19 @@ export default async function discoverReviews(
     } catch (error) {
       signal.throwIfAborted();
       obstacles.push(reviewDiscoveryFailure(error, 'review-discovery-failed', budget));
-      return { status: page === 1 ? ('failed' as const) : ('partial' as const), obstacles };
+      if (order) order.page = 1;
+      return { status: page === firstPage ? ('failed' as const) : ('partial' as const), obstacles };
     }
     if (result.incomplete) {
+      if (order) order.page = page < 10 ? page + 1 : 1;
       obstacles.push({ code: 'review-discovery-incomplete' });
       break;
     }
-    for (const candidate of result.candidates) {
+    const nextPage = page < 10 ? (result.nextPage ?? 1) : 1;
+    if (order) order.page = nextPage;
+    let attempted = 0;
+    for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
+      attempted++;
       let target: string | undefined;
       // reserve time for later candidates rather than letting one stalled read consume it all.
       const slice = budget?.fork(budget.remaining / 2);
@@ -99,13 +109,14 @@ export default async function discoverReviews(
         if (budget?.exhausted) return { status: 'partial' as const, obstacles };
       }
     }
-    if (!result.nextPage || result.nextPage === 1) break;
-    // GitHub search exposes at most 1,000 results.
-    if (page >= 10) {
-      obstacles.push({ code: 'review-discovery-incomplete' });
+    if (attempted < result.candidates.length) {
+      obstacles.push({ code: 'review-discovery-budget-exhausted' });
       break;
     }
-    page = result.nextPage;
+    if (page >= 10 && result.nextPage && result.nextPage !== 1)
+      obstacles.push({ code: 'review-discovery-incomplete' });
+    if (nextPage === firstPage || (!order && nextPage === 1)) break;
+    page = nextPage;
   }
   return { status: obstacles.length ? ('partial' as const) : ('observed' as const), obstacles };
 }

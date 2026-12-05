@@ -31,6 +31,7 @@ import publishOwnedReview from './publish-owned-review.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
 import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
+import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 import observeReview from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import routingInstructions, {
@@ -238,6 +239,24 @@ export default async function openClawReview(
       if (!candidates.length) await retain(admission);
       return { status: 'admitted', target, instruction: 'Call review next with this target.' };
     }
+    type NoticeRecord = (typeof active)[number];
+    const pendingNotices = new Map<NoticeRecord, ReviewNoticeItem>();
+    const noteWaiting = (record: NoticeRecord) => {
+      if (!record.request && !record.reviewWaitingNotice)
+        pendingNotices.set(record, { target: reviewTarget(record), code: 'waiting-ci' });
+    };
+    const saveNotices = async () => {
+      if (!pendingNotices.size) return [];
+      await fresh();
+      for (const record of pendingNotices.keys()) record.reviewWaitingNotice = true;
+      try {
+        await save();
+      } catch (error) {
+        for (const record of pendingNotices.keys()) delete record.reviewWaitingNotice;
+        throw error;
+      }
+      return [...pendingNotices.values()];
+    };
     if (input.operation === 'scan') {
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
@@ -257,6 +276,7 @@ export default async function openClawReview(
           obstacles: [baseline],
           presentation: reviewIntake('failed', [baseline]),
         };
+      const order = reviewReadOrder(deps, binding.scope, 'scan');
       const scan = await discoverReviews(
         client,
         policy,
@@ -266,12 +286,14 @@ export default async function openClawReview(
         signal,
         retain,
         budget.fork(budget.remaining / 2),
+        order,
       );
-      const waiting: ReviewNoticeItem[] = [];
       const unchecked = active.filter(
         (record) => !record.supersededBy && !record.request && !record.reviewWaitingNotice,
       );
-      for (const record of unchecked) {
+      let attempted = 0;
+      for (const record of rotateReviewReads(unchecked, budget, order, 'ci')) {
+        attempted++;
         const slice = budget.fork(budget.remaining / 2);
         const target = reviewTarget(record);
         try {
@@ -282,10 +304,7 @@ export default async function openClawReview(
             false,
             slice,
           );
-          if (observed.status === 'waiting-ci') {
-            record.reviewWaitingNotice = true;
-            waiting.push({ target, code: 'waiting-ci' });
-          }
+          if (observed.status === 'waiting-ci') noteWaiting(record);
         } catch (error) {
           signal.throwIfAborted();
           scan.obstacles.push(
@@ -294,10 +313,9 @@ export default async function openClawReview(
           if (budget.exhausted) break;
         }
       }
-      if (waiting.length) {
-        await fresh();
-        await save();
-      }
+      if (attempted < unchecked.length)
+        scan.obstacles.push({ code: 'review-observation-budget-exhausted' });
+      const waiting = await saveNotices();
       const status =
         scan.status === 'failed' ? 'failed' : scan.obstacles.length ? 'partial' : scan.status;
       return {
@@ -325,12 +343,28 @@ export default async function openClawReview(
         ))
     )
       throw new Error('review-coordinator-required');
-    const obstacles: Array<{ target: string; code: string }> = [];
+    const obstacles: ReviewNoticeItem[] = [];
     const waiting: ReviewNoticeItem[] = [];
     const observationBudget =
       !target && coordinator ? new DiscoveryBudget(20_000, signal) : undefined;
+    const order = observationBudget ? reviewReadOrder(deps, binding.scope, 'next') : undefined;
+    const finish = async <T extends object>(result: T) => {
+      const notices = await saveNotices();
+      if (!notices.length) return result;
+      return {
+        ...result,
+        presentation: [
+          reviewIntake('waiting', notices),
+          'presentation' in result ? result.presentation : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      };
+    };
     let alreadyWaiting = false;
-    for (const record of candidates) {
+    let attempted = 0;
+    for (const record of rotateReviewReads(candidates, observationBudget, order, 'ci')) {
+      attempted++;
       const slice = observationBudget?.fork(observationBudget.remaining / 2);
       try {
         const admission = record.reviewAdmission!;
@@ -345,7 +379,10 @@ export default async function openClawReview(
         if (observed.status !== 'ready') {
           if (observed.status === 'waiting-ci') {
             if (target || !coordinator) waiting.push({ target: url, code: observed.status });
-            else alreadyWaiting = true;
+            else {
+              noteWaiting(record);
+              alreadyWaiting = true;
+            }
           }
           if (target)
             return {
@@ -378,21 +415,23 @@ export default async function openClawReview(
               });
             };
             await authorizeInput();
-            return deps.credential.use(authority, (request) =>
-              advanceFeedbackTurn({
-                record,
-                event,
-                request,
-                config: deps.config(),
-                save,
-                assertCurrent: fresh,
-                authorizeInput,
-                sourcePresentation: feedbackPresentation(
+            return finish(
+              await deps.credential.use(authority, (request) =>
+                advanceFeedbackTurn({
+                  record,
                   event,
-                  admission.repository.owner.login + '/' + admission.repository.name,
-                  'review-request',
-                ),
-              }),
+                  request,
+                  config: deps.config(),
+                  save,
+                  assertCurrent: fresh,
+                  authorizeInput,
+                  sourcePresentation: feedbackPresentation(
+                    event,
+                    admission.repository.owner.login + '/' + admission.repository.name,
+                    'review-request',
+                  ),
+                }),
+              ),
             );
           }
         }
@@ -461,7 +500,7 @@ export default async function openClawReview(
             admission.head = observed.ci.head;
             record.manifestDigest = manifestDigest;
             await save();
-            return {
+            return finish({
               status: 'routing-required',
               target: url,
               context: JSON.parse(record.context),
@@ -469,7 +508,7 @@ export default async function openClawReview(
               rubric: modelRoutingRubric,
               instructions: routingInstructionsGuidance,
               routingInstructions: routingInstructionsReference(instructions),
-            };
+            });
           }
           if (
             !target ||
@@ -598,7 +637,7 @@ export default async function openClawReview(
           waiting.push({ target: url, code: delivery.status });
           continue;
         }
-        return delivery;
+        return finish(delivery);
       } catch (error) {
         signal.throwIfAborted();
         if (target) throw error;
@@ -609,7 +648,9 @@ export default async function openClawReview(
         if (observationBudget?.exhausted) break;
       }
     }
-    return {
+    if (attempted < candidates.length)
+      obstacles.push({ code: 'review-observation-budget-exhausted' });
+    return finish({
       status: obstacles.length ? 'obstacles' : 'unchanged',
       ...(obstacles.length ? { obstacles } : {}),
       ...(alreadyWaiting && !obstacles.length && !waiting.length
@@ -620,6 +661,6 @@ export default async function openClawReview(
               [...obstacles, ...waiting],
             ),
           }),
-    };
+    });
   });
 }
