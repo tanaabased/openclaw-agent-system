@@ -9,7 +9,6 @@ import OpenClawDispatchContext, {
 import reconcileOpenClawLifecycle from '../dispatch/openclaw-assignment-lifecycle.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
 import { operatorInputEvent } from '../../openclaw-session-input.ts';
-import workflowFailure from '../workflow-failure.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
 import GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
@@ -29,8 +28,10 @@ import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
 import authorizeFeedback from '../feedback/feedback-source-context.ts';
 import feedbackPresentation from '../feedback/feedback-presentation.ts';
 import publishOwnedReview from './publish-owned-review.ts';
-import discoverReviews from './discover-reviews.ts';
+import DiscoveryBudget from '../../discovery-budget.ts';
+import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
+import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 import observeReview from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import routingInstructions, {
@@ -238,26 +239,93 @@ export default async function openClawReview(
       if (!candidates.length) await retain(admission);
       return { status: 'admitted', target, instruction: 'Call review next with this target.' };
     }
+    type NoticeRecord = (typeof active)[number];
+    const pendingNotices = new Map<NoticeRecord, ReviewNoticeItem>();
+    const noteWaiting = (record: NoticeRecord) => {
+      if (!record.request && !record.reviewWaitingNotice)
+        pendingNotices.set(record, { target: reviewTarget(record), code: 'waiting-ci' });
+    };
+    const saveNotices = async () => {
+      if (!pendingNotices.size) return [];
+      await fresh();
+      for (const record of pendingNotices.keys()) record.reviewWaitingNotice = true;
+      try {
+        await save();
+      } catch (error) {
+        for (const record of pendingNotices.keys()) delete record.reviewWaitingNotice;
+        throw error;
+      }
+      return [...pendingNotices.values()];
+    };
     if (input.operation === 'scan') {
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
       if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
+      const budget = new DiscoveryBudget(20_000, signal);
+      const baseline = await budget
+        .read('review-baseline', () =>
+          deps.reviewBaseline!(manifest, workspace, client.identity.login),
+        )
+        .catch((error: unknown) => {
+          signal.throwIfAborted();
+          return reviewDiscoveryFailure(error, 'review-baseline-failed', budget);
+        });
+      if (typeof baseline !== 'number')
+        return {
+          status: 'failed',
+          obstacles: [baseline],
+          presentation: reviewIntake('failed', [baseline]),
+        };
+      const order = reviewReadOrder(deps, binding.scope, 'scan');
       const scan = await discoverReviews(
         client,
         policy,
         binding,
         now,
-        await deps.reviewBaseline(manifest, workspace, client.identity.login),
+        baseline,
         signal,
         retain,
+        budget.fork(budget.remaining / 2),
+        order,
       );
+      const unchecked = active.filter(
+        (record) => !record.supersededBy && !record.request && !record.reviewWaitingNotice,
+      );
+      let attempted = 0;
+      for (const record of rotateReviewReads(unchecked, budget, order, 'ci')) {
+        attempted++;
+        const slice = budget.fork(budget.remaining / 2);
+        const target = reviewTarget(record);
+        try {
+          const observed = await observeReview(
+            record.reviewAdmission!,
+            client,
+            policy,
+            false,
+            slice,
+          );
+          if (observed.status === 'waiting-ci') noteWaiting(record);
+        } catch (error) {
+          signal.throwIfAborted();
+          scan.obstacles.push(
+            reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+          );
+          if (budget.exhausted) break;
+        }
+      }
+      if (attempted < unchecked.length)
+        scan.obstacles.push({ code: 'review-observation-budget-exhausted' });
+      const waiting = await saveNotices();
+      const status =
+        scan.status === 'failed' ? 'failed' : scan.obstacles.length ? 'partial' : scan.status;
       return {
         ...scan,
-        ...(scan.obstacles.length
+        status,
+        ...(scan.obstacles.length || waiting.length
           ? {
               presentation: reviewIntake(
-                scan.status === 'failed' ? 'failed' : 'obstacles',
-                scan.obstacles,
+                status === 'failed' ? 'failed' : scan.obstacles.length ? 'obstacles' : 'waiting',
+                [...scan.obstacles, ...waiting],
               ),
             }
           : {}),
@@ -275,9 +343,29 @@ export default async function openClawReview(
         ))
     )
       throw new Error('review-coordinator-required');
-    const obstacles: Array<{ target: string; code: string }> = [];
+    const obstacles: ReviewNoticeItem[] = [];
     const waiting: ReviewNoticeItem[] = [];
-    for (const record of candidates) {
+    const observationBudget =
+      !target && coordinator ? new DiscoveryBudget(20_000, signal) : undefined;
+    const order = observationBudget ? reviewReadOrder(deps, binding.scope, 'next') : undefined;
+    const finish = async <T extends object>(result: T) => {
+      const notices = await saveNotices();
+      if (!notices.length) return result;
+      return {
+        ...result,
+        presentation: [
+          reviewIntake('waiting', notices),
+          'presentation' in result ? result.presentation : undefined,
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      };
+    };
+    let alreadyWaiting = false;
+    let attempted = 0;
+    for (const record of rotateReviewReads(candidates, observationBudget, order, 'ci')) {
+      attempted++;
+      const slice = observationBudget?.fork(observationBudget.remaining / 2);
       try {
         const admission = record.reviewAdmission!;
         const url = reviewTarget(record);
@@ -286,10 +374,16 @@ export default async function openClawReview(
           client,
           policy,
           !!record.sessionCreation?.verified,
+          slice,
         );
         if (observed.status !== 'ready') {
-          if (observed.status === 'waiting-ci')
-            waiting.push({ target: url, code: observed.status });
+          if (observed.status === 'waiting-ci') {
+            if (target || !coordinator) waiting.push({ target: url, code: observed.status });
+            else {
+              noteWaiting(record);
+              alreadyWaiting = true;
+            }
+          }
           if (target)
             return {
               status: observed.status,
@@ -321,21 +415,23 @@ export default async function openClawReview(
               });
             };
             await authorizeInput();
-            return deps.credential.use(authority, (request) =>
-              advanceFeedbackTurn({
-                record,
-                event,
-                request,
-                config: deps.config(),
-                save,
-                assertCurrent: fresh,
-                authorizeInput,
-                sourcePresentation: feedbackPresentation(
+            return finish(
+              await deps.credential.use(authority, (request) =>
+                advanceFeedbackTurn({
+                  record,
                   event,
-                  admission.repository.owner.login + '/' + admission.repository.name,
-                  'review-request',
-                ),
-              }),
+                  request,
+                  config: deps.config(),
+                  save,
+                  assertCurrent: fresh,
+                  authorizeInput,
+                  sourcePresentation: feedbackPresentation(
+                    event,
+                    admission.repository.owner.login + '/' + admission.repository.name,
+                    'review-request',
+                  ),
+                }),
+              ),
             );
           }
         }
@@ -404,7 +500,7 @@ export default async function openClawReview(
             admission.head = observed.ci.head;
             record.manifestDigest = manifestDigest;
             await save();
-            return {
+            return finish({
               status: 'routing-required',
               target: url,
               context: JSON.parse(record.context),
@@ -412,7 +508,7 @@ export default async function openClawReview(
               rubric: modelRoutingRubric,
               instructions: routingInstructionsGuidance,
               routingInstructions: routingInstructionsReference(instructions),
-            };
+            });
           }
           if (
             !target ||
@@ -541,23 +637,30 @@ export default async function openClawReview(
           waiting.push({ target: url, code: delivery.status });
           continue;
         }
-        return delivery;
+        return finish(delivery);
       } catch (error) {
         signal.throwIfAborted();
         if (target) throw error;
         obstacles.push({
           target: reviewTarget(record),
-          code: workflowFailure(error, 'review-operation-failed').code,
+          code: reviewDiscoveryFailure(error, 'review-operation-failed', slice).code,
         });
+        if (observationBudget?.exhausted) break;
       }
     }
-    return {
+    if (attempted < candidates.length)
+      obstacles.push({ code: 'review-observation-budget-exhausted' });
+    return finish({
       status: obstacles.length ? 'obstacles' : 'unchanged',
       ...(obstacles.length ? { obstacles } : {}),
-      presentation: reviewIntake(
-        obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
-        [...obstacles, ...waiting],
-      ),
-    };
+      ...(alreadyWaiting && !obstacles.length && !waiting.length
+        ? {}
+        : {
+            presentation: reviewIntake(
+              obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
+              [...obstacles, ...waiting],
+            ),
+          }),
+    });
   });
 }

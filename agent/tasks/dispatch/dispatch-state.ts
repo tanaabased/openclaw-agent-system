@@ -56,6 +56,7 @@ export const dispatchRecordProperties = {
   intakeId: Type.Optional(hash),
   manualIssue: Type.Optional(operatorIssueSchema),
   reviewAdmission: Type.Optional(reviewAdmissionSchema),
+  reviewWaitingNotice: Type.Optional(Type.Literal(true)),
   reviewObservation: Type.Optional(Type.String({ minLength: 1 })),
   reviewPublication: Type.Optional(
     Type.Object(
@@ -554,6 +555,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         'reviewAdmission',
         'reviewInput',
         'reviewObservation',
+        'reviewWaitingNotice',
         'sourceThreadId',
         'reset',
         'retirement',
@@ -695,6 +697,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
                   'reviewAdmission',
                   'reviewInput',
                   'reviewObservation',
+                  'reviewWaitingNotice',
                   'handoff',
                   'manifestDigest',
                   'request',
