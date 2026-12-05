@@ -28,7 +28,7 @@ metadata:
 
 ## Overview
 
-In standalone Codex with `git` configured, use `agent-system tool git -- <args>` from the bound workspace or a verified worktree. Install also exposes `git` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
+In standalone Codex with `git` configured, use `agent-system tool git -- <args>` from the invoking directory. Install also exposes `git` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
 
 Use `agent_system_git` for working-tree and repository operations when the active agent manifest contains `git`. It applies the agent's operation policy, then runs the trusted `git` executable in a contained workspace directory with the agent's declared author and committer identity and any configured SSH signing key.
 

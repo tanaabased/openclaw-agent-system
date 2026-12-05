@@ -28,7 +28,7 @@ patch updates do not require an exact version match. Only the reviewed commands 
 flags are supported. Older releases, prereleases, and a future 1.x release require a
 compatibility review.
 
-In standalone Codex, Install provisions a private OAuth store in the bound profile. Run `gog` inside the workspace or a verified worktree to use that account. See [Codex shell setup](../../CODEX.md#run-a-declared-cli).
+In standalone Codex, Install provisions a private OAuth store in the bound profile. Run `gog` from any directory to use that account. See [Codex shell setup](../../CODEX.md#run-a-declared-cli).
 
 <a id="configuration"></a>
 

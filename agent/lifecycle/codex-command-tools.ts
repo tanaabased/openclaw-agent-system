@@ -172,7 +172,6 @@ export async function codexCommandTools(
   ]);
   return {
     registry,
-    exclusions,
     assertCurrent,
     lifecycle: new AgentSystemLifecycleRegistry([github, ...(google.lifecycleContributions ?? [])]),
     runtime(command: Command) {

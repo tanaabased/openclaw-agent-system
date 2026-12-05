@@ -68,6 +68,8 @@ export interface AgentSystemToolScope {
   source: 'agent-command' | 'command' | 'tool';
   /** trusted caller's monotonic execution deadline; never model input or credential expiry. */
   executionDeadline?: number;
+  /** Native standalone process cwd, independent of file-transfer roots. */
+  inheritedWorkingDirectory?: string;
   admittedWorkingDirectories?: readonly string[];
   agentId?: string;
   terminalColumns?: number;
@@ -228,6 +230,7 @@ export interface AgentSystemCliToolDefinition<
       configuration: TResolvedConfiguration,
       scope: {
         commandWorkingDirectory?: string;
+        inheritedWorkingDirectory?: string;
         executionWorkingDirectory?: string;
         admittedWorkingDirectories?: readonly string[];
         source: AgentSystemToolScope['source'];

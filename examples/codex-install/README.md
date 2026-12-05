@@ -482,6 +482,7 @@ git -C "$workspace" -c user.name=fixture -c user.email=fixture@example.test -c c
 git -C "$workspace" worktree add --detach "$tree"
 git init -q "$outside"
 git -C "$outside" config user.name fixture-host
+cp "$fixture/contextual/agent.yaml" "$outside/agent.yaml"
 cp "$fixture/contextual/agent.yaml" "$workspace/agent.yaml"
 install -m 755 "$fixture/contextual-gh.sh" "$root/user-bin/gh"
 install -m 755 "$fixture/contextual-gog.mjs" "$root/user-bin/gog"

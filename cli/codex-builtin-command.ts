@@ -1,6 +1,8 @@
+import { realpath } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
+
 import AgentSystemToolError from '../api/error.ts';
-import runHostCommand from '../api/host-command.ts';
+import { parseGoogleCommand } from '../tools/google/command.ts';
 import readToolCommandStdin from '../api/read-command-stdin.ts';
 import { codexCommandScope } from '../agent/identity/codex-command-scope.ts';
 import {
@@ -13,14 +15,13 @@ export default async function runCodexBuiltin(
   pluginData: string,
   command: 'git' | 'gh' | 'gog',
   argv: string[],
-  contextual: boolean,
   input: Readable,
   signal: AbortSignal,
   dependencies: CodexSetupDependencies = {},
 ) {
   const selected = await codexBindingSnapshot(pluginData, dependencies.inspectBinding);
-  // The contextual shim dispatches once per process. Route Git as if started in its target.
-  if (contextual && command === 'git') {
+  // Git resolves chained leading -C arguments relative to each preceding directory.
+  if (command === 'git') {
     let index = 0;
     while (argv[index] === '-C') {
       const directory = argv[index + 1];
@@ -31,34 +32,23 @@ export default async function runCodexBuiltin(
     }
     argv = argv.slice(index);
   }
-  const scope = await codexCommandScope(pluginData, selected, process.cwd());
+  const cwd = await realpath(process.cwd());
+  // Only local Google file transfers need an additional verified worktree root.
+  const usesFiles =
+    command === 'gog' &&
+    parseGoogleCommand({ argv }).paths.some((path) => path.mode !== 'read' || path.value !== '-');
+  const fileScope = usesFiles ? await codexCommandScope(pluginData, selected, cwd) : undefined;
   async function assertScope() {
-    const current = await codexCommandScope(pluginData, selected, process.cwd());
-    if (scope.root !== current.root || scope.cwd !== current.cwd)
+    if (
+      (await realpath(process.cwd())) !== cwd ||
+      (fileScope && (await codexCommandScope(pluginData, selected, cwd)).root !== fileScope.root)
+    )
       throw new AgentSystemToolError(
         'agent_not_resolved',
         'the command working directory changed.',
       );
   }
   const tools = await codexCommandTools(pluginData, selected, dependencies, signal, assertScope);
-  if (!scope.root) {
-    if (!contextual)
-      throw new AgentSystemToolError(
-        'agent_not_resolved',
-        'explicit tool commands require the bound workspace or a verified worktree.',
-      );
-    const executable = tools.registry.hostFallback(command);
-    if (!executable)
-      throw new AgentSystemToolError('tool_unavailable', 'this command has no host route.');
-    await runHostCommand(
-      executable,
-      argv,
-      dependencies.baseEnvironment ?? process.env,
-      tools.exclusions,
-      tools.assertCurrent,
-    );
-    throw new Error('host command did not replace the launcher');
-  }
   const result = await tools.registry.invoke(
     command,
     tools.runtime(command),
@@ -66,8 +56,9 @@ export default async function runCodexBuiltin(
     {
       agentId: selected.agentId,
       source: 'agent-command',
-      workspaceDir: scope.cwd,
-      admittedWorkingDirectories: [scope.root],
+      workspaceDir: cwd,
+      inheritedWorkingDirectory: cwd,
+      admittedWorkingDirectories: fileScope?.root ? [fileScope.root] : [],
       configurationMode: 'inspect',
     },
     await readToolCommandStdin(input),

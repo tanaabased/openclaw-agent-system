@@ -53,11 +53,9 @@ invoking directory. Relative executable paths resolve from the bound workspace.
 
 Declaring `git`, `github`, or `google` in `agent.yaml` enables the corresponding
 `git`, `gh`, or `gog` command. Install places the profile shim directory first on
-the Codex shell PATH. Open a fresh shell after Install. Inside the bound workspace
-or a verified worktree the command uses the agent's identity and policy. In a
-confirmed host directory it uses the host executable and account. An uncertain
-binding, policy denial, or credential failure stops the call. Use
-`agent-system tool gh -- api user` when the operation requires the managed account.
+the Codex shell PATH. Open a fresh shell after Install. The commands use the bound profile's identity and policy in every directory,
+including checkouts with their own agent manifest. File transfers through `gog`
+remain limited to the bound workspace and verified worktrees.
 
 To use these short names from your own terminal, optionally prepend the
 directory shown in Install's `declared-tools` row to PATH:

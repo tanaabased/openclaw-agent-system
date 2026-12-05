@@ -122,7 +122,10 @@ export default async function executeAgentSystemCliTool<
       'agent_not_resolved',
       'The managed execution workspace changed before command execution.',
     );
+  const inheritedWorkingDirectory =
+    options.scope.source === 'agent-command' ? options.scope.inheritedWorkingDirectory : undefined;
   const workingDirectoryScope = {
+    ...(inheritedWorkingDirectory ? { inheritedWorkingDirectory } : {}),
     ...(executionWorkingDirectory ? { executionWorkingDirectory } : {}),
     ...(options.scope.source === 'agent-command' && options.scope.admittedWorkingDirectories
       ? { admittedWorkingDirectories: options.scope.admittedWorkingDirectories }
@@ -143,6 +146,8 @@ export default async function executeAgentSystemCliTool<
       );
       if (requestedDirectory === undefined) {
         childWorkingDirectory = executionWorkingDirectory ?? workspaceDir;
+      } else if (inheritedWorkingDirectory && requestedDirectory === inheritedWorkingDirectory) {
+        childWorkingDirectory = inheritedWorkingDirectory;
       } else {
         const admitted =
           (await options.definition.runner.admittedWorkingDirectories?.(

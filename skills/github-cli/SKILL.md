@@ -28,7 +28,7 @@ metadata:
 
 ## Overview
 
-In standalone Codex with `github` configured, use `agent-system tool gh -- <args>` from the bound workspace or a verified worktree. Install also exposes `gh` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
+In standalone Codex with `github` configured, use `agent-system tool gh -- <args>` from the invoking directory. Install also exposes `gh` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
 
 Use `agent_system_github` for GitHub work when the active agent manifest contains `github`. It applies the agent's operation policy, then runs the trusted `gh` executable with that agent's Agent System environment, selected token, and isolated generated config.
 

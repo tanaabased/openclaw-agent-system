@@ -56,7 +56,7 @@ Separate decisions, such as confirmation, may still require a prompt.
 
 ## `agent-system tool`
 
-Run a configured `git`, `gh`, or `gog` command in the bound workspace or a verified worktree, or run a [workspace-declared CLI](./MANIFEST.md#tools) from the invoking directory.
+Run a configured `git`, `gh`, `gog`, or [workspace-declared CLI](./MANIFEST.md#tools) from the invoking directory using the bound profile.
 
 ### Options
 

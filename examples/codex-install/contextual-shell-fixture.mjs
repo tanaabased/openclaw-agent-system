@@ -32,10 +32,6 @@ try {
   await request('initialize', { clientInfo: { name: 'contextual-commands', version: '1' } });
   server.stdin.write('{"method":"initialized"}\n');
   for (const cwd of [workspace, tree, host]) {
-    const expected =
-      cwd === host
-        ? ['fixture-host', 'fixture-host', 'fixture-host']
-        : ['fixture-managed', 'fixture-managed', 'fixture@example.test'];
     // Keep each provider's exit status and prove that both shells entered the installed shims.
     const script = [
       'set -e',
@@ -54,12 +50,11 @@ try {
         context,
       );
       assert.equal(lines.length, 4, context);
-      assert.equal(
-        lines.splice(1, 1)[0],
-        cwd === host ? 'fixture-managed' : 'fixture-host',
+      assert.deepEqual(
+        [lines[0], lines[1], JSON.parse(lines[2]).login, lines[3]],
+        ['fixture-managed', 'fixture-managed', 'fixture-managed', 'fixture@example.test'],
         context,
       );
-      assert.deepEqual([lines[0], JSON.parse(lines[1]).login, lines[2]], expected, context);
     }
     const terminal = execFileSync(
       '/bin/sh',

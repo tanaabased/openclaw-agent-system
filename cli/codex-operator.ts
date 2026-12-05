@@ -184,11 +184,11 @@ export default async function runCodexOperator(pluginData: string, args: string[
     const contextual = !!tool.opts().contextualShim;
     const result = await withCodexSetupSignal(async (signal) => {
       if (id && builtinCommand(id))
-        return runCodexBuiltin(pluginData, id, argv, contextual, process.stdin, signal);
+        return runCodexBuiltin(pluginData, id, argv, process.stdin, signal);
       if (contextual)
         throw new AgentSystemToolError(
           'invalid_arguments',
-          'only registered contextual commands support host handoff.',
+          'only configured built-in commands support the contextual shim.',
         );
       return runCodexDeclaredTool(
         pluginData,
