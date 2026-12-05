@@ -125,6 +125,29 @@ describe('openclaw independent review', () => {
     ci.state = 'running';
     assert.equal((await check()).changed, true);
     const getItem = provider.getItem;
+    let laterPageReads = 0;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await discover(page);
+      if (page === 2) throw new DOMException('fixture page timeout', 'TimeoutError');
+      if (page === 1) return { ...result, candidates: [], nextPage: 2 };
+      laterPageReads++;
+      return result;
+    };
+    let laterCandidateReads = 0;
+    provider.getItem = async (owner, name, number) => {
+      laterCandidateReads++;
+      return getItem(owner, name, number);
+    };
+    const stalledPage = await check();
+    assert.ok('obstacles' in stalledPage);
+    assert.ok(stalledPage.obstacles.some(({ code }) => code === 'review-timeout-request-search'));
+    assert.equal(laterPageReads, 0);
+    assert.equal((await check()).changed, true);
+    assert.equal(laterPageReads, 1);
+    assert.ok(laterCandidateReads > 0);
+    provider.getItem = getItem;
+    provider.discoverReviewRequests = discover;
+    assert.equal((await check()).changed, true);
     provider.discoverReviewRequests = async (page) => {
       const result = await discover(page);
       const [candidate] = result.candidates;

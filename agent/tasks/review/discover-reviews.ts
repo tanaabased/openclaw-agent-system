@@ -7,6 +7,12 @@ import { admitReview, type ReviewAdmission } from './review-admission.ts';
 import { type default as DiscoveryBudget, DiscoveryPaused } from '../../discovery-budget.ts';
 import { type reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 
+const maximumSearchPages = 10;
+
+function advanceSearchPage(page: number) {
+  return page < maximumSearchPages ? page + 1 : 1;
+}
+
 export function reviewDiscoveryFailure(
   error: unknown,
   fallback: string,
@@ -46,21 +52,28 @@ export default async function discoverReviews(
   for (let page = firstPage; !visitedPages.has(page);) {
     visitedPages.add(page);
     let result;
+    let searchStarted = false;
     try {
-      const search = () => client.discoverReviewRequests(page);
+      const search = () => {
+        searchStarted = true;
+        return client.discoverReviewRequests(page);
+      };
       result = await (budget ? budget.read('request-search', search) : search());
     } catch (error) {
       signal.throwIfAborted();
-      obstacles.push(reviewDiscoveryFailure(error, 'review-discovery-failed', budget));
-      if (order) order.page = 1;
+      const failure = reviewDiscoveryFailure(error, 'review-discovery-failed', budget);
+      obstacles.push(failure);
+      // if no read started, give this page its turn under a fresh budget.
+      if (order && searchStarted)
+        order.page = failure.code === 'review-timeout-request-search' ? advanceSearchPage(page) : 1;
       return { status: page === firstPage ? ('failed' as const) : ('partial' as const), obstacles };
     }
     if (result.incomplete) {
-      if (order) order.page = page < 10 ? page + 1 : 1;
+      if (order) order.page = advanceSearchPage(page);
       obstacles.push({ code: 'review-discovery-incomplete' });
       break;
     }
-    const nextPage = page < 10 ? (result.nextPage ?? 1) : 1;
+    const nextPage = page < maximumSearchPages ? (result.nextPage ?? 1) : 1;
     if (order) order.page = nextPage;
     let attempted = 0;
     for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
@@ -113,7 +126,7 @@ export default async function discoverReviews(
       obstacles.push({ code: 'review-discovery-budget-exhausted' });
       break;
     }
-    if (page >= 10 && result.nextPage && result.nextPage !== 1)
+    if (page >= maximumSearchPages && result.nextPage && result.nextPage !== 1)
       obstacles.push({ code: 'review-discovery-incomplete' });
     if (nextPage === firstPage || (!order && nextPage === 1)) break;
     page = nextPage;
