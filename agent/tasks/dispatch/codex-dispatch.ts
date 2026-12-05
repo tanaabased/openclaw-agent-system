@@ -453,6 +453,7 @@ async function executeCodexDispatch(
           state,
           admitted,
           intakeStore: current.store,
+          claimStore: deps.claimStore,
           now,
           save,
           debug: current.manifest.debug,

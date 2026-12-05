@@ -3,6 +3,7 @@ import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { type default as IntakeRecordStore } from '../../../channels/github/intake/record-store.ts';
 import { githubNotificationMarkdownCode as inlineCode } from '../../../channels/github/presentation/card.ts';
 import { RepositoryPreparationError } from '../../../tools/git/repository-service.ts';
+import type AssignmentClaimStore from './assignment-claim-store.ts';
 import requireDispatchCheck from './codex-dispatch-check.ts';
 import {
   code,
@@ -31,6 +32,7 @@ export default async function reportDispatch(
     state: DispatchState;
     admitted: IntakeState;
     intakeStore: IntakeRecordStore;
+    claimStore?: AssignmentClaimStore;
     now: number;
     slots: number;
     debug?: boolean;
@@ -99,6 +101,11 @@ export default async function reportDispatch(
   const report = prepareDispatchReport({
     state,
     intake: scan,
+    claims: issues.some(
+      (record) => record.claimPass && !record.effective && !record.retirement && !record.reset,
+    )
+      ? await context.claimStore?.read()
+      : undefined,
     slots,
     automationId: input.automationId,
     currentTimeIso: input.currentTimeIso,

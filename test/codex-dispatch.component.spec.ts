@@ -916,6 +916,10 @@ describe('agent/codex dispatch', () => {
     const first = await fixtureState.next();
     assert.equal(first.status, 'claim-waiting', JSON.stringify(first));
     assert.equal((await fixtureState.next()).status, 'idle');
+    assert.match(
+      String((await fixtureState.report()).response),
+      /Pending locally:\*\* 1 · \*\*Owned elsewhere:\*\* 0/,
+    );
     assert.deepEqual(fixtureState.gitCalls, []);
     assert.equal(comments.length, 1);
     fixtureState.now += 300000;
@@ -974,8 +978,13 @@ describe('agent/codex dispatch', () => {
     });
     assert.equal((await fixtureState.next()).status, 'claim-waiting');
     fixtureState.now += 300000;
+    await runCodexIntake(fixtureState.pluginData, false, fixtureState.deps);
     const loser = await fixtureState.next();
     assert.equal((loser.claim as { status: string }).status, 'other-owner');
+    await fixtureState.next();
+    const report = await fixtureState.report();
+    assert.match(String(report.response), /Pending locally:\*\* 0 · \*\*Owned elsewhere:\*\* 1/);
+    assert.doesNotMatch(String(report.response), /1 issue pending|on the next check/i);
     assert.deepEqual(fixtureState.gitCalls, []);
     assert.equal(
       (
@@ -1824,7 +1833,7 @@ describe('agent/codex dispatch', () => {
     const report = await fixtureState.report();
     assert.match(String(report.response), /Creation attempts:\*\* 3/);
     assert.match(String(report.response), /Desktop model catalog lookup failed/);
-    assert.match(String(report.response), /Pending:\*\* 0/);
+    assert.match(String(report.response), /Pending locally:\*\* 0/);
     fixtureState.now += 300001;
     assert.equal((await fixtureState.next()).status, 'idle');
     await fixtureState.addPendingSecondIssue();
@@ -2783,11 +2792,11 @@ describe('agent/codex dispatch', () => {
       receipt: { threadId: 'issue-thread' },
     });
     await fixtureState.next();
-    assert.match(String((await fixtureState.report()).response), /\*\*Pending:\*\* 0/);
+    assert.match(String((await fixtureState.report()).response), /\*\*Pending locally:\*\* 0/);
     await reassign();
     assert.equal((await fixtureState.next()).status, 'idle');
     const response = String((await fixtureState.report()).response);
-    assert.match(response, /\*\*Active:\*\* 1 issues · \*\*Pending:\*\* 0/);
+    assert.match(response, /\*\*Active:\*\* 1 issues · \*\*Pending locally:\*\* 0/);
     assert.doesNotMatch(response, /issues? pending/);
     assert.equal(((await fixtureState.readDispatchState()).records as unknown[]).length, 1);
   });

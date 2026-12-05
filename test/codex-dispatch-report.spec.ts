@@ -302,7 +302,7 @@ describe('agent/codex-dispatch-report', () => {
     const report = prepareDispatchReport(input);
     assert.match(report.response, /DONT_NOTIFY/);
     assert.match(report.response, /Active:\*\* 0 issues/);
-    assert.match(report.response, /Pending:\*\* 0/);
+    assert.match(report.response, /Pending locally:\*\* 0/);
     assert.match(report.response, /Slots:\*\* 0\/2 occupied/);
     assert.deepEqual(report.started, []);
     const message = report.response.split('<message>')[1]!.split('</message>')[0]!;

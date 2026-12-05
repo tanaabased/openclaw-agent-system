@@ -9,6 +9,9 @@ import intakeAutomationNotice from '../../../channels/github/presentation/intake
 import providerErrorMessage from '../../../utils/provider-error-message.ts';
 import { awaitingReassignment } from '../retirement/assignment-retirement.ts';
 import { automationHash } from '../../automation-hash.ts';
+import { assignmentClaimKey } from './assignment-claim.ts';
+import assignmentClaimSource from './assignment-claim-source.ts';
+import type { AssignmentClaimState } from './assignment-claim-store.ts';
 import codexCapacity from './codex-capacity.ts';
 import { denialRecovery } from './codex-dispatch-denial.ts';
 import type { DispatchState } from './codex-dispatch-state.ts';
@@ -25,6 +28,7 @@ import workflowStatus from '../workflow-status.ts';
 export default function prepareDispatchReport(input: {
   state: DispatchState;
   intake: IntakeState;
+  claims?: AssignmentClaimState;
   slots: number;
   debug?: boolean;
   automationId: string;
@@ -64,9 +68,19 @@ export default function prepareDispatchReport(input: {
   );
   const managing = active.filter((record) => record.effective && record.threadId);
   const occupied = codexCapacity(state, input.slots, state.issuePickup).occupied;
-  const pending = pendingDispatchAssignments(state, intake).filter(
+  const waiting = pendingDispatchAssignments(state, intake).filter(
     ({ record, intake: item }) => !record?.creationFailure?.terminal || record.intakeId !== item.id,
-  ).length;
+  );
+  const ownedElsewhere = waiting.filter(({ intake: item, record }) => {
+    if (!input.claims || record?.blocker) return false;
+    const claim = input.claims.claims[assignmentClaimKey(assignmentClaimSource(item))];
+    return (
+      claim?.instanceId === input.claims.instanceId &&
+      claim.winnerId &&
+      (!claim.attempted || claim.cleaned || claim.cleanupPending)
+    );
+  }).length;
+  const pending = waiting.length - ownedElsewhere;
   const feedbackOwners = active.filter((record) => !record.supersededBy);
   const feedback = feedbackOwners.flatMap((record) =>
     (record.feedback?.events ?? []).flatMap((event) =>
@@ -229,7 +243,7 @@ export default function prepareDispatchReport(input: {
               : notices.length
                 ? '📥 Intake checked — retirement in progress'
                 : pending
-                  ? `📥 Intake checked — ${pending} issue${pending === 1 ? '' : 's'} pending`
+                  ? `📥 Intake checked — ${pending} issue${pending === 1 ? '' : 's'} pending locally`
                   : '📥 Intake checked';
   const lines = ['## ' + title.toUpperCase(), ''];
   if (storage.level !== 'normal' || recovered)
@@ -306,10 +320,17 @@ export default function prepareDispatchReport(input: {
   }
   if (notices.length || retainedCheckouts.length) lines.push('');
   if (!started.length && !delivered.length && !notices.length && !recovered)
-    lines.push(pending ? 'Accepted assignments are waiting to start.' : quiet.message, '');
+    lines.push(
+      pending
+        ? 'Accepted assignments are waiting to start.'
+        : ownedElsewhere
+          ? 'No assignments are waiting to start here.'
+          : quiet.message,
+      '',
+    );
   const queuedOwners = new Set(queuedFeedback.map(({ record }) => record.id)).size;
   lines.push(
-    `**Active:** ${managing.length} issues · **Pending:** ${pending}`,
+    `**Active:** ${managing.length} issues · **Pending locally:** ${pending} · **Owned elsewhere:** ${ownedElsewhere}`,
     `**Queued feedback:** ${queuedFeedback.length} item${queuedFeedback.length === 1 ? '' : 's'} across ${queuedOwners} issue${queuedOwners === 1 ? '' : 's'}`,
     `**Retirement pending:** ${retiring.filter((record) => record.retirement?.retiredAt === undefined).length}`,
     `**Awaiting reassignment:** ${retained.length}`,
