@@ -728,10 +728,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       signal,
     );
   }
-  /** Check the current journal under its lock before accepting new effects. */
-  async reconcile(signal?: AbortSignal) {
-    await this.exclusive(async () => {}, true, 'dispatch-reconcile', signal);
-  }
   async exclusive<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     waitForLock = true,

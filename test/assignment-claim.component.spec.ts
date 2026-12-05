@@ -425,7 +425,16 @@ describe('agent/assignment-claim', () => {
         successorReceipt,
       });
     const before = structuredClone(comments);
-    assert.ok(await recover('preview'));
+    const writer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    await writer.exclusive(async (state) => {
+      state.claims[assignmentClaimKey(source)]!.nativeReceipt = 'uncommitted-chat';
+      const preview = await recover('preview');
+      assert.equal(preview?.predecessorReceipt, 'old-chat');
+      assert.equal(
+        (await stores[0]!.read())?.claims[assignmentClaimKey(source)]!.recovery,
+        undefined,
+      );
+    });
     await assert.rejects(recover('reserve', undefined, 1), /claim-recovery-owner-unresolved/);
     await recover('reserve');
     await recover('reserve');
