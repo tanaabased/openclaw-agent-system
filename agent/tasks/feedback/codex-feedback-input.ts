@@ -13,6 +13,7 @@ export default async function codexFeedbackInput(
     record.threadId === caller
       ? (record.feedback?.events ?? []).flatMap((event) =>
           !event.mismatchAcknowledgment &&
+          event.code !== 'feedback-source-inactive' &&
           event.attempt &&
           (selectedEventId
             ? event.id === selectedEventId

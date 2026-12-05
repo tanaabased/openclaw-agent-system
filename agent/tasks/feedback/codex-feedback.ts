@@ -247,7 +247,11 @@ async function runCodexFeedbackScoped(
       };
       const records = state.records.filter(
         (record) =>
-          ownsFeedback(record) && !record.supersededBy && !record.reset && record.threadId,
+          ownsFeedback(record) &&
+          !record.supersededBy &&
+          !record.reset &&
+          (input.action !== 'next' || !record.retirement) &&
+          record.threadId,
       );
       const reconcileInput = async (
         record: DispatchRecord,
@@ -260,9 +264,28 @@ async function runCodexFeedbackScoped(
         if (receipt.status === 'uncertain') return { status: 'pending' };
         if (receipt.status === 'verified' && attempt.turnId && attempt.turnId !== receipt.turnId)
           throw new Error('feedback-turn-changed');
-        // A completed send with altered content is not proof that this exact comment arrived.
-        // Keep its original attempt for reconciliation; never turn mismatch into delivery.
-        if (receipt.status === 'mismatch') return { status: 'pending' };
+        if (receipt.status === 'mismatch') {
+          const sender = attempt.sourceThreadId ?? record.sourceThreadId;
+          const competing = state.records.some((other) =>
+            other.feedback?.events.some(
+              ({ attempt: candidate }) =>
+                candidate &&
+                candidate !== attempt &&
+                (candidate.sourceThreadId ?? other.sourceThreadId) === sender &&
+                candidate.sourceTurnId === attempt.sourceTurnId &&
+                candidate.request.threadId === attempt.request.threadId,
+            ),
+          );
+          if (competing || (attempt.turnId && attempt.turnId !== receipt.turnId))
+            return { status: 'pending' };
+          if (input.action === 'next' || input.action === 'reconcile') {
+            const { callId, requestDigest, turnId } = receipt;
+            event.mismatchAcknowledgment = { callId, requestDigest, turnId };
+            event.code = receipt.code;
+            await save();
+          }
+          return { status: 'held', code: receipt.code };
+        }
         if (!input.material) {
           if ('turnId' in receipt) attempt.turnId = receipt.turnId;
           if (receipt.status === 'blocked') {
@@ -321,11 +344,13 @@ async function runCodexFeedbackScoped(
           let sourcePresentation: string | undefined;
           try {
             if (event?.mismatchAcknowledgment)
-              return { status: 'acknowledged-mismatch', id: record.id, eventId: event.id };
+              return { status: 'confirmed-mismatch', id: record.id, eventId: event.id };
             if (event?.phase === 'blocked')
               return { status: 'blocked', id: record.id, eventId: event.id, code: event.code };
             if (event?.attempt && ['next', 'reconcile'].includes(input.action)) {
               const receipt = await reconcileInput(record, event);
+              if (event.mismatchAcknowledgment && input.action === 'reconcile')
+                return { status: 'confirmed-mismatch', id: record.id, eventId: event.id };
               if (receipt.status !== 'pending') continue;
               // Recover only a completed sender turn with complete native proof that no
               // send was invoked. Missing acknowledgments and actual refusals never replay.

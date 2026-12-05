@@ -48,3 +48,17 @@ export const codexFeedbackSchema = Type.Object(
 );
 export type FeedbackEvent = Static<typeof feedbackEventSchema>;
 export type CodexFeedback = Static<typeof codexFeedbackSchema>;
+
+/** An inactive source keeps its attempt as evidence, outside the delivery queue. */
+export function stopInactiveFeedback(events: FeedbackEvent[], nodeId?: string) {
+  for (const event of events) {
+    if (
+      (nodeId && event.nodeId !== nodeId) ||
+      event.mismatchAcknowledgment ||
+      !['queued', 'prepared', 'running'].includes(event.phase)
+    )
+      continue;
+    event.phase = 'blocked';
+    event.code = 'feedback-source-inactive';
+  }
+}

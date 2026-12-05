@@ -155,6 +155,55 @@ describe('agent/tasks/review native first review', () => {
     assert.equal('admitted' in again && again.admitted, 0);
   });
 
+  for (const kind of ['catalog-missing', 'unsupported'] as const) {
+    it(`should reconcile a verified ${kind} reviewer creation rejection with a bounded retry`, async () => {
+      ci.state = 'settled';
+      await call('scan');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const limit = kind === 'unsupported' ? 1 : 3;
+      const code =
+        kind === 'unsupported'
+          ? 'dispatch-creation-settings-unsupported'
+          : 'dispatch-creation-exhausted';
+      let originalSettings: { model: string; thinking: string } | undefined;
+      for (let count = 1; count <= limit; count++) {
+        assert.equal((await call('next')).status, 'routing-required');
+        await call('prepare', {
+          target,
+          assessment: {
+            complexity: count === 1 ? 'medium' : 'high',
+            reason: 'Review the changed behavior.',
+          },
+        });
+        const record = (await journal.read()).records[0]!;
+        const request = record.request!;
+        originalSettings ??= { model: request.model, thinking: request.thinking };
+        assert.deepEqual({ model: request.model, thinking: request.thinking }, originalSettings);
+        deps.native!.unsubmittedCreation = async (caller, prepared, _turn, expected) => {
+          assert.equal(caller, record.sourceThreadId);
+          assert.equal(prepared.turnId, record.preparationTurnId);
+          assert.deepEqual(expected, request);
+          return {
+            turnId: prepared.turnId!,
+            rejection: { kind, message: 'Model catalog unavailable.' },
+          };
+        };
+        f.now += 60000;
+        const result = await call('next');
+        assert.equal(result.status, count === limit ? 'obstacles' : 'creation-unsubmitted');
+        const saved = (await journal.read()).records[0]!;
+        assert.equal(saved.creationFailure?.count, count);
+        assert.equal(saved.creationRecovery?.latest?.kind, 'rejected');
+        assert.equal(saved.request, undefined);
+        if (count === limit) {
+          assert.equal(saved.blocker, code);
+          const next = await call('next');
+          assert.ok('obstacles' in next && next.obstacles?.some((item) => item.code === code));
+        }
+      }
+    });
+  }
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');

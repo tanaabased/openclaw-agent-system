@@ -9,6 +9,7 @@ import taskRecoveryCaller from './task-recovery-caller.ts';
 export function pendingRecoveryFeedback(event: FeedbackEvent | OpenClawFeedbackEvent) {
   if (
     event.phase === 'delivered' ||
+    event.code === 'feedback-source-inactive' ||
     ('mismatchAcknowledgment' in event && event.mismatchAcknowledgment)
   )
     return false;

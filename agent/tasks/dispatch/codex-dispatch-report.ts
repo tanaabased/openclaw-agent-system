@@ -67,9 +67,12 @@ export default function prepareDispatchReport(input: {
   const pending = pendingDispatchAssignments(state, intake).filter(
     ({ record, intake: item }) => !record?.creationFailure?.terminal || record.intakeId !== item.id,
   ).length;
-  const feedback = active.flatMap((record) =>
+  const feedbackOwners = active.filter((record) => !record.supersededBy);
+  const feedback = feedbackOwners.flatMap((record) =>
     (record.feedback?.events ?? []).flatMap((event) =>
-      event.mismatchAcknowledgment ? [] : [{ record, event }],
+      event.mismatchAcknowledgment || event.code === 'feedback-source-inactive'
+        ? []
+        : [{ record, event }],
     ),
   );
   const delivered = feedback.filter(
@@ -79,7 +82,7 @@ export default function prepareDispatchReport(input: {
   const queuedFeedback = feedback.filter(({ event }) =>
     ['queued', 'prepared', 'running'].includes(event.phase),
   );
-  const feedbackProblems = active.filter(codexFeedbackProblem);
+  const feedbackProblems = feedbackOwners.filter(codexFeedbackProblem);
   const started = managing
     .filter((record) => record.dispatchedAt !== undefined && record.intakeReportedAt === undefined)
     .slice(0, 12);

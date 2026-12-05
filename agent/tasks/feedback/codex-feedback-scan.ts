@@ -4,7 +4,7 @@ import { revalidateFeedbackAssignment } from './assignment-feedback-reactivation
 import type { DispatchState } from '../dispatch/codex-dispatch-state.ts';
 import type connectCodexFeedback from './codex-feedback-client.ts';
 import { discoverFeedback } from './feedback-source.ts';
-import type { CodexFeedback } from './codex-feedback-state.ts';
+import { stopInactiveFeedback, type CodexFeedback } from './codex-feedback-state.ts';
 import codexHostAccess from '../../codex-host-access.ts';
 import type { CodexTaskSelection } from '../context/codex-task-context.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../../discovery-budget.ts';
@@ -48,6 +48,7 @@ export async function scanCodexFeedback(input: {
         Boolean(record.reviewAdmission) === (input.workflow === 'review-request') &&
         !record.retirement &&
         !record.reset &&
+        !record.supersededBy &&
         record.threadId &&
         record.request &&
         (record.worktree || record.request.target.type === 'projectless') &&
@@ -130,6 +131,7 @@ export async function scanCodexFeedback(input: {
           if (item.nodeId !== target.nodeId || item.itemType !== 'pull-request')
             throw new Error('feedback-source-owner-changed');
           if (item.state !== 'open') {
+            stopInactiveFeedback(feedback.events, target.nodeId);
             delete feedback.discovery?.[target.nodeId];
             await save();
             continue;
@@ -162,6 +164,17 @@ export async function scanCodexFeedback(input: {
       }
       if (codexHostAccess(error)) throw error;
       feedback.code = workflowFailure(error, 'feedback-provider-unavailable').code;
+      if (
+        [
+          'dispatch-issue-closed',
+          'dispatch-assignment-removed',
+          'dispatch-assignment-superseded',
+          'feedback-reactivation-superseded',
+        ].includes(feedback.code)
+      ) {
+        stopInactiveFeedback(feedback.events);
+        delete feedback.code;
+      }
     }
     feedback.discoveryPending = false;
     await save();

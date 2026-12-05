@@ -22,6 +22,8 @@ conversation remains usable independently of the schedule.
 
 - **Checkout diagnostics (native desktop acceptance):** in Codex and OpenClaw, start from a known branch or tag with a different PR base and inspect the initial debug card. Require separate **Checkout starting point** and **PR base** facts: original commit plus known source name, and effective target branch. Continue after a commit or working-branch change and confirm neither replaces the original source. Repeat with an existing PR's non-default base, missing source metadata, and a failed optional metadata read; independently known facts remain visible and unavailable pieces say `unknown` without blocking work. With debug off, no new facts or diagnostic lookup should appear. Later authorized base changes remain allowed. Component cases cover controlled metadata; native rendering remains unverified until host evidence is captured.
 
+- **Feedback reconciliation:** verify that a uniquely matched altered send leaves the queue without resending or authorizing a reply. A confirmed closed source leaves the queue even if delivery was uncertain. An ambiguous send for active work remains pending.
+- **Reviewer chat creation:** when Desktop rejects the exact scheduled reviewer request during model validation, verify retry with the original settings after a transient catalog failure. Unsupported settings or three catalog rejections stop that request. An ambiguous creation still requires reconciliation.
 - **Repaired preparation (native desktop acceptance):** fail preparation with an unsupported Codex model provider, correct the profile, and let normal intake resume the same assignment after its retry deadline. For a retained Desktop model-catalog rejection before chat creation, verify later scans use the original settings, stop after three failed calls, and release the slot. With a newer eligible assignment already admitted, verify one chat opens without toggling assignment or resetting state. Repeat the preparation check after resolving ambiguous saved project selection, repairing local Git configuration, replacing an unsuitable saved checkout, clearing a fetch lock, or restoring safe checkout permissions. Recheck repository preparation after local disk/I/O repair; preserve existing attempt ownership and provider retry delays. Require one native creation without reassignment or reset; an actual denied or uncertain creation must remain protected. Component tests cover recovery and retry classification; these desktop checks remain unrun until native receipts are captured.
 - **Fresh skill discovery (native desktop acceptance):** in a feedback turn, require the configured active-stage and reply skills in the same usable context. Change the selected skill before the next turn and verify fresh discovery; a missing stage skill must leave verified task facts and an available reply skill usable. Run the same journey in OpenClaw. Component tests measure one successful catalog read per context request in both runtimes; installed context consumption does not independently prove that request count.
 
@@ -152,16 +154,6 @@ codex-tools cache check --repo-root "$root/package/package" --json | tee "$root/
 ## Testing
 
 ```bash
-# should keep feedback mismatch acknowledgment out of a codex turn
-root="$TMPDIR/agent-system-codex-notifications"
-plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
-status=0
-CODEX_THREAD_ID=fixture-intake node "$runtime" operator --plugin-data "$root/uncreated-ack-data" acknowledge-feedback 'https://github.com/owner/repo/pull/42#pullrequestreview-123' --json > "$root/ack-result.json" || status=$?
-test "$status" -ne 0
-jq -e '.status == "blocked" and .code == "approval_denied"' "$root/ack-result.json"
-test ! -e "$root/uncreated-ack-data"
-
 # should diagnose missing workflow input before accessing private state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")

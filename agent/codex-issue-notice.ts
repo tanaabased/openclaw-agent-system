@@ -55,7 +55,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       title: 'Comment delivery is unresolved',
       summary:
         'The comment is retained, but native evidence has not confirmed delivery or that no send was attempted.',
-      next: 'Reconcile the original native send. A later assignment scan can recover it only after verifying that no send occurred; do not send a duplicate manually.',
+      next: 'The next scan will check the original send again. Leave delivery to the coordinator to avoid sending the comment twice.',
     };
   if (code === 'assessment-render-request-invalid')
     return {

@@ -55,7 +55,6 @@ describe('agent/codex-runtime', () => {
       assert.notEqual(colored, plain);
       assert.equal(stripVTControlCharacters(colored), plain);
       assert.match(plain, /^usage: \[AGENT_SYSTEM_DEBUG=1\] agent-system \[command\] \[options\]/);
-      assert.match(plain, /^ {2}acknowledge-feedback {2,}/m);
       for (const name of [
         'RUNNER_DEBUG',
         'CI',
@@ -71,7 +70,6 @@ describe('agent/codex-runtime', () => {
       assert.notEqual(run(['help']).status, 0);
 
       for (const [args, flag] of [
-        [['acknowledge-feedback'], '<source>'],
         [['binding', 'bind'], '--workspace'],
         [['credentials', 'set', 'op'], '--from-env'],
         [['status'], '--debug'],

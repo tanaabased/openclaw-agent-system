@@ -115,7 +115,10 @@ export async function selectCodexTurnTask(
         event.attempt,
       );
       if (receipt.status === 'verified' && receipt.turnId === turnId) {
-        feedback.push(event);
+        if (event.code === 'feedback-source-inactive') {
+          unresolvedFeedback = currentFeedbackUnresolved = true;
+          feedbackLimitation = { code: event.code };
+        } else feedback.push(event);
       } else if (receipt.status !== 'verified') {
         if ('turnId' in receipt && receipt.turnId && receipt.turnId !== turnId) continue;
         unresolvedFeedback = true;

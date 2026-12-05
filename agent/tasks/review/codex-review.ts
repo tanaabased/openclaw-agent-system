@@ -25,6 +25,7 @@ import {
   acceptAssignmentClaim,
   type ClaimClient,
 } from '../dispatch/assignment-claim.ts';
+import { recordUnsubmittedCreation } from '../dispatch/codex-dispatch-unsubmitted.ts';
 import codexCapacity from '../dispatch/codex-capacity.ts';
 import { inspectCodexReviewActivation } from '../../automations/codex-automation-activation.ts';
 import acceptCodexIntakeOccurrence from '../../codex-intake-occurrence.ts';
@@ -434,26 +435,18 @@ export default async function codexReview(
                   prompt: pending.request.prompt,
                 },
                 turnId,
+                admission.origin.kind === 'request' ? pending.request : undefined,
               );
               if (proof) {
-                pending.creationRecovery = {
-                  attempts: (pending.creationRecovery?.attempts ?? 0) + 1,
-                  latest: {
-                    kind: 'unsubmitted',
-                    turnId: proof.turnId,
-                    createdAt: pending.createdAt,
-                    recoveredAt: now,
-                  },
-                };
-                delete pending.request;
-                delete pending.preparationTurnId;
-                delete pending.creationAfterItemId;
+                await fresh();
+                recordUnsubmittedCreation(pending, proof, now);
                 await save();
+                if (pending.creationFailure?.terminal) throw new Error(pending.blocker);
                 return {
                   status: 'creation-unsubmitted',
                   target,
                   instruction:
-                    'Native history proves no creation call occurred. Use review next to refresh evidence before preparing a new request.',
+                    'Native history confirms no chat was created. Use review next to refresh evidence before preparing a new request.',
                 };
               }
               if (!record) {
@@ -606,6 +599,7 @@ export default async function codexReview(
               };
             continue;
           }
+          if (pending.creationFailure?.terminal) throw new Error(pending.blocker);
           if (
             !operator &&
             codexCapacity(state, policy.maxConcurrentItems, state.issuePickup).available === 0
@@ -658,16 +652,22 @@ export default async function codexReview(
             });
             assertRoutingInstructions(instructions, pending.routingInstructions);
             if (input.overrides && !operator) throw new Error('review-operator-selection-required');
-            const routing = reviewModelRouting({
-              models: current.manifest.models,
-              manifestDigest: current.digest,
-              runtime: 'codex',
-              context: JSON.parse(pending.context),
-              assessment: input.assessment,
-              overrides: input.overrides ?? admission.selections,
-            });
-            if (!('candidate' in routing)) throw new Error(routing.code);
-            pending.routing = JSON.stringify(routing);
+            let settings: { model: string; thinking: string };
+            if (pending.creationFailure) {
+              settings = pending.creationFailure;
+            } else {
+              const routing = reviewModelRouting({
+                models: current.manifest.models,
+                manifestDigest: current.digest,
+                runtime: 'codex',
+                context: JSON.parse(pending.context),
+                assessment: input.assessment,
+                overrides: input.overrides ?? admission.selections,
+              });
+              if (!('candidate' in routing)) throw new Error(routing.code);
+              pending.routing = JSON.stringify(routing);
+              settings = routing.candidate;
+            }
             admission.head = item.pullRequest.headSha;
             admission.baseRef = item.pullRequest.baseRef;
             pending.sourceThreadId = caller;
@@ -678,8 +678,8 @@ export default async function codexReview(
             pending.reviewObservation = observation.fingerprint;
             pending.request = {
               ...reviewOpening(admission, target, item.title, input.title),
-              model: routing.candidate.model,
-              thinking: routing.candidate.thinking,
+              model: settings.model,
+              thinking: settings.thinking,
               target: { type: 'projectless' },
             };
             await fresh();

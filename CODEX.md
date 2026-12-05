@@ -206,23 +206,6 @@ See the [shared skill inventory](./README.md#skills) for the other skills.
 | Interrupted issue work                        | Continue in the existing issue chat using the [chat guidance](./channels/github/README.md#chatting). Follow its retained recovery instructions; preserve work and uncertain attempts, and never bypass a native denial. |
 | Resetting intake or retiring a task           | Use [Notifications Reset](./skills/notifications-reset/SKILL.md) from an operator chat, or [Task Retirement](./skills/task-retirement/SKILL.md) for one task.                                                           |
 
-### Acknowledge a confirmed feedback mismatch
-
-If Issue Assignments keeps reporting `feedback-send-unresolved` for feedback
-that reached the right chat with changed text, run this from a terminal using the
-Codex profile that handled the send. Pass the exact GitHub comment or review link,
-not just the issue or pull request URL.
-
-```sh
-agent-system acknowledge-feedback 'https://github.com/owner/repo/pull/42#pullrequestreview-123'
-```
-
-The command needs one matching retained attempt and native history confirming the
-changed text reached its intended chat. If the attempt is ambiguous or the history
-doesn't confirm a mismatch, leave it for reconciliation. Acknowledgment removes
-only that attempt from future scan warnings and queued counts. It keeps the original
-record, doesn't mark it delivered, and neither resends feedback nor authorizes a reply.
-
 <a id="issue-assessment"></a>
 
 ### Register repositories for GitHub work
