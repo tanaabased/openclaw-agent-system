@@ -73,7 +73,13 @@ export function assertDispatchProjectInventory(projects: unknown): asserts proje
 
 /** Match and verify a saved local checkout without preparing any refs. */
 export async function findDispatchProject(
-  input: { projects: unknown; repository: string; workspace: string; explicitPath?: string },
+  input: {
+    projects: unknown;
+    repository: string;
+    workspace: string;
+    explicitPath?: string;
+    skipIneligiblePaths?: boolean;
+  },
   git: DispatchGit = dispatchGit,
 ) {
   assertDispatchProjectInventory(input.projects);
@@ -110,8 +116,21 @@ export async function findDispatchProject(
       return undefined;
     });
     if (!path) continue;
-    if (path !== project.path) throw new Error('dispatch-project-path-unsafe');
-    await ensureRepositoryDirectory(path, false);
+    if (path !== project.path) {
+      if (input.skipIneligiblePaths) continue;
+      throw new Error('dispatch-project-path-unsafe');
+    }
+    try {
+      await ensureRepositoryDirectory(path, false);
+    } catch (error) {
+      if (
+        input.skipIneligiblePaths &&
+        error instanceof RepositoryPreparationError &&
+        ['repository-path-unsafe', 'repository-path-missing'].includes(error.code)
+      )
+        continue;
+      throw error;
+    }
     let origin: string;
     try {
       if (!(await git(path, ['remote'])).split('\n').includes('origin')) continue;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { automationHash } from '../agent/automation-hash.ts';
 
@@ -160,6 +160,7 @@ describe('agent/tasks/review native first review', () => {
     it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
       const unrelated = join(f.workspace, 'unrelated');
       await mkdir(unrelated);
+      await chmod(unrelated, 0o775);
       const saved = {
         path: f.source,
         projectId: 'review-project',
@@ -174,8 +175,7 @@ describe('agent/tasks/review native first review', () => {
       const git = deps.git!;
       deps.git = async (cwd, argv, signal) => {
         assert.notEqual(argv[0], 'fetch');
-        if (cwd === unrelated)
-          return argv[1] === 'get-url' ? 'git@github.com:owner/other.git' : 'origin';
+        assert.notEqual(cwd, unrelated);
         return git(cwd, argv, signal);
       };
       ci.state = 'settled';

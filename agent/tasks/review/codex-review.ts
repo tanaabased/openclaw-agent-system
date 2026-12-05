@@ -658,6 +658,7 @@ export default async function codexReview(
                 projects,
                 repository: `${repository.owner.login}/${repository.name}`,
                 workspace: current.workspace,
+                skipIneligiblePaths: true,
               },
               deps.git,
             );
