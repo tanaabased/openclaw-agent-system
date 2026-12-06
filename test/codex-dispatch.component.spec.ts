@@ -182,6 +182,10 @@ describe('agent/codex dispatch', () => {
     fixtureState.native!.status = 'idle';
     fixtureState.native!.turnStatus = 'completed';
     fixtureState.native!.turnEnded = true;
+    await store.exclusive(async (state, save) => {
+      state.records[0]!.capacityObservation = { at: 1, code: 'dispatch-capacity-native-ended' };
+      await save();
+    });
     const before = await store.read();
     // A committed preview remains available while a writer holds the journal.
     const preview = await store.exclusive(() =>
@@ -189,6 +193,21 @@ describe('agent/codex dispatch', () => {
     );
     assert.equal(preview.status, 'recovery-available');
     assert.deepEqual(await store.read(), before);
+    const find = fixtureState.deps.native!.find;
+    fixtureState.deps.native!.find = async (request) => {
+      const found = await find(request);
+      await store.exclusive(async (state, save) => {
+        state.records[0]!.capacityObservation!.at = 2;
+        await save();
+      }, false);
+      return found;
+    };
+    const refreshed = await fixtureState.request('recover', input, { threadId: 'operator' });
+    fixtureState.deps.native!.find = find;
+    assert.equal(refreshed.status, 'recovery-available');
+    assert.equal(refreshed.digest, preview.digest);
+    const afterRefresh = await store.read();
+    assert.equal(afterRefresh.records[0]!.capacityObservation?.at, 2);
     observed.head = '2'.repeat(40);
     await assert.rejects(
       fixtureState.request(
@@ -198,7 +217,7 @@ describe('agent/codex dispatch', () => {
       ),
       /recovery-stale/,
     );
-    assert.deepEqual(await store.read(), before);
+    assert.deepEqual(await store.read(), afterRefresh);
     observed.head = fixtureState.commit;
     await store.exclusive(async (state, save) => {
       state.records[0]!.denial = {
@@ -248,7 +267,7 @@ describe('agent/codex dispatch', () => {
     const old = after.records[0]!,
       successor = after.records[2]!;
     assert.deepEqual(old, {
-      ...before.records[0],
+      ...afterRefresh.records[0],
       supersededBy: successor.id,
       recovery: old.recovery,
     });

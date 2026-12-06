@@ -238,7 +238,11 @@ export default async function recoverDispatch(
       native.turnStatus !== 'completed'
     )
       throw new Error('dispatch-reset-chat-active');
-    const digest = automationHash({ record, manifest: manifestDigest, turnId: native.turnId });
+    const digest = automationHash({
+      record: withoutDispatchObservationTimes(record),
+      manifest: manifestDigest,
+      turnId: native.turnId,
+    });
     await fresh();
     if (!input.apply && input.digest === undefined)
       return {

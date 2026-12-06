@@ -5,6 +5,7 @@ import type { SharedDispatchRecord } from './dispatch-state.ts';
 import type { ManagedIssue } from '../managed-issue.ts';
 import type { OpenClawFeedbackEvent } from '../feedback/openclaw-feedback-state.ts';
 import taskRecoveryCaller from './task-recovery-caller.ts';
+import withoutDispatchObservationTimes from './dispatch-observation-times.ts';
 /** Replacement must preserve input and uncertain effects, not old reporting checkpoints. */
 export function pendingRecoveryFeedback(event: FeedbackEvent | OpenClawFeedbackEvent) {
   if (
@@ -123,7 +124,15 @@ export default async function recoverIssueTask<R extends SharedDispatchRecord>(i
   const adopted = await adopt();
   const id = automationHash([record.id, 'recovery']);
   const claim = await input.claim?.('preview');
-  const digest = automationHash({ record, operator, native, adopted, manifestDigest, id, claim });
+  const digest = automationHash({
+    record: withoutDispatchObservationTimes(record),
+    operator,
+    native,
+    adopted,
+    manifestDigest,
+    id,
+    claim,
+  });
   await fresh();
   if (!input.apply && input.digest === undefined)
     return {

@@ -77,7 +77,11 @@ describe('agent/issue-launch', () => {
       };
     },
   });
-  const launch = (target = 'owner/repo#3', options: Partial<LaunchRequest> = {}) =>
+  const launch = (
+    target = 'owner/repo#3',
+    options: Partial<LaunchRequest> = {},
+    verifyExisting = async () => {},
+  ) =>
     issueLaunch({
       action: { action: 'launch', operation: 'context', target, ...options },
       context,
@@ -87,7 +91,7 @@ describe('agent/issue-launch', () => {
       claim,
       client: client(),
       create: (record) => record,
-      verifyExisting: async () => {},
+      verifyExisting,
     });
 
   for (const runtime of ['codex', 'openclaw'] as const)
@@ -214,14 +218,33 @@ describe('agent/issue-launch', () => {
       await save();
     });
     pr.headSha = '3'.repeat(40);
-    assert.equal((await launch(target)).status, 'existing');
+    const reused = await launch(target, {}, async () => {
+      await journal.exclusive(async (state, save) => {
+        state.records[0]!.retryAfter = baseline + 60_000;
+        await save();
+      }, false);
+    });
+    assert.equal(reused.status, 'existing');
+    assert.ok('destination' in reused);
+    assert.equal(reused.destination, 'pr-chat');
     const records = (await journal.read()).records;
     assert.equal(records.length, 1);
+    assert.equal(records[0]!.retryAfter, baseline + 60_000);
     await assert.rejects(
       inspectAdmittedIssue(records[0]!.manualIssue!, fixture.client),
       /head-changed/,
     );
     await inspectContinuedIssue(records[0]!.manualIssue!, fixture.client, [], records[0]);
+    await assert.rejects(
+      launch(target, {}, async () => {
+        await journal.exclusive(async (state, save) => {
+          state.records[0]!.threadId = 'replacement-chat';
+          await save();
+        }, false);
+      }),
+      /launch-owner-changed/u,
+    );
+    assert.equal((await journal.read()).records[0]!.threadId, 'replacement-chat');
     pr.headRef = 'replacement-branch';
     await assert.rejects(launch(target), /binding-changed/);
   });

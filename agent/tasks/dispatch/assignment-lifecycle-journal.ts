@@ -42,7 +42,7 @@ export default function withLifecycleJournal<R extends SharedDispatchRecord, T>(
       record.retirement && { ...record.retirement, cleanupReportedAt: undefined },
       record.assignmentObservation,
       record.feedbackReactivation,
-      record.nativeInactive,
+      record.retirement ? record.nativeInactive : undefined,
       Boolean(record.effective),
     ];
   };

@@ -853,6 +853,42 @@ describe('agent/tasks/review native first review', () => {
     await call('reconcile', { target });
   }
 
+  it('should quietly finish an idle review when assignment activity changes during lifecycle polling', async () => {
+    await start();
+    Object.assign(f.native!, { status: 'idle', turnEnded: true });
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    await journal.exclusive(async (state, save) => {
+      delete state.records[0]!.lifecycleCheckedAt;
+      delete state.records[0]!.nativeInactive;
+      await save();
+    });
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const read = client.getRepository.bind(client);
+    const at = Date.now();
+    let refreshed = false;
+    client.getRepository = async (...args) => {
+      if (!refreshed) {
+        await journal.exclusive(async (state, save) => {
+          observeCodexActivity(state.records[0]!, f.native!, at);
+          await save();
+        }, false);
+        refreshed = true;
+      }
+      return read(...args);
+    };
+    deps.connect = async () => client;
+
+    const result = await call('next');
+    assert.equal(result.status, 'unchanged');
+    assert.ok('quietResponse' in result && result.quietResponse);
+    const [record] = (await journal.read()).records;
+    assert.ok(record?.lifecycleCheckedAt);
+    assert.equal(record.capacityObservation?.at, at);
+    assert.equal(record.nativeInactive, true);
+    assert.equal(record.reviewInput, undefined);
+    assert.equal(writes, 0);
+  });
+
   it('should defer an idle reviewer handoff when its native turn changes during ci polling', async () => {
     await start();
     Object.assign(f.native!, { status: 'idle', turnEnded: true });

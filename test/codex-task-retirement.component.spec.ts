@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { runCodexIntake } from '../agent/codex-intake.ts';
 import { selectCodexTaskContext } from '../agent/tasks/context/codex-task-context.ts';
 import reconcileCodexLifecycle from '../agent/tasks/dispatch/codex-assignment-lifecycle.ts';
+import { observeCodexActivity } from '../agent/tasks/dispatch/codex-capacity-reconcile.ts';
 import { type DispatchRecord } from '../agent/tasks/dispatch/codex-dispatch-state.ts';
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
 import codexDispatchFixture from './codex-dispatch-fixture.ts';
@@ -25,6 +26,16 @@ describe('agent/codex task-retirement', () => {
       });
       const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
       const native = fixtureState.deps.native!;
+      const observed = fixtureState.native!;
+      await journal.exclusive(async (state, save) => {
+        observeCodexActivity(state.records[0]!, observed, 100);
+        await save();
+      });
+      const before = await fixtureState.request(
+        action,
+        { id: prepared.id },
+        { threadId: 'operator' },
+      );
       const result = await fixtureState.request(
         action,
         { id: prepared.id },
@@ -36,6 +47,7 @@ describe('agent/codex task-retirement', () => {
               const found = await native.find(input);
               await journal.exclusive(async (state, save) => {
                 state.discoveryCheckedAt = 123;
+                observeCodexActivity(state.records[0]!, observed, 123);
                 await save();
               }, false);
               return found;
@@ -44,8 +56,10 @@ describe('agent/codex task-retirement', () => {
         },
       );
       assert.equal(result.status, action + '-available');
+      assert.equal(result.digest, before.digest);
       const state = await journal.read();
       assert.equal(state.discoveryCheckedAt, 123);
+      assert.equal(state.records[0]?.capacityObservation?.at, 123);
       assert.equal(state.records[0]?.retirement, undefined);
       assert.equal(state.records[0]?.reset, undefined);
     });

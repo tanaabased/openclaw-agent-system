@@ -1,5 +1,4 @@
 import dispatchCreationStatus from './dispatch-creation-status.ts';
-import withoutDispatchObservationTimes from './dispatch-observation-times.ts';
 import { Value } from 'typebox/value';
 import type IntakeRecordStore from '../../../channels/github/intake/record-store.ts';
 import type { IntakeObservation } from '../../../channels/github/intake/record-store.ts';
@@ -269,22 +268,49 @@ export default async function issueLaunch<
     if (record?.threadId) {
       const existing = record;
       const owners = (snapshot: typeof state) =>
-        automationHash(snapshot.records.filter(matchesTarget).map(withoutDispatchObservationTimes));
+        automationHash(
+          snapshot.records
+            .filter(matchesTarget)
+            .map((owner) => [
+              owner.id,
+              owner.issueKey,
+              owner.intakeId,
+              owner.manualIssue,
+              owner.adoptedPullRequest,
+              owner.delivery?.pullRequest,
+              owner.sourceThreadId,
+              owner.threadId,
+              owner.createdAt,
+              owner.request,
+              owner.worktree,
+              'project' in owner && owner.project,
+              'sessionCreation' in owner && owner.sessionCreation,
+              'nativeWork' in owner && Boolean(owner.nativeWork),
+              Boolean(owner.retirement),
+              owner.reset,
+              owner.supersededBy,
+            ]),
+        );
       const before = owners(state);
       const destination = record.threadId;
       return async () => {
         await input.verifyExisting(existing);
         await context.assertCurrent();
         const current = await journal.read();
-        if (state.resetGeneration !== current.resetGeneration || before !== owners(current))
+        const live = current.records.find((candidate) => candidate.id === existing.id);
+        if (
+          !live ||
+          state.resetGeneration !== current.resetGeneration ||
+          before !== owners(current)
+        )
           throw new Error('launch-owner-changed');
         return {
           status: 'existing' as const,
           id: existing.id,
           destination,
           sameConversation: destination === context.binding.session,
-          phase: dispatchCreationStatus(existing),
-          pending: launchPending(existing),
+          phase: dispatchCreationStatus(live),
+          pending: launchPending(live),
           instruction:
             'Reuse this managed issue destination and its current stage. Do not create another session or repeat completed setup. If creation or assessment dispatch is pending, call launch reconcile with this target from the original launching conversation.',
         };

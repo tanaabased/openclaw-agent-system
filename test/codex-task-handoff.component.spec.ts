@@ -139,10 +139,21 @@ describe('agent/codex task-handoff', () => {
     const preview = await requestWithWriter();
     assert.equal(preview.status, 'handoff-available');
     const find = fixtureState.deps.native!.find;
+    await journal.exclusive(async (state, save) => {
+      state.records[0]!.capacityObservation = {
+        at: 12344,
+        code: 'dispatch-capacity-native-ended',
+        threadId: 'issue-thread',
+        turnId: 'authorized-follow-up',
+      };
+      await save();
+    });
     fixtureState.deps.native!.find = async (input) => {
       const result = await find(input);
       await journal.exclusive(async (state, save) => {
-        state.records[0]!.intakeReportedAt = 12345;
+        const record = state.records[0]!;
+        record.capacityObservation!.at = 12345;
+        record.blocker = 'unrelated-assignment-diagnostic';
         await save();
       }, false);
       return result;
@@ -151,11 +162,12 @@ describe('agent/codex task-handoff', () => {
       (await fixtureState.request('handoff', input, operator)).status,
       'handoff-available',
     );
-    assert.equal((await journal.read()).records[0]!.intakeReportedAt, 12345);
+    assert.equal((await journal.read()).records[0]!.capacityObservation?.at, 12345);
     fixtureState.deps.native!.find = async (input) => {
       const result = await find(input);
       await journal.exclusive(async (state, save) => {
-        state.records[0]!.blocker = 'changed-during-handoff-preview';
+        const record = state.records[0]!;
+        record.issueBranch = { attemptId: record.id, name: 'changed-work', phase: 'ready' };
         await save();
       }, false);
       return result;

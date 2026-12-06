@@ -36,6 +36,16 @@ import {
 } from '../managed-issue.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import { selectWorkflowStage } from '../workflow-stage.ts';
+
+function handoffEvidence(record: DispatchRecord) {
+  return {
+    ...withoutDispatchObservationTimes(record),
+    feedback: undefined,
+    blocker: undefined,
+    providerDiagnostic: undefined,
+  };
+}
+
 export async function handoffDispatch(
   input: Record<string, unknown>,
   current: Selection,
@@ -52,7 +62,7 @@ export async function handoffDispatch(
       throw new Error('notification-reset-stale-operation');
     const owner = (state: DispatchState) => {
       const record = state.records.find((entry) => entry.id === input.id);
-      return record && withoutDispatchObservationTimes(record);
+      return record && handoffEvidence(record);
     };
     if (!isDeepStrictEqual(owner(before), owner(current)) || otherCaller(current.records))
       throw new Error('dispatch-recovery-stale');
@@ -125,8 +135,7 @@ export async function handoffDispatch(
       // polling and presentation do not change the work being handed off; retain all authority and result fields.
       const digest = automationHash({
         record: {
-          ...withoutDispatchObservationTimes(record),
-          feedback: undefined,
+          ...handoffEvidence(record),
           nativeInactive: undefined,
           capacityObservation: undefined,
         },
