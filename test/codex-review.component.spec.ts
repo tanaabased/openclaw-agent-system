@@ -391,6 +391,19 @@ describe('agent/tasks/review native first review', () => {
   it('should finish an idle review refresh and an overlapping assignment pass', async () => {
     await start();
     Object.assign(f.native!, { status: 'idle', turnEnded: true });
+    deps.activation = async () => ({
+      threadId: 'review-coordinator',
+      nativeId: 'native-review',
+      baseline: async () => 0,
+    });
+    deps.native = {
+      ...f.deps.native!,
+      occurrence: async () => ({
+        id: 'review-refresh',
+        automationId: 'native-review',
+        currentTimeIso: new Date(f.now).toISOString(),
+      }),
+    };
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     await journal.exclusive(async (state, save) => {
       delete state.records[0]!.lifecycleCheckedAt;
@@ -420,9 +433,9 @@ describe('agent/tasks/review native first review', () => {
       ]);
       const activation = f.deps.activation!;
       const assigning = Promise.withResolvers<void>();
-      f.deps.activation = (...args) => {
+      f.deps.activation = async (...args) => {
         assigning.resolve();
-        return activation(...args);
+        return { ...(await activation(...args)), nativeId: 'native-intake' };
       };
       assignment = f.next();
       await assigning.promise;

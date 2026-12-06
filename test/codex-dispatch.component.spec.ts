@@ -2334,6 +2334,10 @@ describe('agent/codex dispatch', () => {
   });
 
   it('should suppress an overlapping poll while the first owns the dispatch journal', async () => {
+    fixtureState.deps.activation = async () => ({
+      sourceThreadId: 'intake-thread',
+      nativeId: 'native-intake',
+    });
     let entered!: () => void, release!: () => void;
     const started = new Promise<void>((resolve) => {
       entered = resolve;

@@ -381,11 +381,21 @@ async function executeCodexDispatch(
     throw new Error('dispatch-operator-caller-required');
   if (!operatorAction && !childAction && caller !== activation.sourceThreadId)
     throw new Error('dispatch-intake-caller-required');
-  const admitted = managedIssueState(await current.store.read(), (await store.read()).records);
+  const intake = await current.store.read();
+  const dispatchState = await store.read();
+  const admitted = managedIssueState(intake, dispatchState.records);
   if (!admitted) throw new Error('dispatch-policy-reconciliation-required');
   current.policy ??= retainedIntakePolicy(current.manifest, admitted, 'codex');
   const now = (deps.now ?? Date.now)();
-  const waitForLock = childAction || ['observe-denials', 'next', 'report'].includes(action);
+  const overlappingAutomation =
+    'nativeId' in activation &&
+    !!activation.nativeId &&
+    !!dispatchState.run &&
+    dispatchState.run.automationId !== activation.nativeId;
+  const waitForLock =
+    childAction ||
+    action === 'report' ||
+    (overlappingAutomation && ['observe-denials', 'next'].includes(action));
   return store
     .exclusive(async (state, save, signal) => {
       if (!operatorAction && !childAction) {
