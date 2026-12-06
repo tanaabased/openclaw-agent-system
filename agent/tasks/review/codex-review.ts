@@ -346,12 +346,13 @@ export default async function codexReview(
       }
     }
     let reviewTurn: Awaited<ReturnType<typeof native.occurrence>> | undefined;
-    const assertReviewTurn = (state: DispatchState) => {
-      if (
-        reviewTurn &&
-        state.run?.automationId === reviewTurn.automationId &&
-        state.run.id !== reviewTurn.id
-      )
+    const assertReviewTurn = async (state: DispatchState) => {
+      if (!reviewTurn) return;
+      const active =
+        state.run?.automationId === reviewTurn.automationId
+          ? state.run
+          : await native.occurrence(caller);
+      if (active.automationId !== reviewTurn.automationId || active.id !== reviewTurn.id)
         throw new Error('dispatch-occurrence-mismatch');
     };
     const run = async (
@@ -499,7 +500,7 @@ export default async function codexReview(
       return reviewCandidates(journal, { state, save, signal }, candidates, {
         operation: input.operation,
         async fresh(signal, live) {
-          assertReviewTurn(live);
+          await assertReviewTurn(live);
           await fresh(signal);
         },
         async visit({ record: pending, save, signal, state }, poll) {

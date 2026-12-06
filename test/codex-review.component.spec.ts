@@ -419,6 +419,34 @@ describe('agent/tasks/review native first review', () => {
     });
   }
 
+  it('should discard a displaced review turn after an assignment registers', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    ci.state = 'settled';
+    await call('scan');
+    const review = await deps.native!.occurrence('review-coordinator');
+    let latest = review;
+    deps.native = { ...deps.native!, occurrence: async () => latest };
+    const get = client.getReviewRoutingContext.bind(client);
+    client.getReviewRoutingContext = async (...args) => {
+      latest = { ...review, id: 'new-review' };
+      for (const o of [
+        latest,
+        { ...review, id: 'assignment-c', automationId: 'issue-assignments' },
+      ])
+        await journal.exclusive(
+          (state, save) => acceptCodexIntakeOccurrence(state, o, async () => {}, save),
+          false,
+        );
+      return get(...args);
+    };
+    await assert.rejects(call('next', { target }), /dispatch-occurrence-mismatch/u);
+    const state = await journal.read();
+    assert.equal(state.run?.id, 'assignment-c');
+    assert.equal(state.records[0]!.preparationObservation, undefined);
+    assert.notEqual(latest.id, review.id);
+  });
   for (const changeOwner of [false, true]) {
     it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
       await call('scan');

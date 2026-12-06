@@ -18,7 +18,7 @@ export default function withLifecycleJournal<R extends SharedDispatchRecord, T>(
     journal: LifecycleJournal,
   ) => Promise<T>,
   signal?: AbortSignal,
-  assertCurrent?: (state: DispatchState<R>) => void,
+  assertCurrent?: (state: DispatchState<R>) => void | Promise<void>,
 ) {
   let owner: string | undefined;
   return store.transaction(
@@ -31,8 +31,8 @@ export default function withLifecycleJournal<R extends SharedDispatchRecord, T>(
       }),
     {
       signal,
-      reconcile(before, _proposed, current) {
-        assertCurrent?.(current);
+      async reconcile(before, _proposed, current) {
+        await assertCurrent?.(current);
         if (
           owner &&
           !isDeepStrictEqual(

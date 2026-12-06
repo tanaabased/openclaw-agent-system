@@ -668,7 +668,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         before: DispatchState<R>,
         proposed: DispatchState<R>,
         current: DispatchState<R>,
-      ) => void;
+      ) => void | Promise<void>;
       validate?: (before: DispatchState<R>, after: DispatchState<R>) => void;
     } = {},
   ): Promise<T> {
@@ -719,7 +719,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
             code: stateSnapshotConflictCode,
           });
       }
-      options.reconcile?.(before, state, current);
+      await options.reconcile?.(before, state, current);
       const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
       options.validate?.(current, merged);
       if (!isDeepStrictEqual(current, merged)) {
