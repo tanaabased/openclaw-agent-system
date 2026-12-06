@@ -19,7 +19,7 @@ import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
 describe('OpenClaw independent review', () => {
   const f = openclawDispatchFixture();
-  it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
+  function setupReview() {
     const pr = fixturePullRequest(f.fixture);
     pr.draft = false;
     f.fixture.item.title = 'Cloud Canon skill exclusions';
@@ -69,12 +69,12 @@ describe('OpenClaw independent review', () => {
       nextPage: 1,
     });
     const at = Date.parse('2020-01-01T00:00:00Z');
-    let requestedAt = at - 1;
+    const event = { at: at - 1 };
     provider.reviewRequests.current = provider.reviewRequests.latest = async () => ({
       nodeId: 'E_review',
       databaseId: 33,
       event: 'review_requested',
-      createdAt: new Date(requestedAt).toISOString(),
+      createdAt: new Date(event.at).toISOString(),
       requester: account,
       reviewer: account,
     });
@@ -97,10 +97,69 @@ describe('OpenClaw independent review', () => {
         { ...f.coordinator, jobId: 'review-job' },
         { action: 'review', operation, ...input },
       );
+    return { pr, deps, provider, reviews, ci, at, event, target, check, call };
+  }
+
+  for (const race of ['unrelated write', 'reset', 'competing request'] as const) {
+    it(`should preserve a concurrent ${race} during review discovery`, async () => {
+      const { call, provider, at, event } = setupReview();
+      event.at = at + 1;
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      const lookup = provider.reviewRequests.current;
+      provider.reviewRequests.current = async (...args) => {
+        const older = await lookup(...args);
+        assert.ok(older);
+        if (race === 'unrelated write') {
+          await journal.exclusive(async (state, save) => {
+            state.discoveryProgress = { pending: true, reported: false, sources: 1 };
+            await save();
+          }, false);
+        } else if (race === 'reset') {
+          await journal.reset('new-generation');
+        } else {
+          provider.reviewRequests.current = async () => ({
+            ...older,
+            nodeId: 'newer-event',
+            databaseId: 34,
+          });
+          assert.equal((await call('scan')).status, 'observed');
+        }
+        return older;
+      };
+      const result = await call('scan');
+      const state = await journal.read();
+      if (race === 'unrelated write') {
+        assert.equal(result.status, 'observed');
+        assert.equal(state.discoveryProgress?.sources, 1);
+        assert.equal(state.records.length, 1);
+      } else {
+        assert.equal(result.status, 'partial');
+        const code =
+          race === 'reset' ? 'notification-reset-stale-operation' : 'review-owner-changed';
+        assert.ok(
+          'obstacles' in result &&
+            Array.isArray(result.obstacles) &&
+            result.obstacles.some((o) => o.code === code),
+        );
+        if (race === 'reset') {
+          assert.equal(state.resetGeneration, 'new-generation');
+          assert.equal(state.records.length, 0);
+        } else {
+          assert.equal(state.records.length, 1);
+          const origin = state.records[0]?.reviewAdmission?.origin;
+          assert.ok(origin?.kind === 'request' && origin.eventId === 'newer-event');
+          assert.equal(state.records[0]?.supersededBy, undefined);
+        }
+      }
+    });
+  }
+
+  it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
+    const { pr, deps, provider, reviews, ci, at, event, target, check, call } = setupReview();
     assert.equal((await check()).changed, false);
     ci.state = 'settled';
     for (const time of [at - 1, at]) {
-      requestedAt = time;
+      event.at = time;
       assert.equal((await check()).changed, false);
       await call('scan');
       const empty = await call('next');
@@ -120,7 +179,7 @@ describe('OpenClaw independent review', () => {
       'presentation' in failed && String(failed.presentation).includes('REVIEW SCAN FAILED'),
     );
     provider.discoverReviewRequests = discover;
-    requestedAt = at + 1;
+    event.at = at + 1;
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     const factories: OpenClawPluginToolFactory[] = [];

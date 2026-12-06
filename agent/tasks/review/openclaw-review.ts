@@ -6,6 +6,10 @@ import {
 import OpenClawDispatchContext, {
   type OpenClawDispatchDependencies,
 } from '../dispatch/openclaw-dispatch-context.ts';
+import type {
+  OpenClawDispatchState,
+  OpenClawDispatchRecord,
+} from '../dispatch/openclaw-dispatch-state.ts';
 import reconcileOpenClawLifecycle from '../dispatch/openclaw-assignment-lifecycle.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
 import { operatorInputEvent } from '../../openclaw-session-input.ts';
@@ -123,20 +127,13 @@ export default async function openClawReview(
     });
     if (targetId) return result ?? { status: 'retirement-pending', target: input.target };
   }
-  return journal.exclusive(async (state, save, signal) => {
-    const active = state.records.filter(
-      (r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy,
-    );
-    const owned = active.find(
-      (r) =>
-        r.threadId === caller.sessionKey &&
-        r.sessionCreation?.verified &&
-        r.sessionCreation.sessionId === caller.sessionId,
-    );
-    const target = input.target;
-    const candidates = target ? active.filter((r) => reviewTarget(r) === target) : active;
-    const manual = !!operatorInput;
-    if (!owned && !coordinator && !manual) throw new Error('review-native-caller-required');
+  const activeReview = (r: OpenClawDispatchRecord) =>
+    r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy;
+  const callerOwns = (r: OpenClawDispatchRecord) =>
+    r.threadId === caller.sessionKey &&
+    r.sessionCreation?.verified &&
+    r.sessionCreation.sessionId === caller.sessionId;
+  const connect = async (signal: AbortSignal) => {
     const client = await deps.connect({ manifest, workspaceDir: workspace }, signal);
     if (!(client instanceof GitHubWorkEventClient))
       throw new Error('review-provider-binding-required');
@@ -170,29 +167,90 @@ export default async function openClawReview(
       )
         throw new Error('review-policy-changed');
     };
-    const binding = {
-      scope: journal.scope,
-      workspaceDir: current.workspace,
-      agentId: manifest.agent.id,
+    return { client, manifestDigest, fresh };
+  };
+  const binding = {
+    scope: journal.scope,
+    workspaceDir: current.workspace,
+    agentId: manifest.agent.id,
+  };
+  const retain = async (
+    admission: ReviewAdmission,
+    state: OpenClawDispatchState,
+    manifestDigest: string,
+    fresh: () => Promise<void>,
+    save: () => Promise<void>,
+    owners?: Map<string, string>,
+  ) => {
+    const key = reviewKey(admission);
+    const previous = state.records.find((r) => activeReview(r) && r.issueKey === key);
+    if (previous?.request || state.records.some((r) => r.id === admission.id)) return;
+    if (owners && previous?.id !== owners.get(key)) throw new Error('review-owner-changed');
+    await fresh();
+    if (previous) previous.supersededBy = admission.id;
+    state.records.push({
+      id: admission.id,
+      reviewAdmission: admission,
+      issueKey: key,
+      sourceThreadId: caller.sessionKey,
+      createdAt: admission.admittedAt,
+      manifestDigest,
+    });
+    await save();
+    owners?.set(key, admission.id);
+  };
+  if (input.operation === 'scan') {
+    const before = await journal.read();
+    const active = before.records.filter(activeReview);
+    if (active.some(callerOwns)) throw new Error('review-owner-selectors-forbidden');
+    if (!coordinator) throw new Error('review-native-caller-required');
+    if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
+    const signal = authority.signal ?? new AbortController().signal;
+    const { client, manifestDigest, fresh } = await connect(signal);
+    const owners = new Map(active.map((r) => [r.issueKey, r.id]));
+    const scan = await discoverReviews(
+      client,
+      policy,
+      binding,
+      Date.now(),
+      await deps.reviewBaseline(manifest, workspace, client.identity.login),
+      signal,
+      async (admission) => {
+        await journal.exclusive(
+          async (state, save) => {
+            if (state.resetGeneration !== before.resetGeneration)
+              throw new Error('notification-reset-stale-operation');
+            if (state.records.some((r) => activeReview(r) && callerOwns(r)))
+              throw new Error('review-owner-selectors-forbidden');
+            await retain(admission, state, manifestDigest, fresh, save, owners);
+          },
+          true,
+          'dispatch-commit',
+          signal,
+        );
+      },
+    );
+    return {
+      ...scan,
+      ...(scan.obstacles.length
+        ? {
+            presentation: reviewIntake(
+              scan.status === 'failed' ? 'failed' : 'obstacles',
+              scan.obstacles,
+            ),
+          }
+        : {}),
     };
+  }
+  return journal.exclusive(async (state, save, signal) => {
+    const active = state.records.filter(activeReview);
+    const owned = active.find(callerOwns);
+    const target = input.target;
+    const candidates = target ? active.filter((r) => reviewTarget(r) === target) : active;
+    const manual = !!operatorInput;
+    if (!owned && !coordinator && !manual) throw new Error('review-native-caller-required');
+    const { client, manifestDigest, fresh } = await connect(signal);
     const now = Date.now();
-    const retain = async (admission: ReviewAdmission) => {
-      const previous = active.find((r) => r.issueKey === reviewKey(admission));
-      if (previous?.request || state.records.some((r) => r.id === admission.id)) return;
-      if (previous) previous.supersededBy = admission.id;
-      const record = {
-        id: admission.id,
-        reviewAdmission: admission,
-        issueKey: reviewKey(admission),
-        sourceThreadId: caller.sessionKey,
-        createdAt: now,
-        manifestDigest,
-      };
-      state.records.push(record);
-      active.push(record);
-      await fresh();
-      await save();
-    };
     if (owned) {
       if (target || !['context', 'publish', 'reconcile'].includes(input.operation))
         throw new Error('review-owner-selectors-forbidden');
@@ -235,33 +293,8 @@ export default async function openClawReview(
         },
       });
       if (input.overrides) admission.selections = input.overrides;
-      if (!candidates.length) await retain(admission);
+      if (!candidates.length) await retain(admission, state, manifestDigest, fresh, save);
       return { status: 'admitted', target, instruction: 'Call review next with this target.' };
-    }
-    if (input.operation === 'scan') {
-      if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
-        throw new Error('review-coordinator-required');
-      if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
-      const scan = await discoverReviews(
-        client,
-        policy,
-        binding,
-        now,
-        await deps.reviewBaseline(manifest, workspace, client.identity.login),
-        signal,
-        retain,
-      );
-      return {
-        ...scan,
-        ...(scan.obstacles.length
-          ? {
-              presentation: reviewIntake(
-                scan.status === 'failed' ? 'failed' : 'obstacles',
-                scan.obstacles,
-              ),
-            }
-          : {}),
-      };
     }
     if (!['next', 'prepare', 'reconcile'].includes(input.operation))
       throw new Error('review-operation-unavailable');
