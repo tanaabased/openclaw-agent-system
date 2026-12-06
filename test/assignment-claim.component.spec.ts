@@ -406,6 +406,30 @@ describe('agent/assignment-claim', () => {
     assert.equal(writes, 0);
   });
 
+  it('should refuse an unclaimed recovery when another claimant reserves during the lookup', async () => {
+    await stores[0]!.identity();
+    const lookup = async (...args: Parameters<typeof client.list>) => {
+      const observed = structuredClone(await client.list(...args));
+      await pass(0, 'competing');
+      return observed;
+    };
+    await assert.rejects(
+      recoverAssignmentClaim({
+        store: stores[0]!,
+        client: { ...client, list: lookup },
+        source,
+        predecessorReceipt: 'old-chat',
+        recoveryId: 'late-recovery',
+        operation: 'reserve',
+      }),
+      /claim-recovery-owner-unresolved/u,
+    );
+    assert.equal(
+      (await stores[0]!.read())?.claims[assignmentClaimKey(source)]?.firstPass,
+      'competing',
+    );
+  });
+
   it('should transfer only the exact accepted local claim and converge after reservation', async () => {
     await pass(0, 'first');
     await pass(0, 'second');
