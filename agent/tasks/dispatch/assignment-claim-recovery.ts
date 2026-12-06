@@ -21,11 +21,12 @@ export default async function recoverAssignmentClaim(input: {
   operation: 'preview' | 'reserve' | 'accept';
   successorReceipt?: string;
 }) {
-  const verify = async (state: AssignmentClaimState | undefined) => {
-    await input.client.verify(input.source);
-    const claims = (await readAssignmentClaims(input.client, input.source)).map(
-      ({ comment }) => comment,
-    );
+  const snapshot = await input.store.read();
+  await input.client.verify(input.source);
+  const claims = (await readAssignmentClaims(input.client, input.source)).map(
+    ({ comment }) => comment,
+  );
+  const verify = (state: AssignmentClaimState | undefined) => {
     if (!state) {
       if (claims.length) throw new Error('claim-recovery-owner-unresolved');
       return undefined;
@@ -72,11 +73,11 @@ export default async function recoverAssignmentClaim(input: {
       },
     };
   };
-  const snapshot = await input.store.read();
-  if (input.operation === 'preview' || !snapshot) return (await verify(snapshot))?.receipt;
+  const observed = verify(snapshot);
+  if (input.operation === 'preview' || !observed) return observed?.receipt;
   return input.store.exclusive(async (state, save) => {
-    const verified = await verify(state);
-    if (!verified) return undefined;
+    const verified = verify(state);
+    if (!verified) throw new Error('claim-recovery-owner-unresolved');
     const { record, receipt } = verified;
     record.recovery ??= { id: input.recoveryId, predecessorReceipt: input.predecessorReceipt };
     if (input.operation === 'accept') {

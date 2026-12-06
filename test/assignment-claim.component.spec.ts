@@ -410,6 +410,7 @@ describe('agent/assignment-claim', () => {
     await pass(0, 'first');
     await pass(0, 'second');
     await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'old-chat' });
+    const recoveryClient = { ...client };
     const recover = (
       operation: 'preview' | 'reserve' | 'accept',
       successorReceipt?: string,
@@ -417,7 +418,7 @@ describe('agent/assignment-claim', () => {
     ) =>
       recoverAssignmentClaim({
         store: stores[index]!,
-        client,
+        client: recoveryClient,
         source,
         predecessorReceipt: 'old-chat',
         recoveryId: 'exact-recovery',
@@ -436,6 +437,13 @@ describe('agent/assignment-claim', () => {
       );
     });
     await assert.rejects(recover('reserve', undefined, 1), /claim-recovery-owner-unresolved/);
+    const list = client.list;
+    recoveryClient.list = async (...args) => {
+      await writer.exclusive(async (_state, save) => {
+        await save();
+      });
+      return list(...args);
+    };
     await recover('reserve');
     await recover('reserve');
     assert.equal((await pass(0, 'third')).code, 'claim-recovery-reserved');
