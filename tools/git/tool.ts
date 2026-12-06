@@ -133,25 +133,25 @@ function validateInput(input: GitToolInput): void {
     );
   }
 
+  const position = gitCommandPosition(input.argv);
+  const command = position < 0 ? undefined : input.argv[position]?.toLowerCase();
   const blockedOptions = ['--config-env', '--exec-path', '--git-dir', '--work-tree', '-C', '-c'];
-  if (
-    input.argv.some((argument) =>
-      blockedOptions.some(
-        (option) =>
-          argument === option ||
-          argument.startsWith(`${option}=`) ||
-          (option.length === 2 && argument.startsWith(option) && argument.length > 2),
-      ),
-    )
-  ) {
+  const hasBoundaryOverride = input.argv.some((argument, index) => {
+    if (command === 'switch' && index > position && argument === '-c') return false;
+    return blockedOptions.some(
+      (option) =>
+        argument === option ||
+        argument.startsWith(`${option}=`) ||
+        (option.length === 2 && argument.startsWith(option) && argument.length > 2),
+    );
+  });
+  if (hasBoundaryOverride) {
     toolError(
       'invalid_arguments',
       'Agent System Git commands may not override executable, configuration, or working-directory boundaries.',
     );
   }
 
-  const position = gitCommandPosition(input.argv);
-  const command = position < 0 ? undefined : input.argv[position]?.toLowerCase();
   if (!command && !input.argv.some((value) => value === '--help' || value === '--version')) {
     toolError('invalid_arguments', 'The Git command is missing.');
   }

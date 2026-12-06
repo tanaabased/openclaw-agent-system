@@ -29,6 +29,7 @@ describe('tools/git/operation-classifier', () => {
       ['commit', '--amend', '--no-edit'],
       ['branch', '-D', 'old'],
       ['checkout', '--', 'tracked.txt'],
+      ['switch', '-c', 'example'],
       ['clean', '-fd'],
       ['fetch', '--force', 'origin'],
       ['notes', 'add', '-m', 'example'],
