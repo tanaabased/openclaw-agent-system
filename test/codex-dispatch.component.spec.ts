@@ -1473,6 +1473,18 @@ describe('agent/codex dispatch', () => {
     assert.equal(resumed.id, blocked.id);
   });
 
+  it('should release the journal during repository preparation and reject a reset before retaining the checkout', async () => {
+    fixtureState.projects = [];
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    fixtureState.deps.prepareRepository = async (_input, dependencies) => {
+      await journal.reset('during-repository-preparation');
+      await dependencies.authorize();
+      assert.fail('stale preparation authorized');
+    };
+    await assert.rejects(fixtureState.next(), /notification-reset-stale-operation/);
+    assert.equal((await journal.read()).records.length, 0);
+  });
+
   for (const managed of [true, false]) {
     for (const broken of [true, false]) {
       it(`should prepare only owned saved base checkouts when ${managed ? 'managed' : 'external'} and ${broken ? 'bare-configured' : 'healthy'}`, async () => {

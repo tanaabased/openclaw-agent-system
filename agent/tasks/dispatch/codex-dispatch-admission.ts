@@ -586,8 +586,7 @@ export async function prepareIssueProject(
   intake: IntakeRecord,
   tx: CodexDispatchTransaction,
 ) {
-  const { current, deps, state, activation, now, signal, save, fresh } = tx;
-  let repositoryPreparation = false;
+  const { current, deps, state, signal, save } = tx;
   assertDispatchProjectInventory(input.projects);
   try {
     if (!record.manualIssue && !('initiation' in intake)) {
@@ -600,9 +599,68 @@ export async function prepareIssueProject(
       record.intakeId = intake.id;
       await save();
     }
-    const { client, repo } = await revalidateDispatchAssignment(current, intake, deps, signal);
+    const { client } = await revalidateDispatchAssignment(current, intake, deps, signal);
     const waiting = await selectClaim(record, intake, client, tx);
     if (waiting) return waiting;
+    await save();
+    const generation = state.resetGeneration;
+    const occurrence = tx.operatorInput ? undefined : state.run?.id;
+    const expected = automationHash(record);
+    const journal = current.journal;
+    return () => {
+      let committed = expected;
+      const verify = (live: typeof state) => {
+        if (generation !== live.resetGeneration)
+          throw new Error('notification-reset-stale-operation');
+        const owner = live.records.find((entry) => entry.id === record.id);
+        if (
+          !owner ||
+          automationHash(owner) !== committed ||
+          (occurrence && live.run?.id !== occurrence)
+        )
+          throw new Error('dispatch-preparation-stale');
+        return owner;
+      };
+      return journal.transaction(
+        async (live, checkpoint, operationSignal) => {
+          const owner = verify(live);
+          const fresh = async () => {
+            await tx.fresh();
+            verify(await journal.read());
+          };
+          return resolveIssueProject(input, owner, intake, {
+            ...tx,
+            state: live,
+            signal: operationSignal,
+            fresh,
+            save: async () => {
+              await checkpoint();
+              committed = automationHash(owner);
+            },
+          });
+        },
+        {
+          reconcile: (_before, _proposed, live) => {
+            verify(live);
+          },
+        },
+      );
+    };
+  } catch (error) {
+    return failDispatch(record, error, tx);
+  }
+}
+async function resolveIssueProject(
+  input: Record<string, unknown>,
+  record: DispatchRecord,
+  intake: IntakeRecord,
+  tx: CodexDispatchTransaction,
+) {
+  const { current, deps, state, activation, now, signal, save, fresh } = tx;
+  let repositoryPreparation = false;
+  try {
+    await fresh();
+    const { client, repo } = await revalidateDispatchAssignment(current, intake, deps, signal);
     repositoryPreparation = true;
     const configuration = current.manifest.git?.worktrees ?? {};
     const repositoryId = 'github-' + repo.databaseId;

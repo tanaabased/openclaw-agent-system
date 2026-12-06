@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import assessmentMaterial from './assessment-material.ts';
 import { assessmentPresentationRequest } from './assessment-render.ts';
@@ -40,117 +41,134 @@ export async function handoffDispatch(
   caller: string,
   deps: CodexDispatchDependencies,
 ) {
-  return store.exclusive(async (state, save) => {
-    const record = state.records.find((entry) => entry.id === input.id);
-    if (
-      !record?.request ||
-      !record.project ||
-      !record.threadId ||
-      !record.worktree ||
-      record.reset ||
-      record.supersededBy ||
-      record.retirement
-    )
-      throw new Error('dispatch-handoff-unavailable');
-    if (
-      caller === record.sourceThreadId ||
-      state.records.some(
-        (entry) =>
-          entry.id !== record.id && [entry.threadId, entry.receiptThreadId].includes(caller),
+  const otherCaller = (records: DispatchRecord[]) =>
+    records.some(
+      (entry) => entry.id !== input.id && [entry.threadId, entry.receiptThreadId].includes(caller),
+    );
+  return store.transaction(
+    async (state, save, _signal, protect) => {
+      const record = state.records.find((entry) => entry.id === input.id);
+      if (
+        !record?.request ||
+        !record.project ||
+        !record.threadId ||
+        !record.worktree ||
+        record.reset ||
+        record.supersededBy ||
+        record.retirement
       )
-    )
-      throw new Error('dispatch-handoff-caller-mismatch');
-    const admitted = await current.store.read();
-    const intake = dispatchAdmission(record, admitted?.records ?? []);
-    if (!intake) throw new Error('dispatch-intake-record-missing');
-    const native = await withNative(current, deps, (host) =>
-      host.find({
-        sourceThreadId: record.sourceThreadId,
-        prompt: record.request!.prompt,
-        createdAfter: record.createdAt,
-        threadId: record.threadId,
-      }),
-    );
-    if (
-      !native ||
-      native.archived ||
-      native.id !== record.threadId ||
-      (await realpath(native.cwd)) !== (await realpath(record.worktree))
-    )
-      throw new Error('dispatch-native-readback-diverged');
-    await verifyDispatchWorktree(
-      record.project,
-      native.cwd,
-      repository(intake),
-      deps.git,
-      'handoff',
-    );
-    if (record.nativeWork?.cancelled) throw new Error('implementation-cancelled');
-    if (record.handoff)
-      return {
-        status: 'handed-off' as const,
-        changed: false,
-        id: record.id,
-        threadId: record.threadId,
-        issueBranch: record.issueBranch?.name,
-      };
-    const operatorInput = native.followUpUserTurn
-      ? await withNative(current, deps, (host) => host.operatorInput(record.threadId!))
-      : undefined;
-    if (operatorInput && operatorInput.turnId !== native.turnId)
-      throw new Error('dispatch-native-readback-diverged');
-    const transition = issueProgression(record, {
-      mode: issueWorkflowMode(current.manifest.github?.notifications, record),
-      operator: Boolean(operatorInput),
-    });
-    if (!native.turnId || (!native.followUpUserTurn && transition.status !== 'ready'))
-      throw new WorkflowPolicyHeld(
-        transition.status === 'ready' ? 'native-turn-unavailable' : transition.reason,
+        throw new Error('dispatch-handoff-unavailable');
+      if (caller === record.sourceThreadId || otherCaller(state.records))
+        throw new Error('dispatch-handoff-caller-mismatch');
+      const admitted = await current.store.read();
+      const intake = dispatchAdmission(record, admitted?.records ?? []);
+      if (!intake) throw new Error('dispatch-intake-record-missing');
+      const native = await withNative(current, deps, (host) =>
+        host.find({
+          sourceThreadId: record.sourceThreadId,
+          prompt: record.request!.prompt,
+          createdAfter: record.createdAt,
+          threadId: record.threadId,
+        }),
       );
-    // polling and presentation do not change the work being handed off; retain all authority and result fields.
-    const digest = automationHash({
-      record: {
-        ...record,
-        feedback: undefined,
-        intakeReportedAt: undefined,
-        nativeInactive: undefined,
-        capacityObservation: undefined,
+      if (
+        !native ||
+        native.archived ||
+        native.id !== record.threadId ||
+        (await realpath(native.cwd)) !== (await realpath(record.worktree))
+      )
+        throw new Error('dispatch-native-readback-diverged');
+      await verifyDispatchWorktree(
+        record.project,
+        native.cwd,
+        repository(intake),
+        deps.git,
+        'handoff',
+      );
+      if (record.nativeWork?.cancelled) throw new Error('implementation-cancelled');
+      if (record.handoff) {
+        await save();
+        return {
+          status: 'handed-off' as const,
+          changed: false,
+          id: record.id,
+          threadId: record.threadId,
+          issueBranch: record.issueBranch?.name,
+        };
+      }
+      const operatorInput = native.followUpUserTurn
+        ? await withNative(current, deps, (host) => host.operatorInput(record.threadId!))
+        : undefined;
+      if (operatorInput && operatorInput.turnId !== native.turnId)
+        throw new Error('dispatch-native-readback-diverged');
+      const transition = issueProgression(record, {
+        mode: issueWorkflowMode(current.manifest.github?.notifications, record),
+        operator: Boolean(operatorInput),
+      });
+      const turnId = native.turnId;
+      if (!turnId || (!native.followUpUserTurn && transition.status !== 'ready'))
+        throw new WorkflowPolicyHeld(
+          transition.status === 'ready' ? 'native-turn-unavailable' : transition.reason,
+        );
+      // polling and presentation do not change the work being handed off; retain all authority and result fields.
+      const digest = automationHash({
+        record: {
+          ...record,
+          feedback: undefined,
+          intakeReportedAt: undefined,
+          nativeInactive: undefined,
+          capacityObservation: undefined,
+        },
+        turnId,
+        inputId: operatorInput?.inputId,
+      });
+      if (!input.apply && input.digest === undefined) {
+        await save();
+        return {
+          status: 'handoff-available' as const,
+          id: record.id,
+          digest,
+          threadId: record.threadId,
+          instruction:
+            'Apply this handoff when the live workflow or explicit user request permits implementation. It records the transition and preserves the assessment and checkout. Implementation includes ordinary PR delivery; honor explicit restrictions and native denials.',
+        };
+      }
+      if (!input.apply && input.digest !== digest) throw new Error('dispatch-recovery-stale');
+      return protect(async () => {
+        if (transition.status === 'ready') record.progression = { ...transition.progression };
+        await codexIssueBranch({
+          record,
+          records: state.records,
+          intake,
+          workspace: current.workspace,
+          agentId: current.manifest.agent.id,
+          git: deps.git,
+          save,
+          prepare: true,
+        });
+        record.handoff = {
+          at: (deps.now ?? Date.now)(),
+          by: caller,
+          turnId,
+          ...(operatorInput ? { inputId: operatorInput.inputId } : {}),
+        };
+        observeCodexActivity(record, native, (deps.now ?? Date.now)());
+        const response = notice(record, intake);
+        await save();
+        return { ...response, issueBranch: record.issueBranch?.name };
+      });
+    },
+    {
+      reconcile(before, _proposed, current) {
+        const owner = (records: DispatchRecord[]) => records.find((entry) => entry.id === input.id);
+        if (
+          !isDeepStrictEqual(owner(before.records), owner(current.records)) ||
+          otherCaller(current.records)
+        )
+          throw new Error('dispatch-recovery-stale');
       },
-      turnId: native.turnId,
-      inputId: operatorInput?.inputId,
-    });
-    if (!input.apply && input.digest === undefined)
-      return {
-        status: 'handoff-available' as const,
-        id: record.id,
-        digest,
-        threadId: record.threadId,
-        instruction:
-          'Apply this handoff when the live workflow or explicit user request permits implementation. It records the transition and preserves the assessment and checkout. Implementation includes ordinary PR delivery; honor explicit restrictions and native denials.',
-      };
-    if (!input.apply && input.digest !== digest) throw new Error('dispatch-recovery-stale');
-    if (transition.status === 'ready') record.progression = { ...transition.progression };
-    await codexIssueBranch({
-      record,
-      records: state.records,
-      intake,
-      workspace: current.workspace,
-      agentId: current.manifest.agent.id,
-      git: deps.git,
-      save,
-      prepare: true,
-    });
-    record.handoff = {
-      at: (deps.now ?? Date.now)(),
-      by: caller,
-      turnId: native.turnId,
-      ...(operatorInput ? { inputId: operatorInput.inputId } : {}),
-    };
-    observeCodexActivity(record, native, (deps.now ?? Date.now)());
-    const response = notice(record, intake);
-    await save();
-    return { ...response, issueBranch: record.issueBranch?.name };
-  }, true);
+    },
+  );
 }
 export async function assessDispatch(
   action: string,
