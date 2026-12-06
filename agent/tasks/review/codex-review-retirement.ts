@@ -2,6 +2,7 @@ import {
   codexCleanupConfigurationDiagnostic,
   type CleanupConfiguration,
 } from '../../cleanup-configuration.ts';
+import type { LifecycleJournal } from '../dispatch/assignment-lifecycle-journal.ts';
 import reconcileAssignmentLifecycle from '../dispatch/reconcile-assignment-lifecycle.ts';
 import codexRetirementCleanup from '../retirement/codex-retirement-cleanup.ts';
 import type codexRetirementNative from '../retirement/codex-retirement-native.ts';
@@ -21,6 +22,7 @@ import reviewPolicy from './review-policy.ts';
 export default async function retireCodexReviews(input: {
   current: CodexTaskSelection;
   journal: CodexDispatchStore;
+  lifecycle: LifecycleJournal;
   state: DispatchState;
   client: GitHubNotificationIntakeClient;
   native: ReturnType<typeof codexDispatchNative>;
@@ -41,6 +43,7 @@ export default async function retireCodexReviews(input: {
     { status: string; nativeHandoff: ReturnType<typeof codexNativeHandoff> } | undefined;
   await reconcileAssignmentLifecycle({
     workflow: 'review-request',
+    journal: input.lifecycle,
     records: input.state.records,
     admitted: [],
     policy,

@@ -57,6 +57,9 @@ import reviewContext, {
   reviewOpening,
   reviewTarget,
 } from './review-context.ts';
+import withLifecycleJournal, {
+  type LifecycleJournal,
+} from '../dispatch/assignment-lifecycle-journal.ts';
 import retireCodexReviews from './codex-review-retirement.ts';
 import codexRetirementNative from '../retirement/codex-retirement-native.ts';
 import {
@@ -342,7 +345,21 @@ export default async function codexReview(
         );
       }
     }
-    const step = await journal.exclusive(async (state, save, signal) => {
+    let reviewTurn: Awaited<ReturnType<typeof native.occurrence>> | undefined;
+    const assertReviewTurn = (state: DispatchState) => {
+      if (
+        reviewTurn &&
+        state.run?.automationId === reviewTurn.automationId &&
+        state.run.id !== reviewTurn.id
+      )
+        throw new Error('dispatch-occurrence-mismatch');
+    };
+    const run = async (
+      state: DispatchState,
+      save: () => Promise<void>,
+      signal: AbortSignal,
+      lifecycle?: LifecycleJournal,
+    ) => {
       const now = Date.now();
       const selected = selectTarget(state.records);
       const currentOwner =
@@ -363,7 +380,10 @@ export default async function codexReview(
         turnId = operatorInput.turnId;
       } else {
         const { occurrence, activation } = await inspectOccurrence(state.run?.id);
-        await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
+        if (lifecycle && state.run?.id !== occurrence.id)
+          await registerVerifiedScan(journal, state, occurrence);
+        else await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
+        reviewTurn = occurrence;
         turnId = occurrence.id;
         baseline = activation.baseline;
       }
@@ -423,6 +443,7 @@ export default async function codexReview(
       if (input.operation === 'publish') throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
         if (!record || !operatorInput) throw new Error('review-operator-target-required');
+        lifecycle!.watch(record.id);
         record.retirement = assignmentRetirement({
           previous: record.retirement,
           reason: 'operator-requested',
@@ -441,6 +462,7 @@ export default async function codexReview(
       }
       if (input.operation === 'next' || input.operation === 'retire') {
         const retirement = await retireCodexReviews({
+          lifecycle: lifecycle!,
           current,
           journal,
           state,
@@ -477,12 +499,7 @@ export default async function codexReview(
       return reviewCandidates(journal, { state, save, signal }, candidates, {
         operation: input.operation,
         async fresh(signal, live) {
-          if (
-            !operator &&
-            live.run?.automationId === state.run?.automationId &&
-            live.run?.id !== turnId
-          )
-            throw new Error('dispatch-occurrence-mismatch');
+          assertReviewTurn(live);
           await fresh(signal);
         },
         async visit({ record: pending, save, signal, state }, poll) {
@@ -901,10 +918,10 @@ export default async function codexReview(
           return {
             status: obstacles.length ? 'obstacles' : 'unchanged',
             presentation,
-            ...(baseline && state.run?.automationId && !obstacles.length
+            ...(baseline && reviewTurn && !obstacles.length
               ? {
                   quietResponse: codexHeartbeatEnvelope(
-                    state.run.automationId,
+                    reviewTurn.automationId,
                     presentation,
                     false,
                   ),
@@ -914,7 +931,11 @@ export default async function codexReview(
           };
         },
       });
-    });
+    };
+    const step =
+      input.operation === 'next' || input.operation === 'retire'
+        ? await withLifecycleJournal(journal, run, undefined, assertReviewTurn)
+        : await journal.exclusive(run);
     return typeof step === 'function' ? await step() : step;
   } finally {
     await connection?.close();

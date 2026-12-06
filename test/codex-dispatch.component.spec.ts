@@ -1485,6 +1485,69 @@ describe('agent/codex dispatch', () => {
     assert.equal((await journal.read()).records.length, 0);
   });
 
+  for (const change of [
+    'lifecycle timestamp',
+    'review occurrence',
+    'review occurrence with a preparation failure',
+    'new assignment turn',
+    'assignment target',
+  ] as const) {
+    it(`should preserve assignment preparation custody during a concurrent ${change}`, async () => {
+      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+      fixtureState.source = join(
+        fixtureState.workspace,
+        '.agent-system',
+        'worktrees',
+        gitWorktreeRepositoryDirectoryName('github-10').replace(/\.git$/u, ''),
+        'codex-project',
+      );
+      await mkdir(fixtureState.source, { recursive: true });
+      Object.assign(fixtureState.projects[0]!, { path: fixtureState.source });
+      const prepare = fixtureState.deps.prepareRepository!;
+      const original = await fixtureState.deps.native!.occurrence('intake-thread');
+      fixtureState.deps.prepareRepository = async (...args) => {
+        await journal.exclusive(async (state, save) => {
+          if (change === 'lifecycle timestamp')
+            state.records[0]!.lifecycleCheckedAt = fixtureState.now;
+          else if (change === 'assignment target') state.records[0]!.intakeId = 'c'.repeat(64);
+          else
+            state.run = {
+              ...state.run!,
+              id: 'other-turn',
+              automationId: change === 'new assignment turn' ? original.automationId : 'review-job',
+              stopped: 'blocked',
+              actions: 1,
+            };
+          await save();
+        }, false);
+        const checkout = await prepare(...args);
+        if (change === 'review occurrence with a preparation failure')
+          throw new Error('dispatch-project-git-unavailable');
+        return checkout;
+      };
+      const next = fixtureState.next();
+      if (change === 'new assignment turn' || change === 'assignment target') {
+        await assert.rejects(next, /dispatch-preparation-stale/u);
+        assert.equal((await journal.read()).records[0]!.repositoryPreparation, undefined);
+        return;
+      }
+      const result = await next;
+      const state = await journal.read();
+      if (change === 'review occurrence with a preparation failure') {
+        assert.equal(result.code, 'dispatch-project-git-unavailable');
+        assert.equal(state.run?.id, 'other-turn');
+        assert.equal(state.run.stopped, 'blocked');
+        return;
+      }
+      assert.equal(result.status, 'routing-required');
+      const record = state.records[0]!;
+      assert.equal(record.preparationObservation?.turnId, original.id);
+      assert.equal(record.repositoryPreparation?.checkout, fixtureState.source);
+      if (change === 'review occurrence') assert.equal(state.run?.id, 'other-turn');
+      else assert.equal(record.lifecycleCheckedAt, fixtureState.now);
+    });
+  }
+
   for (const managed of [true, false]) {
     for (const broken of [true, false]) {
       it(`should prepare only owned saved base checkouts when ${managed ? 'managed' : 'external'} and ${broken ? 'bare-configured' : 'healthy'}`, async () => {

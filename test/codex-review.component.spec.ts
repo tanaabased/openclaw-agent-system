@@ -232,6 +232,50 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(state.records[0]?.reviewAdmission?.issue.number, 3);
   });
 
+  it('should register assignments during the retirement lookup and keep the review on its own turn', async () => {
+    await call('scan');
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const review = await deps.native!.occurrence('review-coordinator');
+    const assignment = {
+      ...review,
+      automationId: 'issue-assignments',
+      id: 'concurrent-assignment',
+    };
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    const get = client.getRepository.bind(client);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    client.getRepository = async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return get(...args);
+    };
+    ci.state = 'settled';
+    const next = call('next', { target });
+    try {
+      await Promise.race([
+        started.promise,
+        next.then(() => {
+          throw new Error('retirement lookup skipped');
+        }),
+      ]);
+      await journal.exclusive(
+        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        false,
+        'occurrence-registration',
+      );
+    } finally {
+      resume.resolve();
+      await next;
+    }
+    assert.equal((await next).status, 'routing-required');
+    const state = await journal.read();
+    assert.equal(state.run?.id, assignment.id);
+    assert.ok(state.records[0]?.lifecycleCheckedAt);
+    assert.equal(state.records[0]?.preparationObservation?.turnId, review.id);
+  });
+
   it('should preserve a manual review admitted during discovery of the same pr', async () => {
     const client = await deps.connect!(f.workspace, new AbortController().signal);
     const lookup = client.reviewRequests.current;
