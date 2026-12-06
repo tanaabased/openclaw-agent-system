@@ -392,7 +392,7 @@ export default async function openClawReview(
               return;
             return observed;
           },
-          async ({ state, record, save, signal: commitSignal }, observed) => {
+          async ({ state, record, save, signal: commitSignal }, observed, pollRouting) => {
             if (!observed) return target ? { status: 'unchanged', target: url } : undefined;
             const assertCurrent = async () => {
               commitSignal.throwIfAborted();
@@ -502,7 +502,10 @@ export default async function openClawReview(
                   if (target) return { ...decision, target: url };
                   return;
                 }
-                record.claimId = decision.winnerId;
+                if (record.claimId !== decision.winnerId) {
+                  record.claimId = decision.winnerId;
+                  await save();
+                }
               }
               const instructions = await routingInstructions({
                 configuration: manifest.models?.routing,
@@ -517,26 +520,30 @@ export default async function openClawReview(
                   ),
               });
               if (input.operation !== 'prepare') {
-                record.routingInstructions = instructions;
-                record.context = JSON.stringify(
-                  await client.getReviewRoutingContext(
-                    admission.repository.owner.login,
-                    admission.repository.name,
-                    admission.issue.number,
-                  ),
+                return pollRouting(
+                  () =>
+                    client.getReviewRoutingContext(
+                      admission.repository.owner.login,
+                      admission.repository.name,
+                      admission.issue.number,
+                    ),
+                  async ({ record, save }, context) => {
+                    record.routingInstructions = instructions;
+                    record.context = JSON.stringify(context);
+                    record.reviewAdmission!.head = observed.ci.head;
+                    record.manifestDigest = manifestDigest;
+                    await save();
+                    return {
+                      status: 'routing-required',
+                      target: url,
+                      context,
+                      guidance: reviewRoutingGuidance,
+                      rubric: modelRoutingRubric,
+                      instructions: routingInstructionsGuidance,
+                      routingInstructions: routingInstructionsReference(instructions),
+                    };
+                  },
                 );
-                admission.head = observed.ci.head;
-                record.manifestDigest = manifestDigest;
-                await save();
-                return {
-                  status: 'routing-required',
-                  target: url,
-                  context: JSON.parse(record.context),
-                  guidance: reviewRoutingGuidance,
-                  rubric: modelRoutingRubric,
-                  instructions: routingInstructionsGuidance,
-                  routingInstructions: routingInstructionsReference(instructions),
-                };
               }
               if (
                 !target ||

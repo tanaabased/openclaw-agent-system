@@ -109,6 +109,9 @@ export async function findDispatchProject(
     });
     if (canonical !== expectedPath) throw new Error('dispatch-project-path-unsafe');
   }
+  const isCheckoutRoot = async (path: string) =>
+    (await git(path, ['rev-parse', '--is-bare-repository'])) === 'false' &&
+    (await git(path, ['rev-parse', '--show-toplevel'])) === path;
   const matches: { id: string; path: string }[] = [];
   for (const project of input.projects) {
     if (
@@ -149,16 +152,13 @@ export async function findDispatchProject(
       if (isFilesystemAccessError(error)) throw error;
       throw new Error('dispatch-project-inventory-unavailable', { cause: error });
     }
-    if (githubOrigin(origin) === input.repository.toLowerCase())
-      matches.push({ id: project.projectId, path });
+    if (githubOrigin(origin) !== input.repository.toLowerCase()) continue;
+    if (input.skipIneligiblePaths && !(await isCheckoutRoot(path))) continue;
+    matches.push({ id: project.projectId, path });
   }
   if (matches.length > 1) throw new Error('dispatch-project-ambiguous');
   const project = matches[0];
-  if (!project) return;
-  if (
-    (await git(project.path, ['rev-parse', '--is-bare-repository'])) !== 'false' ||
-    (await git(project.path, ['rev-parse', '--show-toplevel'])) !== project.path
-  )
+  if (project && !input.skipIneligiblePaths && !(await isCheckoutRoot(project.path)))
     throw new RepositoryPreparationError('dispatch-project-workspace-required', project.path);
   return project;
 }

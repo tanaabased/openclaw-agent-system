@@ -362,6 +362,7 @@ describe('agent/tasks/review native first review', () => {
 
   for (const race of [
     'assignment progress',
+    'lifecycle refresh',
     'replacement review turn',
     'revision change',
     'reset',
@@ -378,7 +379,8 @@ describe('agent/tasks/review native first review', () => {
         if (race === 'reset') await journal.reset('during-review-poll');
         else
           await journal.exclusive(async (state, save) => {
-            if (race === 'revision change')
+            if (race === 'lifecycle refresh') state.records[0]!.lifecycleCheckedAt = 12345;
+            else if (race === 'revision change')
               state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
             else {
               const automationId =
@@ -390,7 +392,10 @@ describe('agent/tasks/review native first review', () => {
         return ci;
       };
       const next = call('next', { target });
-      if (race === 'assignment progress') {
+      if (race === 'lifecycle refresh') {
+        assert.equal((await next).status, 'routing-required');
+        assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+      } else if (race === 'assignment progress') {
         assert.equal((await next).status, 'routing-required');
         assert.equal((await journal.read()).run?.automationId, 'issue-assignments');
       } else if (race === 'replacement review turn') {
@@ -411,6 +416,36 @@ describe('agent/tasks/review native first review', () => {
         }
       }
       assert.equal(observed, 1);
+    });
+  }
+
+  for (const changeOwner of [false, true]) {
+    it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
+      await call('scan');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const client = await deps.connect!(f.workspace, new AbortController().signal);
+      deps.connect = async () => client;
+      ci.state = 'settled';
+      const lookup = client.getReviewRoutingContext.bind(client);
+      client.getReviewRoutingContext = async (...args) => {
+        await journal.exclusive(async (state, save) => {
+          const record = state.records[0]!;
+          if (changeOwner) record.supersededBy = 'a'.repeat(64);
+          else record.lifecycleCheckedAt = 12345;
+          await save();
+        }, false);
+        return lookup(...args);
+      };
+      const result = call(changeOwner ? 'reconcile' : 'next', { target });
+      if (changeOwner) {
+        await assert.rejects(result, /review-owner-changed/u);
+        const saved = (await journal.read()).records[0]!;
+        assert.equal(saved.supersededBy, 'a'.repeat(64));
+        assert.equal(saved.context, undefined);
+      } else {
+        assert.equal((await result).status, 'routing-required');
+        assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+      }
     });
   }
 
@@ -459,6 +494,8 @@ describe('agent/tasks/review native first review', () => {
   for (const matching of [true, false]) {
     it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
       const unrelated = join(f.workspace, 'unrelated');
+      const subdirectory = join(f.source, 'subdirectory');
+      await mkdir(subdirectory);
       await mkdir(unrelated);
       await chmod(unrelated, 0o775);
       const saved = {
@@ -470,13 +507,15 @@ describe('agent/tasks/review native first review', () => {
       };
       deps.readProjects = async () => [
         { ...saved, path: unrelated, projectId: 'unrelated-project' },
+        { ...saved, path: subdirectory, projectId: 'nested-project' },
         ...(matching ? [saved] : []),
       ];
       const git = deps.git!;
       deps.git = async (cwd, argv, signal) => {
         assert.notEqual(argv[0], 'fetch');
         assert.notEqual(cwd, unrelated);
-        return git(cwd, argv, signal);
+        // Git inherits the parent checkout's origin and top-level path here.
+        return git(cwd === subdirectory ? f.source : cwd, argv, signal);
       };
       ci.state = 'settled';
       await call('scan');

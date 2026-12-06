@@ -8,12 +8,18 @@ type Locked<R extends SharedDispatchRecord> = {
   save(): Promise<void>;
   signal: AbortSignal;
 };
+type Step<T> = T | (() => Promise<Step<T>>);
 type Poll<R extends SharedDispatchRecord> = <T, Observation>(
   read: () => Promise<Observation>,
-  apply: (locked: Locked<R>, observed: Observation) => Promise<T>,
-) => Promise<T | (() => Promise<T>)>;
+  apply: (locked: Locked<R>, observed: Observation, poll: Poll<R>) => Promise<Step<T>>,
+) => Promise<Step<T>>;
 
-/** Visit in order. Only next releases the journal for an observation, at the point it is needed. */
+// Lifecycle scans can refresh this timestamp without changing the review or its native receipts.
+function reviewVersion(record: SharedDispatchRecord) {
+  return automationHash({ ...record, lifecycleCheckedAt: undefined });
+}
+
+/** Keep prepare atomic. Release the journal for declared observations during polling and reconciliation. */
 export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
   journal: DispatchStore<R>,
   scope: Omit<Locked<R>, 'record'>,
@@ -21,12 +27,13 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
   options: {
     operation: string;
     fresh(signal: AbortSignal, state: DispatchState<R>): Promise<void>;
-    visit(locked: Locked<R>, poll: Poll<R>): Promise<T | (() => Promise<T>) | undefined>;
+    visit(locked: Locked<R>, poll: Poll<R>): Promise<Step<T> | undefined>;
     onError(record: R, error: unknown): void;
     finish(): F;
   },
 ) {
   const { operation, fresh, visit, onError, finish } = options;
+  const polling = operation === 'next' || operation === 'reconcile';
   const withCurrent = <V>(
     id: string,
     expected: string,
@@ -36,29 +43,30 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
       if (state.resetGeneration !== scope.state.resetGeneration)
         throw new Error('notification-reset-stale-operation');
       const record = state.records.find((r) => r.id === id);
-      if (!record || automationHash(record) !== expected) throw new Error('review-owner-changed');
+      if (!record || reviewVersion(record) !== expected) throw new Error('review-owner-changed');
       await fresh(signal, state);
       return action({ state, record, save, signal });
     });
+  const pollFrom =
+    (locked: Locked<R>): Poll<R> =>
+    async (read, apply) => {
+      if (!polling) return apply(locked, await read(), pollFrom(locked));
+      const expected = reviewVersion(locked.record);
+      return async () => {
+        const observed = await read();
+        return withCurrent(locked.record.id, expected, (current) =>
+          apply(current, observed, pollFrom(current)),
+        );
+      };
+    };
   const run = async () => {
     for (const record of candidates) {
       try {
-        const step =
-          operation === 'next'
-            ? await withCurrent(record.id, automationHash(record), (locked) =>
-                visit(locked, async (read, apply) => {
-                  // Include any native receipts saved before the CI lookup.
-                  const expected = automationHash(locked.record);
-                  return async () => {
-                    const observed = await read();
-                    return withCurrent(record.id, expected, (current) => apply(current, observed));
-                  };
-                }),
-              )
-            : await visit({ ...scope, record }, async (read, apply) =>
-                apply({ ...scope, record }, await read()),
-              );
-        const result = typeof step === 'function' ? await (step as () => Promise<T>)() : step;
+        const visitCurrent = (locked: Locked<R>) => visit(locked, pollFrom(locked));
+        let result = polling
+          ? await withCurrent(record.id, reviewVersion(record), visitCurrent)
+          : await visitCurrent({ ...scope, record });
+        while (typeof result === 'function') result = await (result as () => Promise<Step<T>>)();
         if (result !== undefined) return result;
       } catch (error) {
         scope.signal.throwIfAborted();
@@ -67,5 +75,5 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
     }
     return finish();
   };
-  return operation === 'next' ? run : run();
+  return polling ? run : run();
 }

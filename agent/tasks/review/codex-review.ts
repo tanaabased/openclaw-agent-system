@@ -655,7 +655,7 @@ export default async function codexReview(
                     await save();
                   } else if (pending.reviewObservation !== fingerprint) {
                     if (observed.status === 'ready' && observed.item.itemType === 'pull-request') {
-                      if (input.operation === 'next') {
+                      if (input.operation === 'next' || input.operation === 'reconcile') {
                         const live = await native.find({
                           sourceThreadId: pending.sourceThreadId,
                           threadId: found.id,
@@ -723,7 +723,7 @@ export default async function codexReview(
           }
           return poll(
             () => observeReview(admission, client, policy),
-            async ({ state, record: pending, save, signal }, observation) => {
+            async ({ state, record: pending, save, signal }, observation, pollRouting) => {
               const admission = pending.reviewAdmission!;
               if (observation.status !== 'ready') {
                 if (observation.status === 'waiting-ci')
@@ -853,52 +853,57 @@ export default async function codexReview(
                   nativeHandoff: codexNativeHandoff('create_thread', pending.request),
                 };
               }
-              delete pending.project;
-              admission.head = item.pullRequest.headSha;
-              pending.context = JSON.stringify(
-                await client.getReviewRoutingContext(
-                  repository.owner.login,
-                  repository.name,
-                  item.number,
-                ),
-              );
-              pending.manifestDigest = current.digest;
-              pending.routingInstructions = await routingInstructions({
-                configuration: current.manifest.models?.routing,
-                workspace: current.workspace,
-                observedAt: now,
-                resolveSkill: (id) => native.assessmentSkill(current.workspace, id),
-              });
-              pending.preparationObservation = {
-                sourceThreadId: caller,
-                turnId,
-                intakeId: pending.id,
-                digest: automationHash({
-                  context: pending.context,
-                  head: admission.head,
-                  manifest: current.digest,
-                }),
-                at: now,
-                runtime: {
-                  nodeExecutable: process.execPath,
-                  ...(process.argv0 === 'node' ? { nodeCommand: 'node' as const } : {}),
-                  entrypoint: resolve(process.argv[1]!),
-                  pluginData,
+              const head = item.pullRequest.headSha;
+              return pollRouting(
+                () =>
+                  client.getReviewRoutingContext(
+                    repository.owner.login,
+                    repository.name,
+                    item.number,
+                  ),
+                async ({ record: pending, save }, context) => {
+                  delete pending.project;
+                  pending.reviewAdmission!.head = head;
+                  pending.context = JSON.stringify(context);
+                  pending.manifestDigest = current.digest;
+                  pending.routingInstructions = await routingInstructions({
+                    configuration: current.manifest.models?.routing,
+                    workspace: current.workspace,
+                    observedAt: now,
+                    resolveSkill: (id) => native.assessmentSkill(current.workspace, id),
+                  });
+                  pending.preparationObservation = {
+                    sourceThreadId: caller,
+                    turnId,
+                    intakeId: pending.id,
+                    digest: automationHash({
+                      context: pending.context,
+                      head,
+                      manifest: current.digest,
+                    }),
+                    at: now,
+                    runtime: {
+                      nodeExecutable: process.execPath,
+                      ...(process.argv0 === 'node' ? { nodeCommand: 'node' as const } : {}),
+                      entrypoint: resolve(process.argv[1]!),
+                      pluginData,
+                    },
+                    afterItemId: await native.intakeBoundary(caller, turnId),
+                  };
+                  await save();
+                  return {
+                    status: 'routing-required',
+                    target,
+                    instruction:
+                      'Call native list_projects in this turn before review prepare. Do not copy the inventory.',
+                    context,
+                    guidance: reviewRoutingGuidance,
+                    rubric: modelRoutingRubric,
+                    instructions: routingInstructionsGuidance,
+                    routingInstructions: routingInstructionsReference(pending.routingInstructions),
+                  };
                 },
-                afterItemId: await native.intakeBoundary(caller, turnId),
-              };
-              await save();
-              return {
-                status: 'routing-required',
-                target,
-                instruction:
-                  'Call native list_projects in this turn before review prepare. Do not copy the inventory.',
-                context: JSON.parse(pending.context),
-                guidance: reviewRoutingGuidance,
-                rubric: modelRoutingRubric,
-                instructions: routingInstructionsGuidance,
-                routingInstructions: routingInstructionsReference(pending.routingInstructions),
-              };
+              );
             },
           );
         },

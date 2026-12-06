@@ -157,7 +157,12 @@ describe('openclaw independent review', () => {
     });
   }
 
-  for (const race of ['assignment progress', 'revision change', 'reset'] as const) {
+  for (const race of [
+    'assignment progress',
+    'lifecycle refresh',
+    'revision change',
+    'reset',
+  ] as const) {
     it(`should handle ${race} during review ci polling`, async () => {
       const { call, provider: client, ci, at, event, target } = setupReview();
       event.at = at + 1;
@@ -170,7 +175,8 @@ describe('openclaw independent review', () => {
         if (race === 'reset') await journal.reset('during-review-poll');
         else
           await journal.exclusive(async (state, save) => {
-            if (race === 'revision change')
+            if (race === 'lifecycle refresh') state.records[0]!.lifecycleCheckedAt = 12345;
+            else if (race === 'revision change')
               state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
             else state.discoveryProgress = { pending: true, reported: false, sources: 3 };
             await save();
@@ -178,7 +184,10 @@ describe('openclaw independent review', () => {
         return ci;
       };
       const next = call('next', { target });
-      if (race === 'assignment progress') {
+      if (race === 'lifecycle refresh') {
+        assert.equal((await next).status, 'routing-required');
+        assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+      } else if (race === 'assignment progress') {
         assert.equal((await next).status, 'routing-required');
         assert.equal((await journal.read()).discoveryProgress?.sources, 3);
       } else {
@@ -194,6 +203,36 @@ describe('openclaw independent review', () => {
         }
       }
       assert.equal(observed, 1);
+    });
+  }
+
+  for (const changeOwner of [false, true]) {
+    it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
+      const { call, provider: client, ci, at, event, target } = setupReview();
+      event.at = at + 1;
+      await call('scan');
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      ci.state = 'settled';
+      const lookup = client.getReviewRoutingContext.bind(client);
+      client.getReviewRoutingContext = async (...args) => {
+        await journal.exclusive(async (state, save) => {
+          const record = state.records[0]!;
+          if (changeOwner) record.supersededBy = 'a'.repeat(64);
+          else record.lifecycleCheckedAt = 12345;
+          await save();
+        }, false);
+        return lookup(...args);
+      };
+      const result = call(changeOwner ? 'reconcile' : 'next', { target });
+      if (changeOwner) {
+        await assert.rejects(result, /review-owner-changed/u);
+        const saved = (await journal.read()).records[0]!;
+        assert.equal(saved.supersededBy, 'a'.repeat(64));
+        assert.equal(saved.context, undefined);
+      } else {
+        assert.equal((await result).status, 'routing-required');
+        assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+      }
     });
   }
 
