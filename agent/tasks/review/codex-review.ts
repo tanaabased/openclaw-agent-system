@@ -301,10 +301,9 @@ export default async function codexReview(
         },
       );
     }
-    const step = await journal.exclusive(async (state, save, signal) => {
-      const now = Date.now();
+    const selectTarget = (records: DispatchState['records']) => {
       const selected = input.target
-        ? state.records.filter(
+        ? records.filter(
             (record) =>
               record.reviewAdmission &&
               reviewTarget(record) === input.target &&
@@ -313,16 +312,47 @@ export default async function codexReview(
           )
         : [];
       if (selected.length > 1) throw new Error('review-target-ambiguous');
+      return selected[0];
+    };
+    const operatorFor = (record?: DispatchState['records'][number]) =>
+      ['launch', 'retire'].includes(input.operation) ||
+      (record?.reviewAdmission?.origin.kind === 'operator' && record.sourceThreadId === caller);
+    if (input.operation === 'next' || input.operation === 'retire') {
+      const snapshot = await journal.read();
+      const effects = snapshot.retirementEffects?.filter((effect) => effect.kind === 'review');
+      if (effects?.length) {
+        const target = selectTarget(snapshot.records);
+        if (input.operation === 'retire' && !target)
+          throw new Error('review-operator-target-required');
+        if (operatorFor(target)) await native.operatorInput(caller);
+        else await inspectOccurrence(snapshot.run?.id);
+        const client = await connect(new AbortController().signal);
+        await reconcileRetirementEffects(
+          journal,
+          { ...snapshot, retirementEffects: effects },
+          {
+            comments: async () => {
+              throw new Error('review-retirement-wrong-effect');
+            },
+            delivery: async () => {
+              throw new Error('review-retirement-wrong-effect');
+            },
+            review: async () => client,
+          },
+        );
+      }
+    }
+    const step = await journal.exclusive(async (state, save, signal) => {
+      const now = Date.now();
+      const selected = selectTarget(state.records);
       const currentOwner =
         ['publish', 'reconcile'].includes(input.operation) && !input.target
           ? await selectCodexTaskOwner(state.records, caller, native.find)
           : undefined;
       if (currentOwner && !currentOwner.record.reviewAdmission)
         throw new Error('review-native-owner-required');
-      const record = currentOwner?.record ?? selected[0];
-      const operator =
-        ['launch', 'retire'].includes(input.operation) ||
-        (record?.reviewAdmission?.origin.kind === 'operator' && record.sourceThreadId === caller);
+      const record = currentOwner?.record ?? selected;
+      const operator = operatorFor(record);
       let turnId: string;
       let baseline:
         Awaited<ReturnType<typeof inspectCodexReviewActivation>>['baseline'] | undefined;
@@ -371,11 +401,10 @@ export default async function codexReview(
           now,
         });
         if (input.overrides) admission.selections = input.overrides;
-        if (!selected[0]) await retain(admission, state, save, signal);
+        if (!selected) await retain(admission, state, save, signal);
         else if (
           input.overrides &&
-          automationHash(selected[0].reviewAdmission!.selections) !==
-            automationHash(input.overrides)
+          automationHash(selected.reviewAdmission!.selections) !== automationHash(input.overrides)
         )
           throw new Error('review-saved-selection-conflict');
         return {
@@ -411,27 +440,6 @@ export default async function codexReview(
         await save();
       }
       if (input.operation === 'next' || input.operation === 'retire') {
-        const effects = (state.retirementEffects ?? []).filter(
-          (effect) => effect.kind === 'review',
-        );
-        if (effects.length)
-          await reconcileRetirementEffects({
-            effects,
-            comments: async () => {
-              throw new Error('review-retirement-wrong-effect');
-            },
-            delivery: async () => {
-              throw new Error('review-retirement-wrong-effect');
-            },
-            review: async () => client,
-            save: async () => {
-              state.retirementEffects = [
-                ...(state.retirementEffects ?? []).filter((effect) => effect.kind !== 'review'),
-                ...effects,
-              ];
-              await save();
-            },
-          });
         const retirement = await retireCodexReviews({
           current,
           journal,

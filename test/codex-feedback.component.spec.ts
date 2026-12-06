@@ -911,6 +911,18 @@ describe('agent/codex-feedback', () => {
     assert.equal(creates, 0);
   });
 
+  it('should discard native feedback receipt evidence when its owner resets during lookup', async () => {
+    const ref = await prepare();
+    const read = deps.continuationNative!;
+    deps.continuationNative = async (...args) => {
+      const receipt = await read(...args);
+      await store.reset('during-feedback-history');
+      return receipt;
+    };
+    await assert.rejects(call('reconcile', ref), /notification-reset-stale-operation/);
+    assert.deepEqual((await store.read()).records, []);
+  });
+
   it('should never mark a mismatched native send as delivered', async () => {
     const ref = await prepare();
     const attempt = (await store.read()).records[0]!.feedback!.events[0]!.attempt!;
