@@ -37,14 +37,18 @@ export default class DiscoveryBudget {
   }
   async read<T>(operation: string, read: () => Promise<T>) {
     this.operation = operation;
-    this.check();
+    const remainingMs = this.remaining;
+    let started = false;
+    const paused = () => new DiscoveryPaused({ operation, remainingMs, started });
+    if (this.exhausted) throw paused();
     // race reads only: checkpoint/effect commits must stay awaited by their owner.
     return new Promise<T>((resolve, reject) => {
-      const abort = () => reject(new DiscoveryPaused());
+      const abort = () => reject(paused());
       this.signal.addEventListener('abort', abort, { once: true });
       Promise.resolve()
         .then(() => {
-          this.check();
+          if (this.exhausted) throw paused();
+          started = true;
           return read();
         })
         .then(resolve, reject)
@@ -54,7 +58,7 @@ export default class DiscoveryBudget {
 }
 
 export class DiscoveryPaused extends Error {
-  constructor() {
+  constructor(readonly read?: { operation: string; remainingMs: number; started: boolean }) {
     super('discovery-budget-exhausted');
   }
 }

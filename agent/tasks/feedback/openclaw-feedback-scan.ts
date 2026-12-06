@@ -232,6 +232,8 @@ export async function scanOpenClawFeedback(input: {
       }
     } catch (error) {
       if (error instanceof Error && error.message === 'discovery-checkpoint-changed') continue;
+      if (error instanceof Error && /discovery-checkpoint|private-state-file/.test(error.message))
+        throw error;
       if (error instanceof DiscoveryPaused || budget.exhausted) {
         if (budget.completed > completed) delete feedback.discoveryStalls?.[target];
         else {
@@ -246,8 +248,6 @@ export async function scanOpenClawFeedback(input: {
         scans.push({ id: record.id, before, feedback });
         continue;
       }
-      if (error instanceof Error && /discovery-checkpoint|private-state-file/.test(error.message))
-        throw error;
       if (
         (error instanceof GitHubAccountClientError ||
           error instanceof GitHubWorkEventClientError) &&

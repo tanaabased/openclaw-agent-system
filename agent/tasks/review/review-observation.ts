@@ -1,10 +1,20 @@
 import { automationHash } from '../../automation-hash.ts';
-import { githubIdentityMatches } from '../../../channels/github/provider/work-item.ts';
+import {
+  githubIdentityMatches,
+  type GitHubRepositoryIdentity,
+  type GitHubCanonicalWorkItem,
+} from '../../../channels/github/provider/work-item.ts';
 import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type DiscoveryBudget from '../../discovery-budget.ts';
 import type { ReviewAdmission } from './review-admission.ts';
+
+export interface ReviewDiscoveryReads {
+  repository: GitHubRepositoryIdentity;
+  item: GitHubCanonicalWorkItem;
+  request: NonNullable<Awaited<ReturnType<GitHubWorkEventClient['reviewRequests']['current']>>>;
+}
 
 /** live provider facts decide readiness; a saved CI result never authorizes publication. */
 export default async function observeReview(
@@ -15,6 +25,7 @@ export default async function observeReview(
   policy: GitHubNotificationPolicy,
   retained = false,
   budget?: DiscoveryBudget,
+  discovered?: ReviewDiscoveryReads,
 ) {
   const read = <T>(step: string, operation: () => Promise<T>) =>
     budget ? budget.read(step, operation) : operation();
@@ -23,10 +34,12 @@ export default async function observeReview(
   if (!policy.reviewRequest && admission.origin.kind !== 'operator')
     throw new Error('review-request-disabled');
   const { owner, name } = admission.repository;
-  const repository = await read('repository', () => client.getRepository(owner.login, name));
-  const item = await read('pull-request', () =>
-    client.getItem(owner.login, name, admission.issue.number),
-  );
+  const repository =
+    discovered?.repository ??
+    (await read('repository', () => client.getRepository(owner.login, name)));
+  const item =
+    discovered?.item ??
+    (await read('pull-request', () => client.getItem(owner.login, name, admission.issue.number)));
   if (
     repository.nodeId !== admission.repository.nodeId ||
     repository.databaseId !== admission.repository.databaseId ||
@@ -78,9 +91,11 @@ export default async function observeReview(
       )
         throw new Error('review-request-requester-unapproved');
       requestId = origin.eventId;
-      const request = await read('request-timeline', () =>
-        client.reviewRequests.current(owner.login, name, item.number),
-      );
+      const request =
+        discovered?.request ??
+        (await read('request-timeline', () =>
+          client.reviewRequests.current(owner.login, name, item.number),
+        ));
       if (
         !request ||
         request.nodeId !== origin.eventId ||

@@ -1,8 +1,13 @@
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
-import { githubRepositoryPath } from '../../../channels/github/provider/work-item.ts';
+import {
+  githubRepositoryPath,
+  type GitHubAssignedItemCandidate,
+  type GitHubCanonicalWorkItem,
+} from '../../../channels/github/provider/work-item.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
+import type { ReviewDiscoveryReads } from './review-observation.ts';
 import workflowFailure from '../workflow-failure.ts';
 import { admitReview, type ReviewAdmission } from './review-admission.ts';
 import { type default as DiscoveryBudget, DiscoveryPaused } from '../../discovery-budget.ts';
@@ -12,6 +17,16 @@ const maximumSearchPages = 10;
 
 function advanceSearchPage(page: number) {
   return page < maximumSearchPages ? page + 1 : 1;
+}
+
+function candidateKey(candidate: GitHubAssignedItemCandidate) {
+  return JSON.stringify([
+    candidate.repositoryPath,
+    candidate.number,
+    candidate.nodeId,
+    candidate.databaseId,
+    candidate.updatedAt,
+  ]);
 }
 
 export function reviewDiscoveryFailure(
@@ -25,12 +40,38 @@ export function reviewDiscoveryFailure(
     target,
     ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
     code:
-      budget &&
-      (error instanceof DiscoveryPaused ||
-        (error instanceof Error && error.name === 'TimeoutError'))
-        ? `review-timeout-${budget.operation}`
-        : failure.code,
+      budget && error instanceof DiscoveryPaused
+        ? `review-budget-${budget.operation}`
+        : budget && error instanceof Error && error.name === 'TimeoutError'
+          ? `review-timeout-${budget.operation}`
+          : failure.code,
   };
+}
+
+export type ReviewObstacle = {
+  code: string;
+  target?: string;
+  providerDiagnostic?: ProviderDiagnostic;
+};
+
+export type ReviewDeferral = {
+  operation: string;
+  started: boolean;
+  remainingMs: number;
+  target?: string;
+};
+
+export function recordReviewRead(
+  obstacles: ReviewObstacle[],
+  deferred: ReviewDeferral[],
+  error: unknown,
+  fallback: string,
+  budget?: DiscoveryBudget,
+  target?: string,
+) {
+  if (budget && error instanceof DiscoveryPaused && error.read)
+    deferred.push({ target, ...error.read });
+  else obstacles.push(reviewDiscoveryFailure(error, fallback, budget, target));
 }
 
 export default async function discoverReviews(
@@ -45,15 +86,12 @@ export default async function discoverReviews(
   now: number,
   baselineAt: number,
   signal: AbortSignal,
-  retain: (admission: ReviewAdmission) => Promise<void>,
+  retain: (admission: ReviewAdmission, reads: ReviewDiscoveryReads) => Promise<void>,
   budget?: DiscoveryBudget,
   order?: ReturnType<typeof reviewReadOrder>,
+  deferred: ReviewDeferral[] = [],
 ) {
-  const obstacles: Array<{
-    code: string;
-    target?: string;
-    providerDiagnostic?: ProviderDiagnostic;
-  }> = [];
+  const obstacles: ReviewObstacle[] = [];
   const firstPage = order?.page ?? 1;
   const visitedPages = new Set<number>();
   for (let page = firstPage; !visitedPages.has(page);) {
@@ -69,10 +107,15 @@ export default async function discoverReviews(
     } catch (error) {
       signal.throwIfAborted();
       const failure = reviewDiscoveryFailure(error, 'review-discovery-failed', budget);
-      obstacles.push(failure);
+      if (page !== firstPage && error instanceof DiscoveryPaused && error.read)
+        deferred.push(error.read);
+      else obstacles.push(failure);
       // if no read started, give this page its turn under a fresh budget.
       if (order && searchStarted)
-        order.page = failure.code === 'review-timeout-request-search' ? advanceSearchPage(page) : 1;
+        order.page =
+          error instanceof DiscoveryPaused || failure.code === 'review-timeout-request-search'
+            ? advanceSearchPage(page)
+            : 1;
       return { status: page === firstPage ? ('failed' as const) : ('partial' as const), obstacles };
     }
     if (result.incomplete) {
@@ -82,9 +125,20 @@ export default async function discoverReviews(
     }
     const nextPage = page < maximumSearchPages ? (result.nextPage ?? 1) : 1;
     if (order) order.page = nextPage;
+    // Each search page owns only its current candidates. A changed revision starts fresh.
+    const items = order?.partialItems.get(page) ?? new Map<string, GitHubCanonicalWorkItem>();
+    if (items.size) {
+      const current = new Set(result.candidates.map(candidateKey));
+      for (const key of items.keys()) if (!current.has(key)) items.delete(key);
+    }
+    order?.partialItems.set(page, items);
     let attempted = 0;
     for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
       attempted++;
+      const key = candidateKey(candidate);
+      const saved = items.get(key);
+      items.delete(key);
+      let item: GitHubCanonicalWorkItem | undefined;
       let target: string | undefined;
       // reserve time for later candidates rather than letting one stalled read consume it all.
       const slice = budget?.fork(budget.remaining / 2);
@@ -95,9 +149,10 @@ export default async function discoverReviews(
         target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
         const repository = await read('repository', () => client.getRepository(owner!, name!));
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
-        const item = await read('pull-request', () =>
-          client.getItem(owner!, name!, candidate.number),
-        );
+        item =
+          saved?.pullRequest?.baseRepositoryNodeId === repository.nodeId
+            ? saved
+            : await read('pull-request', () => client.getItem(owner!, name!, candidate.number));
         const request = await read('request-timeline', () =>
           client.reviewRequests.current(owner!, name!, candidate.number),
         );
@@ -120,17 +175,33 @@ export default async function discoverReviews(
           policy,
           now,
         });
-        await retain(admission);
+        await retain(admission, { repository, item, request });
       } catch (error) {
         signal.throwIfAborted();
-        obstacles.push(
-          reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+        if (
+          order &&
+          error instanceof DiscoveryPaused &&
+          error.read?.operation === 'request-timeline' &&
+          item?.itemType === 'pull-request' &&
+          item.number === candidate.number &&
+          item.nodeId === candidate.nodeId &&
+          item.databaseId === candidate.databaseId &&
+          item.updatedAt === candidate.updatedAt
+        )
+          items.set(key, structuredClone(item));
+        recordReviewRead(
+          obstacles,
+          deferred,
+          error,
+          'review-request-observation-failed',
+          slice,
+          target,
         );
         if (budget?.exhausted) return { status: 'partial' as const, obstacles };
       }
     }
     if (attempted < result.candidates.length) {
-      obstacles.push({ code: 'review-discovery-budget-exhausted' });
+      deferred.push({ operation: 'discovery', started: false, remainingMs: budget!.remaining });
       break;
     }
     if (page >= maximumSearchPages && result.nextPage && result.nextPage !== 1)
@@ -138,5 +209,8 @@ export default async function discoverReviews(
     if (nextPage === firstPage || (!order && nextPage === 1)) break;
     page = nextPage;
   }
-  return { status: obstacles.length ? ('partial' as const) : ('observed' as const), obstacles };
+  return {
+    status: obstacles.length || deferred.length ? ('partial' as const) : ('observed' as const),
+    obstacles,
+  };
 }

@@ -1,6 +1,7 @@
 import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import {
   reviewIntake,
+  reviewScanStatus,
   type ReviewNoticeItem,
 } from '../../../channels/github/presentation/review.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
@@ -799,6 +800,13 @@ export default async function codexReview(
       const presentation = reviewIntake(
         obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
         [...obstacles, ...waiting],
+        {
+          status: reviewScanStatus(
+            state.records,
+            policy.maxConcurrentItems,
+            codexCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+          ),
+        },
       );
       return {
         status: obstacles.length ? 'obstacles' : 'unchanged',

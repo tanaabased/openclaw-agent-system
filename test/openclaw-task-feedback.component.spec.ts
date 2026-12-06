@@ -2,6 +2,8 @@ import { GatewayClientRequestError } from '@openclaw/gateway-client';
 import assert from 'node:assert/strict';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { mock } from 'node:test';
+import OpenClawDispatchStore from '../agent/tasks/dispatch/openclaw-dispatch-state.ts';
 import { runInNewContext } from 'node:vm';
 import { automationHash } from '../agent/automation-hash.ts';
 import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
@@ -798,6 +800,115 @@ describe('agent/openclaw task-feedback', () => {
     assert.ok('records' in missing);
     assert.deepEqual(missing.records, []);
   });
+
+  for (const [operation, idle] of [
+    ['delivery-checkpoint', false],
+    ['dispatch-commit', false],
+    ['dispatch-commit', true],
+  ] as const) {
+    it(
+      'should resume a contended ' +
+        operation +
+        (idle ? ' after an idle scan' : ' without losing or repeating feedback'),
+      async () => {
+        const f = fixtureState;
+        const { journal, store } = await f.service.scope(f.manifest, f.root);
+        if (idle) {
+          await store.exclusive(async (state, save) => {
+            state!.records = [];
+            await save(state!);
+          });
+          f.manifest.github!.notifications!.routing = ['!*/*'];
+          await f.service.check(f.manifest, f.root);
+        } else await f.feedbackOwner(true, false);
+        const before = await journal.read();
+        const sends = f.sends().length;
+        const exclusive = OpenClawDispatchStore.prototype.exclusive;
+        const collide: typeof exclusive = async function (
+          this: OpenClawDispatchStore,
+          run,
+          wait,
+          op,
+          signal,
+        ) {
+          if (wait !== false || op !== operation)
+            return exclusive.bind(this)(run, wait, op, signal);
+          if (idle) {
+            // A holder outside the in-process queue has no observable operation or start time.
+            const lockDir = journal.contract.persistence.lockPath + '.lock';
+            await mkdir(lockDir);
+            try {
+              return await exclusive.bind(this)(run, wait, op, signal);
+            } finally {
+              await rm(lockDir, { recursive: true });
+            }
+          }
+          const entered = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          const holder = journal.exclusive(
+            async () => {
+              entered.resolve();
+              await release.promise;
+            },
+            true,
+            'dispatch-reconcile',
+          );
+          try {
+            await Promise.race([entered.promise, holder]);
+            return await exclusive.bind(this)(run, wait, op, signal);
+          } finally {
+            release.resolve();
+            await holder;
+          }
+        };
+        const intercept = mock.method(OpenClawDispatchStore.prototype, 'exclusive', collide);
+        const check = () => f.service.check(f.manifest, f.root);
+        let partial;
+        try {
+          partial = await check();
+        } finally {
+          intercept.mock.restore();
+        }
+        assert.equal(partial.more, true);
+        assert.equal(partial.code, undefined);
+        assert.equal(partial.diagnostic?.contention?.operation, operation);
+        assert.equal(
+          partial.diagnostic?.contention?.holderOperation,
+          idle ? 'unknown' : 'dispatch-reconcile',
+        );
+        assert.ok(partial.diagnostic!.contention!.waitedMs >= 0);
+        assert.equal(partial.diagnostic?.waitLimitMs, 0);
+        const saved = await journal.read();
+        assert.equal(saved.discoveryCheckedAt, before.discoveryCheckedAt);
+        assert.equal(f.sends().length, sends);
+        if (idle) {
+          assert.equal(partial.changed, false);
+          assert.equal(partial.outcome, 'paused');
+          assert.equal(partial.diagnostic?.contention?.heldMs, undefined);
+          assert.equal((await check()).outcome, 'unchanged');
+          assert.ok((await journal.read()).discoveryCheckedAt! > before.discoveryCheckedAt!);
+          return;
+        }
+        assert.equal(saved.records[0]?.feedback?.code, undefined);
+        if (operation === 'delivery-checkpoint') {
+          assert.deepEqual(saved.records[0]?.feedback, before.records[0]?.feedback);
+        } else {
+          assert.equal(partial.changed, true);
+          assert.equal(partial.outcome, 'actionable');
+          assert.equal(saved.records[0]?.feedback?.events.length, 1);
+        }
+        await check();
+        assert.ok((await journal.read()).discoveryCheckedAt);
+        assert.equal((await f.record()).feedback?.events.length, 1);
+        for (let pass = 0; pass < 2; pass++) {
+          f.coordinator.runId = 'after-contention-' + pass;
+          await f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
+        }
+        assert.equal(f.sends().length, sends + 1);
+        assert.equal((await f.record()).feedback?.events.length, 1);
+      },
+    );
+  }
 
   it('should allow a quiet empty intake check to finish after seven seconds without inspecting feedback', async () => {
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);

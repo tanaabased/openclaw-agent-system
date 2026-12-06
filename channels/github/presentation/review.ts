@@ -1,4 +1,6 @@
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
+import debugCard from './debug.ts';
+import type { ReviewDeferral } from '../../../agent/tasks/review/discover-reviews.ts';
 import workflowNotice from '../../../agent/workflow-notice.ts';
 import { githubCommentCard } from './comment.ts';
 import incomingBody from './incoming-body.ts';
@@ -79,9 +81,44 @@ export type ReviewNoticeItem = {
   code?: string;
   providerDiagnostic?: ProviderDiagnostic;
 };
-type ReviewOutcome = 'created' | 'resumed' | 'empty' | 'waiting' | 'obstacles' | 'failed';
+type ReviewOutcome =
+  'created' | 'resumed' | 'empty' | 'waiting' | 'obstacles' | 'failed' | 'partial';
 
-export function reviewIntake(outcome: ReviewOutcome, items: ReviewNoticeItem[] = []) {
+/** Summarize local review custody and the shared slots from this scan's existing snapshot. */
+export function reviewScanStatus(
+  records: readonly {
+    reviewAdmission?: unknown;
+    reset?: unknown;
+    retirement?: unknown;
+    supersededBy?: string;
+    threadId?: string;
+  }[],
+  slots: number,
+  capacity: { occupied: number; available: number },
+) {
+  const tracked = records.filter(
+    (r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy,
+  );
+  const active = tracked.filter((r) => r.threadId).length;
+  return [
+    { label: 'Active', value: active + (active === 1 ? ' review chat' : ' review chats') },
+    { label: 'Tracked without a chat', value: String(tracked.length - active) },
+    {
+      label: 'Slots',
+      value: capacity.occupied + '/' + slots + ' occupied · ' + capacity.available + ' available',
+    },
+  ];
+}
+
+export function reviewIntake(
+  outcome: ReviewOutcome,
+  items: ReviewNoticeItem[] = [],
+  observation?: {
+    deferred?: ReviewDeferral[];
+    debug?: boolean;
+    status?: ReturnType<typeof reviewScanStatus>;
+  },
+) {
   if (outcome === 'failed')
     return workflowNotice({
       event: 'failure',
@@ -91,11 +128,12 @@ export function reviewIntake(outcome: ReviewOutcome, items: ReviewNoticeItem[] =
       providerDiagnostic: items[0]?.providerDiagnostic,
     }).message;
   const titles: Record<Exclude<ReviewOutcome, 'failed'>, string> = {
-    created: 'Review chat started',
-    resumed: 'Review resumed',
-    empty: 'No eligible review requests',
-    waiting: 'Review requests waiting',
-    obstacles: 'Review requests need attention',
+    partial: 'Review requests checked — partial scan',
+    created: 'Review requests complete — 1 review chat started',
+    resumed: 'Review requests complete — 1 review chat resumed',
+    empty: 'Review requests checked',
+    waiting: 'Review requests checked — waiting',
+    obstacles: 'Review requests checked — some items need attention',
   };
   const facts = items.map(({ target, chat, code: reason }) => {
     const pr = target ? new URL(target) : undefined;
@@ -114,9 +152,33 @@ export function reviewIntake(outcome: ReviewOutcome, items: ReviewNoticeItem[] =
       .join(' · ');
     return { label: pr ? 'Review' : 'Scan', value: details };
   });
-  return card({
-    emoji: outcome === 'obstacles' ? '⚠️' : '📥',
-    title: titles[outcome],
-    ...(facts.length ? { facts } : { summary: 'No review chat needs to start or resume.' }),
-  });
+  if (observation?.deferred?.length)
+    facts.push({ label: 'Scan', value: 'Some review checks will continue on the next scan.' });
+  if (observation?.status) facts.push(...observation.status);
+  const diagnostic =
+    observation?.deferred?.length &&
+    debugCard({
+      debug: observation.debug,
+      context: 'Review discovery',
+      facts: observation.deferred.slice(0, 8).map((read) => ({
+        label: read.operation,
+        value: [
+          read.target,
+          read.remainingMs + ' ms available',
+          read.started ? 'read started' : 'read did not start',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      })),
+    });
+  return [
+    card({
+      emoji: outcome === 'obstacles' ? '⚠️' : '📥',
+      title: titles[outcome],
+      ...(facts.length ? { facts } : { summary: 'No review chat needs to start or resume.' }),
+    }),
+    diagnostic,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }

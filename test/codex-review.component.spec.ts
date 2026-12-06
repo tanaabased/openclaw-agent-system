@@ -447,7 +447,12 @@ describe('agent/tasks/review native first review', () => {
       resume.resolve();
       await Promise.allSettled([review, assignment]);
     }
-    assert.equal((await review).status, 'unchanged');
+    const idle = await review;
+    assert.equal(idle.status, 'unchanged');
+    assert.ok('presentation' in idle);
+    assert.match(String(idle.presentation), /REVIEW REQUESTS CHECKED/);
+    assert.match(String(idle.presentation), /Active:\*\* 1 review chat/);
+    assert.match(String(idle.presentation), /Slots:\*\* \d+\/\d+ occupied/);
     const result = await assignment;
     assert.equal(result?.status, 'routing-required', String(result?.code));
     const state = await journal.read();

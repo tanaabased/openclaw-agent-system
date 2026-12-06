@@ -8,9 +8,9 @@ import DiscoveryBudget from '../../discovery-budget.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
 import reviewPolicy from './review-policy.ts';
-import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
+import discoverReviews, { recordReviewRead, type ReviewDeferral } from './discover-reviews.ts';
 import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
-import observeReview from './review-observation.ts';
+import observeReview, { type ReviewDiscoveryReads } from './review-observation.ts';
 import { reviewKey, type ReviewAdmission } from './review-admission.ts';
 import { assertNotificationManagement } from '../../notification-reset-state.ts';
 
@@ -54,7 +54,13 @@ export default async function openClawReviewCheck(
   const baseline = await budget.read('review-baseline', () =>
     deps.reviewBaseline!(manifest, workspace, client.identity.login),
   );
-  const order = reviewReadOrder(deps, scope, 'check');
+  const order = reviewReadOrder(deps, scope, 'check', {
+    credential: client.account.observationScope ?? client.account,
+    baseline,
+    generation: state.resetGeneration,
+  });
+  const deferred: ReviewDeferral[] = [];
+  const discovered = new Map<string, ReviewDiscoveryReads>();
   const scan = await discoverReviews(
     client,
     policy,
@@ -62,18 +68,30 @@ export default async function openClawReviewCheck(
     Date.now(),
     baseline,
     signal ?? new AbortController().signal,
-    async (admission) => {
+    async (admission, reads) => {
       const key = reviewKey(admission);
-      if (!records.some((r) => r.issueKey === key && r.request)) pending.set(key, admission);
+      if (!records.some((r) => r.issueKey === key && r.request)) {
+        pending.set(key, admission);
+        discovered.set(admission.id, reads);
+      }
     },
     pending.size ? budget.fork(budget.remaining / 2) : budget,
     order,
+    deferred,
   );
   const { obstacles } = scan;
   const result = (changed: boolean) => ({
     status: 'ready',
     changed,
-    outcome: obstacles.length ? (scan.status === 'failed' ? 'failed' : 'partial') : 'observed',
+    ...(deferred.length && {
+      diagnostic: { deferred: deferred.slice(0, 8), deferredCount: deferred.length },
+    }),
+    outcome:
+      obstacles.length || deferred.length
+        ? scan.status === 'failed'
+          ? 'failed'
+          : 'partial'
+        : 'observed',
     obstacles,
     ...(scan.status === 'failed' && { presentation: reviewIntake('failed', obstacles) }),
   });
@@ -90,6 +108,7 @@ export default async function openClawReviewCheck(
         policy,
         !!r?.sessionCreation?.verified,
         slice,
+        discovered.get(admission.id),
       );
       const newWaitingNotice =
         observed.status === 'waiting-ci' &&
@@ -130,12 +149,18 @@ export default async function openClawReviewCheck(
         return result(true);
     } catch (error) {
       signal?.throwIfAborted();
-      obstacles.push(
-        reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+      recordReviewRead(
+        obstacles,
+        deferred,
+        error,
+        'review-request-observation-failed',
+        slice,
+        target,
       );
       if (budget.exhausted) break;
     }
   }
-  if (attempted < pending.size) obstacles.push({ code: 'review-observation-budget-exhausted' });
+  if (attempted < pending.size)
+    deferred.push({ operation: 'observation', started: false, remainingMs: budget.remaining });
   return result(obstacles.length > 0);
 }

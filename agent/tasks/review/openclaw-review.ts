@@ -1,6 +1,7 @@
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
   reviewIntake,
+  reviewScanStatus,
   type ReviewNoticeItem,
 } from '../../../channels/github/presentation/review.ts';
 import OpenClawDispatchContext, {
@@ -29,11 +30,16 @@ import authorizeFeedback from '../feedback/feedback-source-context.ts';
 import feedbackPresentation from '../feedback/feedback-presentation.ts';
 import publishOwnedReview from './publish-owned-review.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
-import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
+import discoverReviews, {
+  recordReviewRead,
+  reviewDiscoveryFailure,
+  type ReviewDeferral,
+  type ReviewObstacle,
+} from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
 import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
-import observeReview from './review-observation.ts';
+import observeReview, { type ReviewDiscoveryReads } from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import routingInstructions, {
   assertRoutingInstructions,
@@ -272,6 +278,25 @@ export default async function openClawReview(
       }
       return [...pendingNotices.values()];
     };
+    const deferred: ReviewDeferral[] = [];
+    const scanCard = (obstacles: ReviewObstacle[], waiting: ReviewNoticeItem[]) => {
+      const outcome = obstacles.length
+        ? 'obstacles'
+        : waiting.length
+          ? 'waiting'
+          : deferred.length
+            ? 'partial'
+            : 'empty';
+      return reviewIntake(outcome, [...obstacles, ...waiting], {
+        deferred,
+        debug: manifest.debug,
+        status: reviewScanStatus(
+          state.records,
+          policy.maxConcurrentItems,
+          openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+        ),
+      });
+    };
     if (input.operation === 'scan') {
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
@@ -291,7 +316,12 @@ export default async function openClawReview(
           obstacles: [baseline],
           presentation: reviewIntake('failed', [baseline]),
         };
-      const order = reviewReadOrder(deps, binding.scope, 'scan');
+      const order = reviewReadOrder(deps, binding.scope, 'scan', {
+        credential: client.account.observationScope ?? client.account,
+        baseline,
+        generation: state.resetGeneration,
+      });
+      const discovered = new Map<string, ReviewDiscoveryReads>();
       const scan = await discoverReviews(
         client,
         policy,
@@ -299,9 +329,13 @@ export default async function openClawReview(
         now,
         baseline,
         signal,
-        retain,
+        async (admission, reads) => {
+          await retain(admission);
+          discovered.set(admission.id, reads);
+        },
         budget.fork(budget.remaining / 2),
         order,
+        deferred,
       );
       const unchecked = active.filter(
         (record) => !record.supersededBy && !record.request && !record.reviewWaitingNotice,
@@ -318,31 +352,41 @@ export default async function openClawReview(
             policy,
             false,
             slice,
+            discovered.get(record.id),
           );
           if (observed.status === 'waiting-ci')
             await noteWaiting(record, observed.repository, slice);
         } catch (error) {
           signal.throwIfAborted();
-          scan.obstacles.push(
-            reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+          recordReviewRead(
+            scan.obstacles,
+            deferred,
+            error,
+            'review-request-observation-failed',
+            slice,
+            target,
           );
           if (budget.exhausted) break;
         }
       }
       if (attempted < unchecked.length)
-        scan.obstacles.push({ code: 'review-observation-budget-exhausted' });
+        deferred.push({ operation: 'observation', started: false, remainingMs: budget.remaining });
       const waiting = await saveNotices();
       const status =
-        scan.status === 'failed' ? 'failed' : scan.obstacles.length ? 'partial' : scan.status;
+        scan.status === 'failed'
+          ? 'failed'
+          : scan.obstacles.length || deferred.length
+            ? 'partial'
+            : scan.status;
       return {
         ...scan,
         status,
-        ...(scan.obstacles.length || waiting.length
+        ...(scan.obstacles.length || waiting.length || deferred.length
           ? {
-              presentation: reviewIntake(
-                status === 'failed' ? 'failed' : scan.obstacles.length ? 'obstacles' : 'waiting',
-                [...scan.obstacles, ...waiting],
-              ),
+              presentation:
+                status === 'failed'
+                  ? reviewIntake('failed', scan.obstacles)
+                  : scanCard(scan.obstacles, waiting),
             }
           : {}),
       };
@@ -359,7 +403,7 @@ export default async function openClawReview(
         ))
     )
       throw new Error('review-coordinator-required');
-    const obstacles: ReviewNoticeItem[] = [];
+    const obstacles: ReviewObstacle[] = [];
     const waiting: ReviewNoticeItem[] = [];
     const observationBudget =
       !target && coordinator ? new DiscoveryBudget(20_000, signal) : undefined;
@@ -377,7 +421,6 @@ export default async function openClawReview(
           .join('\n\n'),
       };
     };
-    let alreadyWaiting = false;
     let attempted = 0;
     for (const record of rotateReviewReads(candidates, observationBudget, order, 'ci')) {
       attempted++;
@@ -397,7 +440,6 @@ export default async function openClawReview(
             if (target || !coordinator) waiting.push({ target: url, code: observed.status });
             else {
               await noteWaiting(record, observed.repository, slice!);
-              alreadyWaiting = true;
             }
           }
           if (target)
@@ -657,26 +699,29 @@ export default async function openClawReview(
       } catch (error) {
         signal.throwIfAborted();
         if (target) throw error;
-        obstacles.push({
-          target: reviewTarget(record),
-          code: reviewDiscoveryFailure(error, 'review-operation-failed', slice).code,
-        });
+        recordReviewRead(
+          obstacles,
+          deferred,
+          error,
+          'review-operation-failed',
+          slice,
+          reviewTarget(record),
+        );
         if (observationBudget?.exhausted) break;
       }
     }
     if (attempted < candidates.length)
-      obstacles.push({ code: 'review-observation-budget-exhausted' });
+      deferred.push({
+        operation: 'observation',
+        started: false,
+        remainingMs: observationBudget!.remaining,
+      });
     return finish({
-      status: obstacles.length ? 'obstacles' : 'unchanged',
+      status: obstacles.length ? 'obstacles' : deferred.length ? 'partial' : 'unchanged',
       ...(obstacles.length ? { obstacles } : {}),
-      ...(alreadyWaiting && !obstacles.length && !waiting.length
+      ...(pendingNotices.size && !obstacles.length && !waiting.length && !deferred.length
         ? {}
-        : {
-            presentation: reviewIntake(
-              obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
-              [...obstacles, ...waiting],
-            ),
-          }),
+        : { presentation: scanCard(obstacles, waiting) }),
     });
   });
 }
