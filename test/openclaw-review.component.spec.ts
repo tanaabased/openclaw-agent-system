@@ -575,9 +575,7 @@ describe('openclaw independent review', () => {
     };
     const failed = await call('scan');
     assert.equal(failed.status, 'failed');
-    assert.ok(
-      'presentation' in failed && String(failed.presentation).includes('REVIEW SCAN FAILED'),
-    );
+    assert.ok('presentation' in failed && String(failed.presentation).includes('❌ SCAN BLOCKED'));
     provider.discoverReviewRequests = discover;
     event.at = at + 1;
     ci.state = 'running';

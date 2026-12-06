@@ -5,7 +5,6 @@ import {
 } from '../../../channels/github/presentation/review.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
 import GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
-import codexIssueNotice from '../../codex-issue-notice.ts';
 import discoverReviews from './discover-reviews.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import GitHubAssignmentClaimClient from '../../../channels/github/provider/assignment-claim-client.ts';
@@ -232,17 +231,12 @@ export default async function codexReview(
         },
       );
       if (scan.status === 'failed') {
-        const notice = codexIssueNotice({
-          event: 'failure',
-          scan: 'Review requests',
-          changed: true,
-          code: scan.obstacles[0]?.code,
-        });
+        const presentation = reviewIntake('failed', scan.obstacles);
         return {
           ...scan,
           admitted,
-          presentation: notice.message,
-          response: codexHeartbeatEnvelope(occurrence.automationId, notice.message, true),
+          presentation,
+          response: codexHeartbeatEnvelope(occurrence.automationId, presentation, true),
           instruction: 'Return response unchanged as the final heartbeat.',
         };
       }

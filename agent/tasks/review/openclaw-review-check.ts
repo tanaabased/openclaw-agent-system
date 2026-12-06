@@ -1,3 +1,4 @@
+import { reviewIntake } from '../../../channels/github/presentation/review.ts';
 import GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
@@ -74,6 +75,7 @@ export default async function openClawReviewCheck(
     changed,
     outcome: obstacles.length ? (scan.status === 'failed' ? 'failed' : 'partial') : 'observed',
     obstacles,
+    ...(scan.status === 'failed' && { presentation: reviewIntake('failed', obstacles) }),
   });
   let attempted = 0;
   for (const [key, admission] of rotateReviewReads([...pending], budget, order, 'ci')) {

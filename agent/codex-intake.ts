@@ -26,7 +26,7 @@ import type CodexDispatchStore from './tasks/dispatch/codex-dispatch-state.ts';
 import { codexDispatchNative } from './tasks/dispatch/codex-dispatch-native.ts';
 import { connectCodexThreads } from './codex-thread-client.ts';
 
-import codexIssueNotice from './codex-issue-notice.ts';
+import workflowNotice from './workflow-notice.ts';
 import { CodexAutomationError } from './automations/automation-errors.ts';
 import {
   inspectCodexDispatchActivation,
@@ -190,15 +190,16 @@ export async function runCodexIntake(
       ...result,
       ...(result.status === 'blocked'
         ? {
-            notice: codexIssueNotice({
+            notice: workflowNotice({
               event: 'failure',
               scan: 'Issue assignments',
               changed: result.changed,
-              code: 'code' in result ? result.code : undefined,
+              code: result.code,
+              providerDiagnostic: result.providerDiagnostic,
             }),
           }
         : 'recovered' in result && result.recovered
-          ? { notice: codexIssueNotice({ event: 'intake-recovered', changed: true }) }
+          ? { notice: workflowNotice({ event: 'intake-recovered', changed: true }) }
           : {}),
     };
   } catch (error) {
@@ -254,7 +255,7 @@ export async function runCodexIntake(
       await save(next);
       return {
         ...result,
-        notice: codexIssueNotice({
+        notice: workflowNotice({
           event: 'failure',
           scan: 'Issue assignments',
           code: error.code,
@@ -416,28 +417,16 @@ export async function runCodexIssuePickup(
                   : 'Follow next until the complete material is restored before selection.',
           };
         const reportPolicy = await readPolicy();
-        const report =
-          result.status === 'failed' && !input.selection
-            ? {
-                response: codexIssueNotice({
-                  event: 'failure',
-                  scan: 'Issue pickup',
-                  changed: true,
-                  code: result.code,
-                  providerDiagnostic:
-                    'providerDiagnostic' in result ? result.providerDiagnostic : undefined,
-                }).message,
-                notify: true,
-              }
-            : issuePickupReport({
-                outcome: result,
-                debug: current.manifest.debug,
-                capacity: {
-                  occupied: codexCapacity(state, reportPolicy.maxConcurrentItems, state.issuePickup)
-                    .occupied,
-                  limit: reportPolicy.maxConcurrentItems,
-                },
-              });
+        const report = issuePickupReport({
+          scan: !input.selection,
+          outcome: result,
+          debug: current.manifest.debug,
+          capacity: {
+            occupied: codexCapacity(state, reportPolicy.maxConcurrentItems, state.issuePickup)
+              .occupied,
+            limit: reportPolicy.maxConcurrentItems,
+          },
+        });
         return {
           ...omit(result, ['selectionGuidance']),
           response: codexHeartbeatEnvelope(

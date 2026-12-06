@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import codexHostAccess from '../agent/codex-host-access.ts';
-import codexIssueNotice from '../agent/codex-issue-notice.ts';
+import workflowNotice from '../agent/workflow-notice.ts';
 
 describe('agent/codex-host-access', () => {
   it('should identify typed host access failures without mistaking provider or approval denials', () => {
@@ -16,7 +16,7 @@ describe('agent/codex-host-access', () => {
       { message: 'automatic approval review rejected the action' },
     ])
       assert.equal(codexHostAccess(error), false);
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'codex-host-access-required',
       changed: true,

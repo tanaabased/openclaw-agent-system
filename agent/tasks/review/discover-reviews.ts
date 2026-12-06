@@ -1,3 +1,4 @@
+import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import { githubRepositoryPath } from '../../../channels/github/provider/work-item.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
@@ -19,14 +20,16 @@ export function reviewDiscoveryFailure(
   budget?: DiscoveryBudget,
   target?: string,
 ) {
+  const failure = workflowFailure(error, fallback);
   return {
     target,
+    ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
     code:
       budget &&
       (error instanceof DiscoveryPaused ||
         (error instanceof Error && error.name === 'TimeoutError'))
         ? `review-timeout-${budget.operation}`
-        : workflowFailure(error, fallback).code,
+        : failure.code,
   };
 }
 
@@ -46,7 +49,11 @@ export default async function discoverReviews(
   budget?: DiscoveryBudget,
   order?: ReturnType<typeof reviewReadOrder>,
 ) {
-  const obstacles: Array<{ code: string; target?: string }> = [];
+  const obstacles: Array<{
+    code: string;
+    target?: string;
+    providerDiagnostic?: ProviderDiagnostic;
+  }> = [];
   const firstPage = order?.page ?? 1;
   const visitedPages = new Set<number>();
   for (let page = firstPage; !visitedPages.has(page);) {

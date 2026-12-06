@@ -16,6 +16,7 @@ import {
   issuePickupConfigurationCode,
   issuePickupErrorCode,
 } from './automations/issue-pickup-jobs.ts';
+import workflowNotice from './workflow-notice.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
 import withPickupJournal from './issue-pickup-journal.ts';
@@ -179,6 +180,7 @@ export default class OpenClawIntake {
           };
         const reportPolicy = await readPolicy();
         const report = issuePickupReport({
+          scan: !input.selection,
           outcome: result,
           debug: manifest.debug,
           capacity: {
@@ -198,7 +200,7 @@ export default class OpenClawIntake {
       });
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      throw new IssuePickupFailure(error, { debug: manifest.debug });
+      throw new IssuePickupFailure(error, { debug: manifest.debug, scan: !input.selection });
     }
   }
   async preparePickup(manifest: AgentManifest, workspaceDir: string) {
@@ -356,6 +358,12 @@ export default class OpenClawIntake {
         return {
           status: 'blocked' as const,
           code,
+          notice: workflowNotice({
+            event: 'failure',
+            scan: 'Issue assignments',
+            code,
+            changed: true,
+          }),
           changed: true,
           diagnostic: {
             phase: 'automation-readiness',
@@ -365,7 +373,7 @@ export default class OpenClawIntake {
         };
     }
     const target = store;
-    return scanAssignments({
+    const result = await scanAssignments({
       runtime: 'openclaw',
       readIssuePickup: async () =>
         pickupAuthority((await dispatch(store.location.root).inspectIntake()).issuePickup) ??
@@ -410,6 +418,18 @@ export default class OpenClawIntake {
         return client;
       },
     });
+    return action !== 'activate' && result.status === 'blocked'
+      ? {
+          ...result,
+          notice: workflowNotice({
+            event: 'failure',
+            scan: 'Issue assignments',
+            code: result.code,
+            changed: result.changed,
+            providerDiagnostic: result.providerDiagnostic,
+          }),
+        }
+      : result;
   }
   contribution(): AgentSystemLifecycleContribution {
     return {
