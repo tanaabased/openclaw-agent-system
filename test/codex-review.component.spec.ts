@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 
@@ -24,8 +25,10 @@ describe('agent/tasks/review native first review', () => {
   let writes: number;
   let authorized: boolean;
   let requestAt: number;
+  let assignedIssue: typeof f.fixture.item;
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
+    assignedIssue = structuredClone(f.fixture.item);
     const pr = fixturePullRequest(f.fixture);
     f.fixture.item.title = 'Cloud Canon skill exclusions';
     pr.draft = false;
@@ -49,6 +52,7 @@ describe('agent/tasks/review native first review', () => {
       threadId: 'review-coordinator',
       native: f.deps.native,
       git: f.deps.git,
+      readProjects: async () => [],
       activation: async () => ({
         threadId: 'review-coordinator',
         nativeId: 'native-intake',
@@ -267,6 +271,51 @@ describe('agent/tasks/review native first review', () => {
     });
   }
 
+  for (const matching of [true, false]) {
+    it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
+      const unrelated = join(f.workspace, 'unrelated');
+      await mkdir(unrelated);
+      await chmod(unrelated, 0o775);
+      const saved = {
+        path: f.source,
+        projectId: 'review-project',
+        projectKind: 'local',
+        hostId: 'local',
+        isGitRepository: true,
+      };
+      deps.readProjects = async () => [
+        { ...saved, path: unrelated, projectId: 'unrelated-project' },
+        ...(matching ? [saved] : []),
+      ];
+      const git = deps.git!;
+      deps.git = async (cwd, argv, signal) => {
+        assert.notEqual(argv[0], 'fetch');
+        assert.notEqual(cwd, unrelated);
+        return git(cwd, argv, signal);
+      };
+      ci.state = 'settled';
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      const prepared = await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+      });
+      assert.equal(prepared.status, 'prepared');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const record = (await journal.read()).records[0]!;
+      assert.deepEqual(
+        record.request?.target,
+        matching
+          ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
+          : { type: 'projectless' },
+      );
+      assert.equal(record.project, undefined);
+      assert.equal(record.worktree, undefined);
+      f.created();
+      assert.equal((await call('reconcile', { target })).status, 'reconciled');
+    });
+  }
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');
@@ -338,6 +387,76 @@ describe('agent/tasks/review native first review', () => {
     f.created();
     await call('reconcile', { target });
   }
+
+  it('should finish an idle review refresh and an overlapping assignment pass', async () => {
+    await start();
+    Object.assign(f.native!, { status: 'idle', turnEnded: true });
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    await journal.exclusive(async (state, save) => {
+      delete state.records[0]!.lifecycleCheckedAt;
+      await save();
+    });
+    const provider = await deps.connect!(f.workspace, new AbortController().signal);
+    const getRepository = provider.getRepository.bind(provider);
+    const reading = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    provider.getRepository = async (...args) => {
+      reading.resolve();
+      await resume.promise;
+      return getRepository(...args);
+    };
+    deps.connect = async () => provider;
+    const assignmentConnect = f.deps.connect!;
+    f.deps.connect = async (...args) => ({
+      ...(await assignmentConnect(...args)),
+      getItem: async () => assignedIssue,
+    });
+    const review = call('next');
+    let assignment: ReturnType<typeof f.next> | undefined;
+    try {
+      await Promise.race([
+        reading.promise,
+        review.then(() => assert.fail('idle review did not refresh its retained request')),
+      ]);
+      const activation = f.deps.activation!;
+      const assigning = Promise.withResolvers<void>();
+      f.deps.activation = (...args) => {
+        assigning.resolve();
+        return activation(...args);
+      };
+      assignment = f.next();
+      await assigning.promise;
+      await Promise.race([
+        assignment.then((result) => assert.notEqual(result.status, 'busy')),
+        delay(80),
+      ]);
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([review, assignment]);
+    }
+    assert.equal((await review).status, 'unchanged');
+    const result = await assignment;
+    assert.equal(result?.status, 'routing-required', String(result?.code));
+    const state = await journal.read();
+    assert.equal(state.records.filter((record) => record.reviewAdmission).length, 1);
+    assert.equal(state.records.filter((record) => record.intakeId).length, 1);
+    assert.equal(writes, 0);
+
+    ci.changeFingerprint = 'new-settled-checks';
+    assert.equal((await call('next')).status, 'evidence-prepared');
+    deps.continuationNative = async () => ({
+      status: 'verified',
+      turnId: 'resumed-review-turn',
+      ended: true,
+    });
+    assert.equal((await call('reconcile', { target })).status, 'reconciled');
+    assert.equal((await call('next')).status, 'unchanged');
+    const reviewers = (await journal.read()).records.filter((record) => record.reviewAdmission);
+    assert.deepEqual(
+      reviewers.map((record) => record.threadId),
+      [f.native!.id],
+    );
+  });
 
   it('should upgrade an unchanged saved observation and revisit a new head with identical checks', async () => {
     ci.changeFingerprint = 'no-checks';

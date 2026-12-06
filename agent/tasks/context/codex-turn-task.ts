@@ -158,7 +158,7 @@ export async function selectCodexTurnTask(
     feedbackContextRequest: source && { action: 'context', id: record.id, eventId: source.id },
     ...(feedbackLimitation ? { feedbackLimitation } : {}),
     worktree:
-      record.reviewAdmission && record.request?.target?.type === 'projectless'
+      record.reviewAdmission && !record.project && !record.worktree
         ? undefined
         : (record.worktree ?? native.cwd),
     nativeCwd: native.cwd,

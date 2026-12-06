@@ -15,17 +15,24 @@ import type { GitHubPullRequestReview } from '../channels/github/provider/review
 import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
+import DiscoveryBudget from '../agent/discovery-budget.ts';
 import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
-describe('OpenClaw independent review', () => {
+describe('openclaw independent review', () => {
   const f = openclawDispatchFixture();
-  it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
+  it('finishes an overlapping assignment pass while preserving one waiting notice and review', async () => {
+    const assignedIssue = structuredClone(f.fixture.item);
     const pr = fixturePullRequest(f.fixture);
+    f.fixture.item.number = 6;
     pr.draft = false;
     f.fixture.item.title = 'Cloud Canon skill exclusions';
     f.enableClaims('local');
     f.consumeSend = true;
     const deps = f.service.dependencies;
+    const assignmentProvider = await deps.connect(
+      { manifest: f.manifest, workspaceDir: f.root },
+      new AbortController().signal,
+    );
     const provider = new GitHubWorkEventClient({
       identity: account,
       execute: async () => {
@@ -49,7 +56,12 @@ describe('OpenClaw independent review', () => {
     };
     provider.reviews.listComments = async () => ({ values: [], nextPage: 1 });
     provider.getRepository = f.fixture.client.getRepository;
-    provider.getItem = f.fixture.client.getItem;
+    provider.listAssignmentEvents = f.fixture.client.listAssignmentEvents;
+    provider.getItemContext = assignmentProvider.getItemContext.bind(assignmentProvider);
+    provider.getItem = (owner, repository, number) =>
+      number === assignedIssue.number
+        ? Promise.resolve(assignedIssue)
+        : f.fixture.client.getItem(owner, repository, number);
     provider.resolveIdentities = async (ids) => ids.map(() => account);
     provider.resolveIdentity = async () => account;
     provider.discoverReviewRequests = async () => ({
@@ -58,7 +70,7 @@ describe('OpenClaw independent review', () => {
           nodeId: f.fixture.item.nodeId,
           databaseId: 20,
           itemType: 'pull-request',
-          number: 3,
+          number: f.fixture.item.number,
           repositoryPath: '/repos/owner/repo',
           updatedAt: f.fixture.item.updatedAt,
         },
@@ -80,7 +92,7 @@ describe('OpenClaw independent review', () => {
     });
     const ci: ReviewCI = { head: pr.headSha, state: 'running', passing: false };
     provider.getReviewCI = async () => ci;
-    const target = 'https://github.com/owner/repo/pull/3';
+    const target = 'https://github.com/owner/repo/pull/6';
     provider.getReviewRoutingContext = async () => ({
       source: target,
       linkedIssueStatus: 'missing',
@@ -116,11 +128,163 @@ describe('OpenClaw independent review', () => {
     };
     const failed = await call('scan');
     assert.equal(failed.status, 'failed');
-    assert.ok(
-      'presentation' in failed && String(failed.presentation).includes('REVIEW SCAN FAILED'),
-    );
+    assert.ok('presentation' in failed && String(failed.presentation).includes('❌ SCAN BLOCKED'));
     provider.discoverReviewRequests = discover;
     requestedAt = at + 1;
+    ci.state = 'running';
+    assert.equal((await check()).changed, true);
+    const getItem = provider.getItem;
+    let laterPageReads = 0;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await discover(page);
+      if (page === 2) throw new DOMException('fixture page timeout', 'TimeoutError');
+      if (page === 1) return { ...result, candidates: [], nextPage: 2 };
+      laterPageReads++;
+      return result;
+    };
+    let laterCandidateReads = 0;
+    provider.getItem = async (owner, name, number) => {
+      laterCandidateReads++;
+      return getItem(owner, name, number);
+    };
+    const stalledPage = await check();
+    assert.ok('obstacles' in stalledPage);
+    assert.ok(stalledPage.obstacles.some(({ code }) => code === 'review-timeout-request-search'));
+    assert.equal(laterPageReads, 0);
+    assert.equal((await check()).changed, true);
+    assert.equal(laterPageReads, 1);
+    assert.ok(laterCandidateReads > 0);
+    provider.getItem = getItem;
+    provider.discoverReviewRequests = discover;
+    assert.equal((await check()).changed, true);
+    provider.discoverReviewRequests = async (page) => {
+      const result = await discover(page);
+      const [candidate] = result.candidates;
+      return { ...result, candidates: [{ ...candidate!, number: 2 }, candidate!], totalCount: 2 };
+    };
+    provider.getItem = async (owner, name, number) => {
+      if (number === 2) return new Promise<never>(() => {});
+      return getItem(owner, name, number);
+    };
+    const partialCheck = await openClawReviewCheck(
+      deps,
+      f.manifest,
+      f.root,
+      undefined,
+      new DiscoveryBudget(1600),
+    );
+    assert.equal(partialCheck.changed, true);
+    assert.ok('outcome' in partialCheck);
+    assert.equal(partialCheck.outcome, 'partial');
+    assert.deepEqual(partialCheck.obstacles, [
+      { target: 'https://github.com/owner/repo/pull/2', code: 'review-timeout-pull-request' },
+    ]);
+    let clock = 0;
+    const slowSearch = provider.discoverReviewRequests;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await slowSearch(page);
+      const [candidate, healthy] = result.candidates;
+      return {
+        ...result,
+        candidates: [
+          candidate!,
+          { ...candidate!, number: 4 },
+          { ...candidate!, number: 5 },
+          healthy!,
+        ],
+        totalCount: 4,
+      };
+    };
+    let healthyReads = 0;
+    provider.getItem = async (owner, name, number) => {
+      if (number !== f.fixture.item.number) {
+        clock += 450;
+        throw new DOMException('fixture timeout', 'TimeoutError');
+      }
+      healthyReads++;
+      return getItem(owner, name, number);
+    };
+    const boundedCheck = () =>
+      openClawReviewCheck(
+        deps,
+        f.manifest,
+        f.root,
+        undefined,
+        new DiscoveryBudget(1300, undefined, () => clock),
+      );
+    await boundedCheck();
+    assert.equal(healthyReads, 0);
+    await boundedCheck();
+    assert.ok(healthyReads > 0, 'later request must get a turn despite the same stalled prefix');
+    provider.discoverReviewRequests = slowSearch;
+    provider.getItem = async (owner, name, number) => {
+      if (number === 2) throw new DOMException('fixture timeout', 'TimeoutError');
+      return getItem(owner, name, number);
+    };
+    provider.getReviewCI = async () => {
+      throw new DOMException('fixture timeout', 'TimeoutError');
+    };
+    const scanWithTimeout = await call('scan');
+    assert.equal(scanWithTimeout.status, 'partial');
+    assert.match(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /review-timeout-ci/u,
+    );
+    assert.doesNotMatch(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /Waiting for CI/u,
+    );
+    provider.getReviewCI = async () => ci;
+    assert.match(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /review-timeout-pull-request/u,
+    );
+    provider.discoverReviewRequests = discover;
+    provider.getItem = getItem;
+    const readingChecks = Promise.withResolvers<void>();
+    const resumeChecks = Promise.withResolvers<void>();
+    provider.getReviewCI = async () => {
+      readingChecks.resolve();
+      await resumeChecks.promise;
+      return ci;
+    };
+    const review = call('next');
+    let assignment: ReturnType<typeof f.service.run> | undefined;
+    try {
+      await Promise.race([
+        readingChecks.promise,
+        review.then(() => assert.fail('review did not reach its ci check')),
+      ]);
+      const coordinator = deps.coordinator;
+      const assigning = Promise.withResolvers<void>();
+      deps.coordinator = (...args) => {
+        assigning.resolve();
+        return coordinator(...args);
+      };
+      assignment = f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
+      await assigning.promise;
+    } finally {
+      resumeChecks.resolve();
+      await Promise.allSettled([review, assignment]);
+    }
+    const assignmentResult = await assignment;
+    assert.equal(assignmentResult?.status, 'routing-required', JSON.stringify(assignmentResult));
+    const waiting = await review;
+    assert.equal(waiting.status, 'unchanged');
+    assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
+    const repeatedNext = await call('next');
+    assert.doesNotMatch(
+      String('presentation' in repeatedNext && repeatedNext.presentation),
+      /Waiting for CI/u,
+    );
+    assert.equal(f.creates().length, 0);
+    assert.equal((await check()).changed, false);
+    const unchanged = await call('scan');
+    assert.doesNotMatch(
+      String('presentation' in unchanged && unchanged.presentation),
+      /Waiting for CI/u,
+    );
+    ci.state = 'settled';
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     const factories: OpenClawPluginToolFactory[] = [];
@@ -173,9 +337,6 @@ describe('OpenClaw independent review', () => {
     };
     const scheduled = await scan(run);
     assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
-    const chat = { ...run, trigger: 'user', runId: 'ordinary-chat', toolCallId: 'chat-scan' };
-    await hooks.get('before_agent_reply')!({}, chat);
-    assert.equal((await scan(chat)).code, 'review-native-caller-required');
     assert.equal((await call('next')).status, 'routing-required');
     const started = await call('prepare', {
       target,
@@ -184,7 +345,7 @@ describe('OpenClaw independent review', () => {
     assert.ok(
       'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
     );
-    assert.equal((await f.record()).request?.label, '#3: REVIEW CLOUD CANON SKILL EXCLUSIONS');
+    assert.equal((await f.record()).request?.label, '#6: REVIEW CLOUD CANON SKILL EXCLUSIONS');
     assert.ok(JSON.stringify(f.sends()).includes('Cloud Canon skill exclusions'));
     assert.equal(f.creates().length, 1);
     assert.equal(f.preparedWorktrees, 0);

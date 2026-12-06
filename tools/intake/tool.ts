@@ -3,6 +3,8 @@ import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 
 import { IntakeError } from '../../channels/github/intake/record-store.ts';
 import contextMaterialTransport from '../../agent/tasks/context/context-material-transport.ts';
+import workflowNotice from '../../agent/workflow-notice.ts';
+import workflowFailure from '../../agent/tasks/workflow-failure.ts';
 import IssuePickupFailure from '../../agent/issue-pickup-failure.ts';
 import { AutomationError } from '../../agent/automations/automation-errors.ts';
 
@@ -165,13 +167,30 @@ export default function createIntakeTool(
                     })
                 : params.action === 'inspect'
                   ? await service.inspect(loaded.manifest, loaded.scope.workspaceDir)
-                  : await service.run(
-                      loaded.manifest,
-                      loaded.scope.workspaceDir,
-                      params.action,
-                      undefined,
-                      signal,
-                    );
+                  : await service
+                      .run(
+                        loaded.manifest,
+                        loaded.scope.workspaceDir,
+                        params.action,
+                        undefined,
+                        signal,
+                      )
+                      .catch((error: unknown) => {
+                        signal?.throwIfAborted();
+                        if (error instanceof Error && error.name === 'AbortError') throw error;
+                        const failure = workflowFailure(error, 'intake-scan-failed');
+                        return {
+                          status: 'blocked' as const,
+                          changed: true,
+                          ...failure,
+                          notice: workflowNotice({
+                            event: 'failure',
+                            scan: 'Issue assignments',
+                            changed: true,
+                            ...failure,
+                          }),
+                        };
+                      });
             const receipt = nativeMaterialResponse(result, 'agent_system_intake', params);
             if (receiptKey) {
               if (receipt.status === 'selection-required' && 'contextMaterials' in receipt) {

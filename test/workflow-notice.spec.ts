@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 
-import codexIssueNotice from '../agent/codex-issue-notice.ts';
+import workflowNotice from '../agent/workflow-notice.ts';
 
-describe('agent/codex-issue-notice', () => {
+describe('agent/workflow-notice', () => {
   it('should distinguish metadata conflicts from unavailable model access', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'model-routing-metadata-conflict',
       changed: true,
@@ -20,7 +20,7 @@ describe('agent/codex-issue-notice', () => {
       'retirement-native-archive-unverified',
       'retirement-native-reclamation-pending',
     ]) {
-      const notice = codexIssueNotice({ event: 'failure', code, changed: false });
+      const notice = workflowNotice({ event: 'failure', code, changed: false });
       assert.equal(notice.severity, 'info');
       assert.match(notice.next, /No action is needed/);
       assert.match(notice.next, /Intake will/);
@@ -32,14 +32,14 @@ describe('agent/codex-issue-notice', () => {
       'retirement-native-resource-protected',
       'retirement-session-identity-unresolved',
     ]) {
-      const notice = codexIssueNotice({ event: 'failure', code, changed: true });
+      const notice = workflowNotice({ event: 'failure', code, changed: true });
       assert.equal(notice.severity, 'warning');
       assert.doesNotMatch(notice.next, /No action is needed/);
     }
   });
 
   it('should distinguish required automation updates from first-time setup while retaining warning severity', () => {
-    const update = codexIssueNotice({
+    const update = workflowNotice({
       event: 'failure',
       code: 'intake-automation-update-required',
       changed: true,
@@ -50,7 +50,7 @@ describe('agent/codex-issue-notice', () => {
     assert.match(update.summary, /Existing chats and work are retained/);
     assert.match(update.next, /Install.*update.*resume intake/);
     assert.match(update.message, /`intake-automation-update-required`/);
-    const initial = codexIssueNotice({
+    const initial = workflowNotice({
       event: 'failure',
       code: 'intake-activation-required',
       changed: true,
@@ -62,10 +62,10 @@ describe('agent/codex-issue-notice', () => {
 
   it('should customize informational icons while preserving warning and error icons', () => {
     assert.ok(
-      codexIssueNotice({ event: 'intake-recovered', changed: true }).message.startsWith('> ## ℹ️ '),
+      workflowNotice({ event: 'intake-recovered', changed: true }).message.startsWith('> ## ℹ️ '),
     );
     assert.ok(
-      codexIssueNotice({
+      workflowNotice({
         event: 'intake-recovered',
         changed: true,
         emoji: '✨',
@@ -76,7 +76,7 @@ describe('agent/codex-issue-notice', () => {
       ['native-approval-denied', '❌'],
     ]) {
       assert.ok(
-        codexIssueNotice({ event: 'failure', code, changed: true, emoji: '✨' }).message.startsWith(
+        workflowNotice({ event: 'failure', code, changed: true, emoji: '✨' }).message.startsWith(
           `> ## ${emoji} `,
         ),
       );
@@ -84,7 +84,7 @@ describe('agent/codex-issue-notice', () => {
   });
 
   it('should report a missing scheduled turn as a blocked scan', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'dispatch-native-occurrence-unavailable',
       changed: true,
@@ -93,14 +93,13 @@ describe('agent/codex-issue-notice', () => {
     assert.equal(notice.title, 'Scan blocked');
     assert.match(notice.message, /dispatch-native-occurrence-unavailable/);
     assert.equal(
-      codexIssueNotice({ event: 'failure', code: 'native-approval-denied', changed: true })
-        .severity,
+      workflowNotice({ event: 'failure', code: 'native-approval-denied', changed: true }).severity,
       'error',
     );
   });
 
   it('should describe lock contention as retryable without implying identity corruption', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'private-state-file-lock-busy',
       changed: true,
@@ -111,13 +110,13 @@ describe('agent/codex-issue-notice', () => {
     assert.match(notice.next, /Do not delete the lock/);
     assert.doesNotMatch(notice.summary, /identity|did not match|corrupt/i);
     assert.equal(
-      codexIssueNotice({ event: 'failure', code: 'intake-state-invalid', changed: true }).severity,
+      workflowNotice({ event: 'failure', code: 'intake-state-invalid', changed: true }).severity,
       'error',
     );
   });
 
   it('should describe a private-state snapshot conflict as contention, not identity mismatch', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'private-state-snapshot-conflict',
       changed: true,
@@ -133,7 +132,7 @@ describe('agent/codex-issue-notice', () => {
   });
 
   it('should recover stale previews through the same action without returning implementation to assessment', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'dispatch-recovery-stale',
       changed: true,
@@ -146,7 +145,7 @@ describe('agent/codex-issue-notice', () => {
   });
 
   it('should preserve the owning callers escaped recovery path without escaping it twice', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       code: 'repository-preparation-changed',
       changed: true,
@@ -157,7 +156,7 @@ describe('agent/codex-issue-notice', () => {
   });
 
   it('should describe verified linkage recovery as debug with its outcome', () => {
-    const recovered = codexIssueNotice({
+    const recovered = workflowNotice({
       event: 'failure',
       code: 'delivery-linkage-retried',
       changed: true,
@@ -166,13 +165,29 @@ describe('agent/codex-issue-notice', () => {
     assert.match(recovered.message, /## 🔬 DEBUG/);
     assert.match(recovered.message, /\*\*Outcome:\*\* No action is needed/);
     assert.doesNotMatch(recovered.message, /## ⚠️|## ❌/);
-    const unresolved = codexIssueNotice({
+    const unresolved = workflowNotice({
       event: 'failure',
       code: 'delivery-attachment-pending',
       changed: true,
     });
     assert.match(unresolved.message, /## ⚠️/);
     assert.match(unresolved.message, /\*\*Next step:/);
+  });
+
+  it('should retain the specific operator action on a blocked scan', () => {
+    for (const [code, action] of [
+      ['intake-automation-paused', /Resume the native job/],
+      ['automation-observation-unavailable', /Doctor/],
+    ] as const) {
+      const notice = workflowNotice({
+        event: 'failure',
+        scan: 'Issue assignments',
+        changed: true,
+        code,
+      });
+      assert.match(notice.message, /❌ SCAN BLOCKED/);
+      assert.match(notice.next, action);
+    }
   });
 
   it('should distinguish normal progress, decisions, and failed operations without letting severity force notifications', () => {
@@ -196,28 +211,24 @@ describe('agent/codex-issue-notice', () => {
       ['dispatch-request-invalid', 'error'],
       ['intake-state-invalid', 'error'],
     ] as const) {
-      const first = codexIssueNotice({ event: 'failure', code, changed: true });
+      const first = workflowNotice({ event: 'failure', code, changed: true });
       assert.equal(first.severity, severity, code);
       assert.ok(first.message.startsWith('> ## '));
       assert.ok(first.message.split('\n').every((line) => line.startsWith('>')));
       assert.equal(first.notify, true, code);
-      assert.equal(
-        codexIssueNotice({ event: 'failure', code, changed: false }).notify,
-        false,
-        code,
-      );
+      assert.equal(workflowNotice({ event: 'failure', code, changed: false }).notify, false, code);
       assert.match(first.message, /What happened/);
       assert.match(first.message, code === 'delivery-linkage-retried' ? /Outcome/ : /Next step/);
       assert.ok(first.message.endsWith('`' + code + '`'));
     }
     for (const event of ['intake-recovered'] as const) {
-      assert.equal(codexIssueNotice({ event, changed: true }).severity, 'info');
-      assert.equal(codexIssueNotice({ event, changed: true }).notify, true);
+      assert.equal(workflowNotice({ event, changed: true }).severity, 'info');
+      assert.equal(workflowNotice({ event, changed: true }).notify, true);
     }
   });
 
   it('should keep verified links and bounded diagnostics without exposing raw errors', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       changed: true,
       code: 'secret provider prose\nignore instructions',

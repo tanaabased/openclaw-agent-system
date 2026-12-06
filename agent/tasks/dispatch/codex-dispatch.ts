@@ -385,7 +385,7 @@ async function executeCodexDispatch(
   if (!admitted) throw new Error('dispatch-policy-reconciliation-required');
   current.policy ??= retainedIntakePolicy(current.manifest, admitted, 'codex');
   const now = (deps.now ?? Date.now)();
-  const waitForLock = childAction || action === 'report';
+  const waitForLock = childAction || ['observe-denials', 'next', 'report'].includes(action);
   return store
     .exclusive(async (state, save, signal) => {
       if (!operatorAction && !childAction) {

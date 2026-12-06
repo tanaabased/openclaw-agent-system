@@ -1,3 +1,5 @@
+import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
+import workflowNotice from '../../../agent/workflow-notice.ts';
 import { githubCommentCard } from './comment.ts';
 import incomingBody from './incoming-body.ts';
 import card, {
@@ -71,17 +73,29 @@ export function reviewRequested(
   );
 }
 
-export type ReviewNoticeItem = { target?: string; chat?: string; code?: string };
+export type ReviewNoticeItem = {
+  target?: string;
+  chat?: string;
+  code?: string;
+  providerDiagnostic?: ProviderDiagnostic;
+};
 type ReviewOutcome = 'created' | 'resumed' | 'empty' | 'waiting' | 'obstacles' | 'failed';
 
 export function reviewIntake(outcome: ReviewOutcome, items: ReviewNoticeItem[] = []) {
-  const titles: Record<ReviewOutcome, string> = {
+  if (outcome === 'failed')
+    return workflowNotice({
+      event: 'failure',
+      changed: true,
+      scan: 'Review requests',
+      code: items[0]?.code,
+      providerDiagnostic: items[0]?.providerDiagnostic,
+    }).message;
+  const titles: Record<Exclude<ReviewOutcome, 'failed'>, string> = {
     created: 'Review chat started',
     resumed: 'Review resumed',
     empty: 'No eligible review requests',
     waiting: 'Review requests waiting',
     obstacles: 'Review requests need attention',
-    failed: 'Review scan failed',
   };
   const facts = items.map(({ target, chat, code: reason }) => {
     const pr = target ? new URL(target) : undefined;
@@ -101,7 +115,7 @@ export function reviewIntake(outcome: ReviewOutcome, items: ReviewNoticeItem[] =
     return { label: pr ? 'Review' : 'Scan', value: details };
   });
   return card({
-    emoji: outcome === 'failed' ? '❌' : outcome === 'obstacles' ? '⚠️' : '📥',
+    emoji: outcome === 'obstacles' ? '⚠️' : '📥',
     title: titles[outcome],
     ...(facts.length ? { facts } : { summary: 'No review chat needs to start or resume.' }),
   });

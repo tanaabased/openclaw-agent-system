@@ -768,7 +768,7 @@ describe('openclaw v2 intake slice', () => {
       assert.equal(output!.state.status, 'failed');
       assert.equal(output!.state.stage, sample.stage);
       assert.equal(output!.state.code, sample.code);
-      assert.equal(output!.message, undefined);
+      assert.match(output!.message ?? '', /❌ SCAN BLOCKED/);
       assert.equal(JSON.stringify(output).includes('private'), false);
     }
   });
@@ -837,6 +837,12 @@ describe('openclaw v2 intake slice', () => {
     ]) {
       await assert.rejects(tool.execute('call', request), { code: 'intake-request-invalid' });
     }
+    const blocked = await tool.execute('call', { action: 'scan' });
+    const details = JSON.parse((blocked.content[0] as { text: string }).text);
+    assert.deepEqual(blocked.details, details);
+    assert.equal(details.status, 'blocked');
+    assert.equal(details.code, 'intake-activation-required');
+    assert.match(details.notice.message, /❌ SCAN BLOCKED/);
     await tool.execute('call', { action: 'inspect' });
     const wrong = await build('/tmp');
     assert.ok(wrong && !Array.isArray(wrong));
