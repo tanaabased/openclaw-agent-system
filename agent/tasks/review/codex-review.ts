@@ -42,6 +42,7 @@ import routingInstructions, {
 } from '../../models/routing-instructions.ts';
 import { admitReview, reviewKey } from './review-admission.ts';
 import observeReview from './review-observation.ts';
+import reviewCandidates from './review-polling.ts';
 import reviewClaimSource from './review-claim-source.ts';
 import workflowFailure from '../workflow-failure.ts';
 import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
@@ -242,7 +243,7 @@ export default async function codexReview(
           'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
       };
     }
-    return await journal.exclusive(async (state, save, signal) => {
+    const step = await journal.exclusive(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
         ? state.records.filter(
@@ -423,8 +424,18 @@ export default async function codexReview(
               entry.reviewAdmission && !entry.reset && !entry.supersededBy && !entry.retirement,
           );
       const waiting: ReviewNoticeItem[] = [];
-      for (const pending of candidates) {
-        try {
+      return reviewCandidates(journal, { state, save, signal }, candidates, {
+        operation: input.operation,
+        async fresh(signal, live) {
+          if (
+            !operator &&
+            live.run?.automationId === state.run?.automationId &&
+            live.run?.id !== turnId
+          )
+            throw new Error('dispatch-occurrence-mismatch');
+          await fresh(signal);
+        },
+        async visit({ record: pending, save, signal, state }, poll) {
           if (pending.denial) throw new Error('review-native-approval-denied');
           if (!pending.request && pending.preparationObservation) {
             const denied = await native.intakeDenial(pending, true, undefined, state.records);
@@ -476,7 +487,7 @@ export default async function codexReview(
               }
               if (!record) {
                 obstacles.push({ target, code: 'review-creation-uncertain' });
-                continue;
+                return;
               }
               return {
                 status: 'creation-uncertain',
@@ -537,7 +548,7 @@ export default async function codexReview(
                     presentation: reviewIntake('obstacles', [{ target, chat, code: status }]),
                   };
                 obstacles.push({ target, code: status });
-                continue;
+                return;
               }
               delete pending.reviewInput;
               delete pending.nativeInactive;
@@ -549,239 +560,286 @@ export default async function codexReview(
                 presentation: reviewIntake('resumed', [{ target, chat }]),
               };
             }
-            if (pending.nativeInactive && found.turnId) {
-              const observed = await observeReview(admission, client, policy, true);
-              if (observed.status === 'waiting-ci')
-                waiting.push({ target, chat, code: observed.status });
-              const fingerprint = observed.fingerprint ?? observed.status;
-              if (
-                pending.reviewObservation &&
-                observed.legacyFingerprints?.includes(pending.reviewObservation)
-              ) {
-                pending.reviewObservation = fingerprint;
-                await save();
-              } else if (pending.reviewObservation !== fingerprint) {
-                if (observed.status === 'ready' && observed.item.itemType === 'pull-request') {
-                  const attempt = {
-                    id: automationHash([pending.id, fingerprint, turnId]),
-                    sourceThreadId: caller,
-                    sourceTurnId: turnId,
-                    beforeTurnId: found.turnId,
-                    request: {
-                      threadId: found.id,
-                      prompt:
-                        reviewOpening(
-                          admission,
-                          target,
-                          observed.item.title,
-                          undefined,
-                          observed.requester,
-                        ).prompt +
-                        '\n\nReviewed revision: ' +
-                        observed.ci.head,
-                    },
-                  };
-                  await deliverTaskInput({
-                    attempt: undefined,
-                    prepare: async () => attempt,
-                    retain: (value) => {
-                      admission.head = observed.ci.head;
-                      admission.baseRef = observed.item.pullRequest!.baseRef;
-                      pending.reviewInput = value;
-                      pending.reviewObservation = fingerprint;
-                      delete pending.nativeInactive;
-                    },
-                    assertCurrent: () => fresh(signal),
-                    save,
-                  });
-                  return {
-                    status: 'evidence-prepared',
+            const reconciled = () =>
+              started || record
+                ? {
+                    status: 'reconciled',
                     target,
-                    nativeHandoff: codexNativeHandoff('send_message_to_thread', attempt.request),
+                    threadId: found.id,
+                    ...(started
+                      ? { presentation: reviewIntake('created', [{ target, chat }]) }
+                      : {}),
+                  }
+                : undefined;
+            const beforeTurnId = found.turnId;
+            if (pending.nativeInactive && beforeTurnId) {
+              return poll(
+                () => observeReview(admission, client, policy, true),
+                async ({ record: pending, save, signal }, observed) => {
+                  const admission = pending.reviewAdmission!;
+                  if (observed.status === 'waiting-ci')
+                    waiting.push({ target, chat, code: observed.status });
+                  const fingerprint = observed.fingerprint ?? observed.status;
+                  if (
+                    pending.reviewObservation &&
+                    observed.legacyFingerprints?.includes(pending.reviewObservation)
+                  ) {
+                    pending.reviewObservation = fingerprint;
+                    await save();
+                  } else if (pending.reviewObservation !== fingerprint) {
+                    if (observed.status === 'ready' && observed.item.itemType === 'pull-request') {
+                      if (input.operation === 'next') {
+                        const live = await native.find({
+                          sourceThreadId: pending.sourceThreadId,
+                          threadId: found.id,
+                          prompt: pending.request!.prompt,
+                          createdAfter: pending.createdAt,
+                        });
+                        if (
+                          !live ||
+                          live.id !== found.id ||
+                          live.turnId !== beforeTurnId ||
+                          !live.turnEnded ||
+                          !['idle', 'notLoaded'].includes(live.status)
+                        )
+                          return reconciled();
+                      }
+                      const attempt = {
+                        id: automationHash([pending.id, fingerprint, turnId]),
+                        sourceThreadId: caller,
+                        sourceTurnId: turnId,
+                        beforeTurnId,
+                        request: {
+                          threadId: found.id,
+                          prompt:
+                            reviewOpening(
+                              admission,
+                              target,
+                              observed.item.title,
+                              undefined,
+                              observed.requester,
+                            ).prompt +
+                            '\n\nReviewed revision: ' +
+                            observed.ci.head,
+                        },
+                      };
+                      await deliverTaskInput({
+                        attempt: undefined,
+                        prepare: async () => attempt,
+                        retain: (value) => {
+                          admission.head = observed.ci.head;
+                          admission.baseRef = observed.item.pullRequest!.baseRef;
+                          pending.reviewInput = value;
+                          pending.reviewObservation = fingerprint;
+                          delete pending.nativeInactive;
+                        },
+                        assertCurrent: () => fresh(signal),
+                        save,
+                      });
+                      return {
+                        status: 'evidence-prepared',
+                        target,
+                        nativeHandoff: codexNativeHandoff(
+                          'send_message_to_thread',
+                          attempt.request,
+                        ),
+                      };
+                    }
+                    pending.reviewObservation = fingerprint;
+                    await save();
+                  }
+                  return reconciled();
+                },
+              );
+            }
+            return reconciled();
+          }
+          return poll(
+            () => observeReview(admission, client, policy),
+            async ({ state, record: pending, save, signal }, observation) => {
+              const admission = pending.reviewAdmission!;
+              if (observation.status !== 'ready') {
+                if (observation.status === 'waiting-ci')
+                  waiting.push({ target, code: 'waiting-ci' });
+                if (record)
+                  return {
+                    status: observation.status,
+                    target,
+                    ...(waiting.length ? { presentation: reviewIntake('waiting', waiting) } : {}),
                   };
-                }
-                pending.reviewObservation = fingerprint;
-                await save();
+                return;
               }
-            }
-            if (started || record)
-              return {
-                status: 'reconciled',
-                target,
-                threadId: found.id,
-                ...(started ? { presentation: reviewIntake('created', [{ target, chat }]) } : {}),
-              };
-            continue;
-          }
-          const observation = await observeReview(admission, client, policy);
-          if (observation.status !== 'ready') {
-            if (observation.status === 'waiting-ci') waiting.push({ target, code: 'waiting-ci' });
-            if (record)
-              return {
-                status: observation.status,
-                target,
-                ...(waiting.length ? { presentation: reviewIntake('waiting', waiting) } : {}),
-              };
-            continue;
-          }
-          if (pending.creationFailure?.terminal) throw new Error(pending.blocker);
-          if (
-            !operator &&
-            codexCapacity(state, policy.maxConcurrentItems, state.issuePickup).available === 0
-          ) {
-            waiting.push({ target, code: 'at-capacity' });
-            if (record)
-              return {
-                status: 'at-capacity',
-                target,
-                presentation: reviewIntake('waiting', waiting),
-              };
-            continue;
-          }
-          const item = observation.item;
-          if (item.itemType !== 'pull-request')
-            throw new Error('review-open-pull-request-required');
-          const { repository } = observation;
-          if (admission.origin.kind === 'request') {
-            const route = repositoryScope(policy, repository, 'review-request');
-            const decision = await selectAssignmentClaim({
-              store: codexInstanceStore(pluginData),
-              client: claimClient(),
-              source: reviewClaimSource(admission),
-              passId: automationHash({ caller, turnId }),
-              hasCapacity: true,
-              mode: route.decision,
-              eligibleInstanceIds: route.eligibleInstanceIds,
-            });
-            if (!['local', 'owned'].includes(decision.status)) return { ...decision, target };
-            if (decision.winnerId) {
-              pending.claimId = decision.winnerId;
-              await save();
-            }
-          }
-          if (input.operation === 'prepare') {
-            if (!operator && state.run && state.run.actions >= 12)
-              return { status: 'occurrence-budget-exhausted' };
-            if (
-              !record ||
-              !pending.context ||
-              admission.head !== item.pullRequest.headSha ||
-              pending.manifestDigest !== current.digest
-            )
-              throw new Error('review-preparation-stale');
-            const instructions = await routingInstructions({
-              configuration: current.manifest.models?.routing,
-              workspace: current.workspace,
-              observedAt: now,
-              resolveSkill: (id) => native.assessmentSkill(current.workspace, id),
-            });
-            assertRoutingInstructions(instructions, pending.routingInstructions);
-            if (input.overrides && !operator) throw new Error('review-operator-selection-required');
-            let settings: { model: string; thinking: string };
-            if (pending.creationFailure) {
-              settings = pending.creationFailure;
-            } else {
-              const routing = reviewModelRouting({
-                models: current.manifest.models,
-                manifestDigest: current.digest,
-                runtime: 'codex',
-                context: JSON.parse(pending.context),
-                assessment: input.assessment,
-                overrides: input.overrides ?? admission.selections,
+              if (pending.creationFailure?.terminal) throw new Error(pending.blocker);
+              if (
+                !operator &&
+                codexCapacity(state, policy.maxConcurrentItems, state.issuePickup).available === 0
+              ) {
+                waiting.push({ target, code: 'at-capacity' });
+                if (record)
+                  return {
+                    status: 'at-capacity',
+                    target,
+                    presentation: reviewIntake('waiting', waiting),
+                  };
+                return;
+              }
+              const item = observation.item;
+              if (item.itemType !== 'pull-request')
+                throw new Error('review-open-pull-request-required');
+              const { repository } = observation;
+              if (admission.origin.kind === 'request') {
+                const route = repositoryScope(policy, repository, 'review-request');
+                const decision = await selectAssignmentClaim({
+                  store: codexInstanceStore(pluginData),
+                  client: claimClient(),
+                  source: reviewClaimSource(admission),
+                  passId: automationHash({ caller, turnId }),
+                  hasCapacity: true,
+                  mode: route.decision,
+                  eligibleInstanceIds: route.eligibleInstanceIds,
+                });
+                if (!['local', 'owned'].includes(decision.status)) return { ...decision, target };
+                if (decision.winnerId) {
+                  pending.claimId = decision.winnerId;
+                  await save();
+                }
+              }
+              if (input.operation === 'prepare') {
+                if (!operator && state.run && state.run.actions >= 12)
+                  return { status: 'occurrence-budget-exhausted' };
+                if (
+                  !record ||
+                  !pending.context ||
+                  admission.head !== item.pullRequest.headSha ||
+                  pending.manifestDigest !== current.digest
+                )
+                  throw new Error('review-preparation-stale');
+                const instructions = await routingInstructions({
+                  configuration: current.manifest.models?.routing,
+                  workspace: current.workspace,
+                  observedAt: now,
+                  resolveSkill: (id) => native.assessmentSkill(current.workspace, id),
+                });
+                assertRoutingInstructions(instructions, pending.routingInstructions);
+                if (input.overrides && !operator)
+                  throw new Error('review-operator-selection-required');
+                let settings: { model: string; thinking: string };
+                if (pending.creationFailure) {
+                  settings = pending.creationFailure;
+                } else {
+                  const routing = reviewModelRouting({
+                    models: current.manifest.models,
+                    manifestDigest: current.digest,
+                    runtime: 'codex',
+                    context: JSON.parse(pending.context),
+                    assessment: input.assessment,
+                    overrides: input.overrides ?? admission.selections,
+                  });
+                  if (!('candidate' in routing)) throw new Error(routing.code);
+                  pending.routing = JSON.stringify(routing);
+                  settings = routing.candidate;
+                }
+                admission.head = item.pullRequest.headSha;
+                admission.baseRef = item.pullRequest.baseRef;
+                pending.sourceThreadId = caller;
+                pending.createdAt = now;
+                pending.preparationTurnId = turnId;
+                pending.creationAfterItemId = await native.intakeBoundary(caller, turnId);
+                delete pending.preparationObservation;
+                pending.reviewObservation = observation.fingerprint;
+                pending.request = {
+                  ...reviewOpening(admission, target, item.title, input.title),
+                  model: settings.model,
+                  thinking: settings.thinking,
+                  target: { type: 'projectless' },
+                };
+                await fresh(signal);
+                if (!operator && state.run) state.run.actions++;
+                await save();
+                return {
+                  status: 'prepared',
+                  target,
+                  nativeHandoff: codexNativeHandoff('create_thread', pending.request),
+                };
+              }
+              delete pending.project;
+              admission.head = item.pullRequest.headSha;
+              pending.context = JSON.stringify(
+                await client.getReviewRoutingContext(
+                  repository.owner.login,
+                  repository.name,
+                  item.number,
+                ),
+              );
+              pending.manifestDigest = current.digest;
+              pending.routingInstructions = await routingInstructions({
+                configuration: current.manifest.models?.routing,
+                workspace: current.workspace,
+                observedAt: now,
+                resolveSkill: (id) => native.assessmentSkill(current.workspace, id),
               });
-              if (!('candidate' in routing)) throw new Error(routing.code);
-              pending.routing = JSON.stringify(routing);
-              settings = routing.candidate;
-            }
-            admission.head = item.pullRequest.headSha;
-            admission.baseRef = item.pullRequest.baseRef;
-            pending.sourceThreadId = caller;
-            pending.createdAt = now;
-            pending.preparationTurnId = turnId;
-            pending.creationAfterItemId = await native.intakeBoundary(caller, turnId);
-            delete pending.preparationObservation;
-            pending.reviewObservation = observation.fingerprint;
-            pending.request = {
-              ...reviewOpening(admission, target, item.title, input.title),
-              model: settings.model,
-              thinking: settings.thinking,
-              target: { type: 'projectless' },
-            };
-            await fresh(signal);
-            if (!operator && state.run) state.run.actions++;
-            await save();
-            return {
-              status: 'prepared',
-              target,
-              nativeHandoff: codexNativeHandoff('create_thread', pending.request),
-            };
-          }
-          delete pending.project;
-          admission.head = item.pullRequest.headSha;
-          pending.context = JSON.stringify(
-            await client.getReviewRoutingContext(
-              repository.owner.login,
-              repository.name,
-              item.number,
-            ),
-          );
-          pending.manifestDigest = current.digest;
-          pending.routingInstructions = await routingInstructions({
-            configuration: current.manifest.models?.routing,
-            workspace: current.workspace,
-            observedAt: now,
-            resolveSkill: (id) => native.assessmentSkill(current.workspace, id),
-          });
-          pending.preparationObservation = {
-            sourceThreadId: caller,
-            turnId,
-            intakeId: pending.id,
-            digest: automationHash({
-              context: pending.context,
-              head: admission.head,
-              manifest: current.digest,
-            }),
-            at: now,
-            runtime: {
-              nodeExecutable: process.execPath,
-              ...(process.argv0 === 'node' ? { nodeCommand: 'node' as const } : {}),
-              entrypoint: resolve(process.argv[1]!),
-              pluginData,
+              pending.preparationObservation = {
+                sourceThreadId: caller,
+                turnId,
+                intakeId: pending.id,
+                digest: automationHash({
+                  context: pending.context,
+                  head: admission.head,
+                  manifest: current.digest,
+                }),
+                at: now,
+                runtime: {
+                  nodeExecutable: process.execPath,
+                  ...(process.argv0 === 'node' ? { nodeCommand: 'node' as const } : {}),
+                  entrypoint: resolve(process.argv[1]!),
+                  pluginData,
+                },
+                afterItemId: await native.intakeBoundary(caller, turnId),
+              };
+              await save();
+              return {
+                status: 'routing-required',
+                target,
+                context: JSON.parse(pending.context),
+                guidance: reviewRoutingGuidance,
+                rubric: modelRoutingRubric,
+                instructions: routingInstructionsGuidance,
+                routingInstructions: routingInstructionsReference(pending.routingInstructions),
+              };
             },
-            afterItemId: await native.intakeBoundary(caller, turnId),
-          };
-          await save();
-          return {
-            status: 'routing-required',
-            target,
-            context: JSON.parse(pending.context),
-            guidance: reviewRoutingGuidance,
-            rubric: modelRoutingRubric,
-            instructions: routingInstructionsGuidance,
-            routingInstructions: routingInstructionsReference(pending.routingInstructions),
-          };
-        } catch (error) {
+          );
+        },
+        onError(pending, error) {
           if (record) throw error;
-          signal.throwIfAborted();
+
           obstacles.push({
             target: reviewTarget(pending),
             code: workflowFailure(error, 'review-operation-failed').code,
           });
-        }
-      }
-      const presentation = reviewIntake(
-        obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
-        [...obstacles, ...waiting],
-      );
-      return {
-        status: obstacles.length ? 'obstacles' : 'unchanged',
-        presentation,
-        ...(baseline && state.run?.automationId && !obstacles.length
-          ? { quietResponse: codexHeartbeatEnvelope(state.run.automationId, presentation, false) }
-          : {}),
-        ...(obstacles.length ? { obstacles } : {}),
-      };
+        },
+        finish() {
+          const presentation = reviewIntake(
+            obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
+            [...obstacles, ...waiting],
+          );
+          return {
+            status: obstacles.length ? 'obstacles' : 'unchanged',
+            presentation,
+            ...(baseline && state.run?.automationId && !obstacles.length
+              ? {
+                  quietResponse: codexHeartbeatEnvelope(
+                    state.run.automationId,
+                    presentation,
+                    false,
+                  ),
+                }
+              : {}),
+            ...(obstacles.length ? { obstacles } : {}),
+          };
+        },
+      });
     });
+    return typeof step === 'function' ? await step() : step;
   } finally {
     await connection?.close();
   }

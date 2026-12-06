@@ -154,6 +154,46 @@ describe('OpenClaw independent review', () => {
     });
   }
 
+  for (const race of ['assignment progress', 'revision change', 'reset'] as const) {
+    it(`should handle ${race} during review ci polling`, async () => {
+      const { call, provider: client, ci, at, event, target } = setupReview();
+      event.at = at + 1;
+      await call('scan');
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      ci.state = 'settled';
+      let observed = 0;
+      client.getReviewCI = async () => {
+        observed++;
+        if (race === 'reset') await journal.reset('during-review-poll');
+        else
+          await journal.exclusive(async (state, save) => {
+            if (race === 'revision change')
+              state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
+            else state.discoveryProgress = { pending: true, reported: false, sources: 3 };
+            await save();
+          }, false);
+        return ci;
+      };
+      const next = call('next', { target });
+      if (race === 'assignment progress') {
+        assert.equal((await next).status, 'routing-required');
+        assert.equal((await journal.read()).discoveryProgress?.sources, 3);
+      } else {
+        await assert.rejects(
+          next,
+          race === 'reset' ? /notification-reset-stale-operation/u : /review-owner-changed/u,
+        );
+        const state = await journal.read();
+        if (race === 'reset') assert.equal(state.records.length, 0);
+        else {
+          assert.equal(state.records[0]!.reviewAdmission!.head, 'f'.repeat(40));
+          assert.equal(state.records[0]!.context, undefined);
+        }
+      }
+      assert.equal(observed, 1);
+    });
+  }
+
   it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
     const { pr, deps, provider, reviews, ci, at, event, target, check, call } = setupReview();
     assert.equal((await check()).changed, false);

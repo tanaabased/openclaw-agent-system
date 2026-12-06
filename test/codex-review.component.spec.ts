@@ -315,6 +315,60 @@ describe('agent/tasks/review native first review', () => {
     });
   }
 
+  for (const race of [
+    'assignment progress',
+    'replacement review turn',
+    'revision change',
+    'reset',
+  ] as const) {
+    it(`should handle ${race} during review ci polling`, async () => {
+      await call('scan');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const client = await deps.connect!(f.workspace, new AbortController().signal);
+      deps.connect = async () => client;
+      ci.state = 'settled';
+      let observed = 0;
+      client.getReviewCI = async () => {
+        observed++;
+        if (race === 'reset') await journal.reset('during-review-poll');
+        else
+          await journal.exclusive(async (state, save) => {
+            if (race === 'revision change')
+              state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
+            else {
+              const automationId =
+                race === 'assignment progress' ? 'issue-assignments' : state.run!.automationId;
+              state.run = { ...state.run!, automationId, id: 'concurrent-turn', actions: 1 };
+            }
+            await save();
+          }, false);
+        return ci;
+      };
+      const next = call('next', { target });
+      if (race === 'assignment progress') {
+        assert.equal((await next).status, 'routing-required');
+        assert.equal((await journal.read()).run?.automationId, 'issue-assignments');
+      } else if (race === 'replacement review turn') {
+        await assert.rejects(next, /dispatch-occurrence-mismatch/u);
+        const after = await journal.read();
+        assert.equal(after.run?.id, 'concurrent-turn');
+        assert.equal(after.records[0]?.context, undefined);
+      } else {
+        await assert.rejects(
+          next,
+          race === 'reset' ? /notification-reset-stale-operation/u : /review-owner-changed/u,
+        );
+        const state = await journal.read();
+        if (race === 'reset') assert.equal(state.records.length, 0);
+        else {
+          assert.equal(state.records[0]!.reviewAdmission!.head, 'f'.repeat(40));
+          assert.equal(state.records[0]!.context, undefined);
+        }
+      }
+      assert.equal(observed, 1);
+    });
+  }
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');
@@ -386,6 +440,27 @@ describe('agent/tasks/review native first review', () => {
     f.created();
     await call('reconcile', { target });
   }
+
+  it('should defer an idle reviewer handoff when its native turn changes during ci polling', async () => {
+    await start();
+    Object.assign(f.native!, { status: 'idle', turnEnded: true });
+    ci.changeFingerprint = 'new-evidence';
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    client.getReviewCI = async () => {
+      await journal.exclusive(async (state, save) => {
+        state.discoveryProgress = { pending: true, reported: false, sources: 1 };
+        await save();
+      }, false);
+      Object.assign(f.native!, { status: 'active', turnEnded: false, turnId: 'operator-turn' });
+      return ci;
+    };
+    assert.equal((await call('next')).status, 'unchanged');
+    const after = await journal.read();
+    assert.equal(after.discoveryProgress?.sources, 1);
+    assert.equal(after.records[0]?.reviewInput, undefined);
+  });
 
   it('should upgrade an unchanged saved observation and revisit a new head with identical checks', async () => {
     ci.changeFingerprint = 'no-checks';
