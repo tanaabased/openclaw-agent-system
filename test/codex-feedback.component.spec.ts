@@ -911,6 +911,25 @@ describe('agent/codex-feedback', () => {
     assert.equal(creates, 0);
   });
 
+  it('should retain a verified receipt across a lifecycle timestamp refresh', async () => {
+    const ref = await prepare();
+    sent = true;
+    turn = 'feedback';
+    const read = deps.continuationNative!;
+    deps.continuationNative = async (...args) => {
+      const receipt = await read(...args);
+      await store.exclusive(async (state, save) => {
+        state.records[0]!.lifecycleCheckedAt = 12345;
+        await save();
+      }, false);
+      return receipt;
+    };
+    await call('reconcile', ref);
+    const owner = (await store.read()).records[0]!;
+    assert.equal(owner.lifecycleCheckedAt, 12345);
+    assert.equal(owner.feedback!.events[0]!.phase, 'delivered');
+  });
+
   it('should discard native feedback receipt evidence when its owner resets during lookup', async () => {
     const ref = await prepare();
     const read = deps.continuationNative!;

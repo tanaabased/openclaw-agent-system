@@ -229,6 +229,10 @@ async function runCodexFeedbackScoped(
         }
       }, false);
     let selectedOwner: string | undefined;
+    const ownerSnapshot = (state: DispatchState) => {
+      const owner = state.records.find((record) => record.id === selectedOwner);
+      return owner && { ...owner, lifecycleCheckedAt: undefined };
+    };
     const peerChecks: Array<(records: DispatchRecord[]) => boolean> = [];
     const processFeedback = async (
       state: DispatchState,
@@ -628,10 +632,7 @@ async function runCodexFeedbackScoped(
         : await store.transaction(processFeedback, {
             reconcile(before, _proposed, current) {
               if (
-                !isDeepStrictEqual(
-                  before.records.find((r) => r.id === selectedOwner),
-                  current.records.find((r) => r.id === selectedOwner),
-                ) ||
+                !isDeepStrictEqual(ownerSnapshot(before), ownerSnapshot(current)) ||
                 peerChecks.some((check) => check(before.records) !== check(current.records))
               )
                 throw new Error(stateSnapshotConflictCode);
