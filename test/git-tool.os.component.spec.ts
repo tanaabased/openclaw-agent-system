@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import AgentSystemToolError from '../api/error.ts';
 import AgentSystemToolRegistry from '../api/registry.ts';
 import AgentSystemToolRuntime from '../api/runtime.ts';
 import executeOpenClawDeliveryGit from '../core/openclaw-delivery-git.ts';
-import type { AgentSystemCliRunRequest } from '../api/types.ts';
+import type { AgentSystemCliRunner, AgentSystemCliRunRequest } from '../api/types.ts';
 import { createGitTool, createGitToolDefinition } from '../tools/git/tool.ts';
 import type { AgentManifest } from '../manifest/types.ts';
 
@@ -82,6 +83,7 @@ describe('tools/git/tool', () => {
   function createRuntime(
     requests: AgentSystemCliRunRequest[],
     environmentCalls: string[] = [],
+    runGit?: AgentSystemCliRunner,
   ): AgentSystemToolRuntime {
     return new AgentSystemToolRuntime({
       resolveExecutable: async (name) => `/usr/bin/${name}`,
@@ -117,6 +119,7 @@ describe('tools/git/tool', () => {
       },
       async runCli(request) {
         requests.push(request);
+        if (runGit) return runGit(request);
         return {
           exitCode: 0,
           stderr: '',
@@ -217,6 +220,40 @@ describe('tools/git/tool', () => {
     assert.equal(requests[0]?.environment.GIT_COMMITTER_EMAIL, 'data@example.com');
     assert.equal(requests[0]?.environment.GIT_CONFIG_GLOBAL, '/dev/null');
     assert.equal(requests[0]?.environment.SHOULD_NOT_INHERIT, undefined);
+  });
+
+  it('should create and check out a branch through managed Git', async () => {
+    const registry = new AgentSystemToolRegistry([createGitTool()]);
+    const runtime = createRuntime([], [], async (request) => {
+      const result = spawnSync(request.executable, request.argv, {
+        cwd: request.cwd,
+        encoding: 'utf8',
+        env: request.environment,
+        timeout: request.timeoutMs,
+      });
+      if (result.error) throw result.error;
+      return {
+        exitCode: result.status,
+        stderr: result.stderr,
+        stdout: result.stdout,
+        timedOut: false,
+        truncated: false,
+      };
+    });
+    const scope = { source: 'command' as const, workspaceDir: repositoryDir };
+    async function git(...argv: string[]) {
+      const result = await registry.invoke('git', runtime, argv, scope);
+      const output = result.output as { exitCode: number; stdout: string; stderr: string };
+      assert.equal(output.exitCode, 0, output.stderr);
+      return output.stdout.trim();
+    }
+
+    await git('init');
+    await git('commit', '--allow-empty', '-m', 'seed');
+    const start = await git('rev-parse', 'HEAD');
+    await git('switch', '-c', 'example');
+    assert.equal(await git('branch', '--show-current'), 'example');
+    assert.equal(await git('rev-parse', 'refs/heads/example'), start);
   });
 
   it('should admit an explicit cwd inside the configured worktree root', async () => {

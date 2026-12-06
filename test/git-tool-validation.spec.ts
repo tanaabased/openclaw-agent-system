@@ -12,7 +12,7 @@ describe('tools/git/tool validation', () => {
       },
       [
         {
-          argv: ['-c', 'user.name=private-argument-sentinel', 'status'],
+          argv: ['-c', 'user.name=private-argument-sentinel', 'switch', '-c', 'example'],
           signals: [/configuration/u, /boundaries/u],
         },
         {
