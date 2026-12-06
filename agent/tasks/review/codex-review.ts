@@ -1,3 +1,4 @@
+import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import {
   reviewIntake,
   type ReviewNoticeItem,
@@ -10,6 +11,7 @@ import repositoryScope from '../../../channels/github/repository-scope.ts';
 import GitHubAssignmentClaimClient from '../../../channels/github/provider/assignment-claim-client.ts';
 import publishOwnedReview from './publish-owned-review.ts';
 import connectCodexGitHubAccount from '../../codex-github-client.ts';
+import { readCodexNativeInventory } from '../../codex-native-inventory.ts';
 import { connectCodexThreads } from '../../codex-thread-client.ts';
 import {
   selectCodexTaskContext,
@@ -17,7 +19,12 @@ import {
 } from '../context/codex-task-context.ts';
 import { selectCodexTaskOwner } from '../context/codex-turn-task.ts';
 import { codexDispatchNative } from '../dispatch/codex-dispatch-native.ts';
-import { verifyDispatchWorktree, type DispatchGit } from '../dispatch/codex-dispatch-project.ts';
+import {
+  configuredDispatchProjectPath,
+  findDispatchProject,
+  verifyDispatchWorktree,
+  type DispatchGit,
+} from '../dispatch/codex-dispatch-project.ts';
 import { codexNativeHandoff } from '../dispatch/codex-dispatch-handoff.ts';
 import { codexInstanceStore } from '../dispatch/codex-assignment-claims.ts';
 import {
@@ -83,6 +90,7 @@ export interface CodexReviewDependencies extends CodexTaskContextDependencies {
   claimClient?: ClaimClient;
   activation?: typeof inspectCodexReviewActivation;
   git?: DispatchGit;
+  readProjects?: () => Promise<unknown>;
   readCleanupConfiguration?: () => Promise<CleanupConfiguration>;
   retirementNative?: ReturnType<typeof codexRetirementNative>;
   continuationNative?: ReturnType<typeof codexContinuationNative>;
@@ -723,6 +731,28 @@ export default async function codexReview(
                 assertRoutingInstructions(instructions, pending.routingInstructions);
                 if (input.overrides && !operator)
                   throw new Error('review-operator-selection-required');
+                const projects = deps.readProjects
+                  ? await deps.readProjects()
+                  : (await readCodexNativeInventory(connection!.request, caller)).projects
+                      ?.projects;
+                if (projects === undefined) throw new Error('review-project-inventory-required');
+                const project = await findDispatchProject(
+                  {
+                    projects,
+                    repository: `${repository.owner.login}/${repository.name}`,
+                    workspace: current.workspace,
+                    explicitPath: configuredDispatchProjectPath(
+                      resolveGitWorktreeLayout(
+                        current.workspace,
+                        current.manifest.git?.worktrees ?? {},
+                      ),
+                      'github-' + repository.databaseId,
+                      repository.name,
+                    ),
+                    skipIneligiblePaths: true,
+                  },
+                  deps.git,
+                );
                 let settings: { model: string; thinking: string };
                 if (pending.creationFailure) {
                   settings = pending.creationFailure;
@@ -751,7 +781,9 @@ export default async function codexReview(
                   ...reviewOpening(admission, target, item.title, input.title),
                   model: settings.model,
                   thinking: settings.thinking,
-                  target: { type: 'projectless' },
+                  target: project
+                    ? { type: 'project', projectId: project.id, environment: { type: 'local' } }
+                    : { type: 'projectless' },
                 };
                 await fresh(signal);
                 if (!operator && state.run) state.run.actions++;
@@ -800,6 +832,8 @@ export default async function codexReview(
               return {
                 status: 'routing-required',
                 target,
+                instruction:
+                  'Call native list_projects in this turn before review prepare. Do not copy the inventory.',
                 context: JSON.parse(pending.context),
                 guidance: reviewRoutingGuidance,
                 rubric: modelRoutingRubric,

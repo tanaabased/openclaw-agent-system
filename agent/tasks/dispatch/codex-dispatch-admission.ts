@@ -28,6 +28,7 @@ import {
 } from './codex-dispatch-context.ts';
 import {
   assertDispatchProjectInventory,
+  configuredDispatchProjectPath,
   dispatchGit,
   resolveDispatchProject,
   verifyDispatchWorktree,
@@ -611,11 +612,7 @@ export async function prepareIssueProject(
       gitWorktreeRepositoryDirectoryName(repositoryId).replace(/\.git$/u, ''),
       'codex-project',
     );
-    const explicitPath = Object.hasOwn(layout.localRepositories, repositoryId)
-      ? layout.localRepositories[repositoryId]
-      : layout.workingDirectory
-        ? join(layout.workingDirectory, repo.name)
-        : undefined;
+    const explicitPath = configuredDispatchProjectPath(layout, repositoryId, repo.name);
     const projectInput = {
       projects: input.projects,
       repository: repository(intake),

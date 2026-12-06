@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
@@ -49,6 +49,7 @@ describe('agent/tasks/review native first review', () => {
       threadId: 'review-coordinator',
       native: f.deps.native,
       git: f.deps.git,
+      readProjects: async () => [],
       activation: async () => ({
         threadId: 'review-coordinator',
         nativeId: 'native-intake',
@@ -366,6 +367,93 @@ describe('agent/tasks/review native first review', () => {
         }
       }
       assert.equal(observed, 1);
+    });
+  }
+
+  for (const configuredExists of [true, false]) {
+    it(`should ${configuredExists ? 'prefer the configured clone over another saved clone' : 'prepare a projectless review when the configured clone is missing'}`, async () => {
+      const manifestPath = join(f.workspace, 'agent.yaml');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      const other = join(f.workspace, 'repo');
+      await mkdir(other, { mode: 0o700 });
+      const configured = configuredExists ? f.source : join(f.workspace, 'missing');
+      manifest.git = {
+        worktrees: {
+          repositories: {
+            local: { ['github-' + f.fixture.repository.databaseId]: configured },
+            'working-directory': f.workspace,
+          },
+        },
+      };
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const saved = {
+        projectId: 'configured-clone',
+        path: f.source,
+        projectKind: 'local',
+        hostId: 'local',
+        isGitRepository: true,
+      };
+      deps.readProjects = async () => [{ ...saved, projectId: 'other-clone', path: other }, saved];
+      ci.state = 'settled';
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      const prepared = await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+      });
+      assert.equal(prepared.status, 'prepared');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      assert.deepEqual(
+        (await journal.read()).records[0]!.request?.target,
+        configuredExists
+          ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
+          : { type: 'projectless' },
+      );
+    });
+  }
+
+  for (const matching of [true, false]) {
+    it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
+      const unrelated = join(f.workspace, 'unrelated');
+      await mkdir(unrelated);
+      await chmod(unrelated, 0o775);
+      const saved = {
+        path: f.source,
+        projectId: 'review-project',
+        projectKind: 'local',
+        hostId: 'local',
+        isGitRepository: true,
+      };
+      deps.readProjects = async () => [
+        { ...saved, path: unrelated, projectId: 'unrelated-project' },
+        ...(matching ? [saved] : []),
+      ];
+      const git = deps.git!;
+      deps.git = async (cwd, argv, signal) => {
+        assert.notEqual(argv[0], 'fetch');
+        assert.notEqual(cwd, unrelated);
+        return git(cwd, argv, signal);
+      };
+      ci.state = 'settled';
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      const prepared = await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+      });
+      assert.equal(prepared.status, 'prepared');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const record = (await journal.read()).records[0]!;
+      assert.deepEqual(
+        record.request?.target,
+        matching
+          ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
+          : { type: 'projectless' },
+      );
+      assert.equal(record.project, undefined);
+      assert.equal(record.worktree, undefined);
+      f.created();
+      assert.equal((await call('reconcile', { target })).status, 'reconciled');
     });
   }
 
