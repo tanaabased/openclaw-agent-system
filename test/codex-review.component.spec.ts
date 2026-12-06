@@ -276,6 +276,24 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(state.records[0]?.preparationObservation?.turnId, review.id);
   });
 
+  it('should keep assignment progress written during a manual review lookup', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const getItem = client.getItem;
+    client.getItem = async (...args) => {
+      await journal.exclusive(async (state, save) => {
+        state.discoveryProgress = { pending: true, reported: false, sources: 2 };
+        await save();
+      }, false);
+      return getItem(...args);
+    };
+    deps.connect = async () => client;
+    assert.equal((await call('launch', { target }, 'operator')).status, 'admitted');
+    const state = await journal.read();
+    assert.equal(state.discoveryProgress?.sources, 2);
+    assert.equal(state.records[0]?.reviewAdmission?.origin.kind, 'operator');
+  });
+
   it('should preserve a manual review admitted during discovery of the same pr', async () => {
     const client = await deps.connect!(f.workspace, new AbortController().signal);
     const lookup = client.reviewRequests.current;

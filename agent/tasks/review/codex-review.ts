@@ -1,3 +1,4 @@
+import manualReviewLaunch from './manual-review-launch.ts';
 import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import {
   reviewIntake,
@@ -314,6 +315,60 @@ export default async function codexReview(
     const operatorFor = (record?: DispatchState['records'][number]) =>
       ['launch', 'retire'].includes(input.operation) ||
       (record?.reviewAdmission?.origin.kind === 'operator' && record.sourceThreadId === caller);
+    if (input.operation === 'launch') {
+      const target = input.target;
+      if (!target) throw new Error('review-operator-target-required');
+      return await manualReviewLaunch(
+        journal,
+        (state) => selectTarget(state.records),
+        async () => {
+          const operatorInput = await native.operatorInput(caller);
+          const client = await connect(new AbortController().signal);
+          const match =
+            /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)$/u.exec(
+              target,
+            );
+          if (!match) throw new Error('review-target-invalid');
+          const repository = await client.getRepository(match[1]!, match[2]!);
+          const item = await client.getItem(match[1]!, match[2]!, Number(match[3]));
+          const admission = admitReview({
+            scope: journal.scope,
+            workspaceDir: current.workspace,
+            agentId: current.agentId,
+            identity: client.identity,
+            repository,
+            item,
+            operator: {
+              kind: 'operator',
+              session: caller,
+              turn: operatorInput.turnId,
+              input: operatorInput.inputId,
+            },
+            policy,
+            now: Date.now(),
+          });
+          if (input.overrides) admission.selections = input.overrides;
+          return { admission, operatorInput };
+        },
+        async ({ admission, operatorInput }, selected, state, save, signal) => {
+          const live = await native.operatorInput(caller);
+          if (live.turnId !== operatorInput.turnId || live.inputId !== operatorInput.inputId)
+            throw new Error('review-operator-input-changed');
+          await fresh(signal);
+          if (!selected) await retain(admission, state, save, signal);
+          else if (
+            input.overrides &&
+            automationHash(selected.reviewAdmission!.selections) !== automationHash(input.overrides)
+          )
+            throw new Error('review-saved-selection-conflict');
+          return {
+            status: 'admitted',
+            target,
+            instruction: 'Continue review next with this target for CI readiness and routing.',
+          };
+        },
+      );
+    }
     if (input.operation === 'next' || input.operation === 'retire') {
       const snapshot = await journal.read();
       const effects = snapshot.retirementEffects?.filter((effect) => effect.kind === 'review');
@@ -390,44 +445,6 @@ export default async function codexReview(
         return new GitHubAssignmentClaimClient(client);
       };
       const obstacles: Array<{ target?: string; code: string }> = [];
-      if (input.operation === 'launch') {
-        if (!operatorInput || !input.target) throw new Error('review-operator-target-required');
-        const match =
-          /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)$/u.exec(
-            input.target,
-          );
-        if (!match) throw new Error('review-target-invalid');
-        const repository = await client.getRepository(match[1]!, match[2]!);
-        const item = await client.getItem(match[1]!, match[2]!, Number(match[3]));
-        const admission = admitReview({
-          scope: journal.scope,
-          workspaceDir: current.workspace,
-          agentId: current.agentId,
-          identity: client.identity,
-          repository,
-          item,
-          operator: {
-            kind: 'operator',
-            session: caller,
-            turn: operatorInput.turnId,
-            input: operatorInput.inputId,
-          },
-          policy,
-          now,
-        });
-        if (input.overrides) admission.selections = input.overrides;
-        if (!selected) await retain(admission, state, save, signal);
-        else if (
-          input.overrides &&
-          automationHash(selected.reviewAdmission!.selections) !== automationHash(input.overrides)
-        )
-          throw new Error('review-saved-selection-conflict');
-        return {
-          status: 'admitted',
-          target: input.target,
-          instruction: 'Continue review next with this target for CI readiness and routing.',
-        };
-      }
       if (currentOwner) {
         if (input.target || input.overrides || input.assessment || input.title)
           throw new Error('review-owner-selectors-forbidden');

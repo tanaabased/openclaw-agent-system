@@ -103,6 +103,50 @@ describe('openclaw independent review', () => {
     return { pr, deps, provider, reviews, ci, at, event, target, check, call };
   }
 
+  it('should discard a manual admission when reset during its provider lookup', async () => {
+    const { provider, target } = setupReview();
+    const caller = {
+      sessionKey: 'agent:receiver:operator',
+      sessionId: 'operator-session',
+      runId: 'manual',
+      toolCallId: 'launch',
+    };
+    f.sessions.set(caller.sessionKey, { sessionId: caller.sessionId });
+    f.histories.set(caller.sessionKey, {
+      active: true,
+      inputReceipts: [],
+      messages: [
+        {
+          role: 'user',
+          content: 'Review this PR.',
+          __openclaw: {
+            id: 'manual-input',
+            runId: caller.runId,
+            idempotencyKey: 'manual:user',
+            senderIsOwner: true,
+          },
+        },
+      ],
+    });
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const getItem = provider.getItem;
+    provider.getItem = async (...args) => {
+      await journal.reset('during-launch');
+      return getItem(...args);
+    };
+    await assert.rejects(
+      f.service.runModel(
+        f.manifest,
+        f.root,
+        caller,
+        { action: 'review', operation: 'launch', target },
+        true,
+      ),
+      /notification-reset-stale-operation/u,
+    );
+    assert.equal((await journal.read()).records.length, 0);
+  });
+
   for (const race of ['unrelated write', 'reset', 'competing request'] as const) {
     it(`should preserve a concurrent ${race} during review discovery`, async () => {
       const { call, provider, at, event } = setupReview();

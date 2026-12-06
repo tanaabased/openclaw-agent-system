@@ -1,3 +1,4 @@
+import manualReviewLaunch from './manual-review-launch.ts';
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
   reviewIntake,
@@ -298,6 +299,48 @@ export default async function openClawReview(
   const { client, manifestDigest, fresh } = await connect(
     authority.signal ?? new AbortController().signal,
   );
+  if (input.operation === 'launch') {
+    const target = input.target;
+    if (!operatorInput || !target) throw new Error('review-operator-target-required');
+    return manualReviewLaunch(
+      journal,
+      (state) => {
+        const active = state.records.filter(activeReview);
+        if (active.some(callerOwns)) throw new Error('review-owner-selectors-forbidden');
+        return active.find((record) => reviewTarget(record) === target);
+      },
+      async () => {
+        await fresh();
+        const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/u.exec(
+          target,
+        );
+        if (!match) throw new Error('review-operator-target-required');
+        const repository = await client.getRepository(match[1]!, match[2]!);
+        const item = await client.getItem(match[1]!, match[2]!, Number(match[3]));
+        const admission = admitReview({
+          ...binding,
+          repository,
+          item,
+          policy,
+          identity: client.identity,
+          now: Date.now(),
+          operator: {
+            kind: 'operator',
+            session: caller.sessionKey,
+            turn: caller.runId,
+            input: operatorInput.inputEventId,
+          },
+        });
+        if (input.overrides) admission.selections = input.overrides;
+        return admission;
+      },
+      async (admission, existing, state, save) => {
+        await fresh();
+        if (!existing) await retain(admission, state, manifestDigest, fresh, save);
+        return { status: 'admitted', target, instruction: 'Call review next with this target.' };
+      },
+    );
+  }
   const notices: ReviewNoticeItem[] = [];
   const step = await journal.exclusive(async (state, save, signal) => {
     const active = state.records.filter(activeReview);
@@ -325,31 +368,6 @@ export default async function openClawReview(
         journal,
         state.resetGeneration,
       );
-    }
-    if (input.operation === 'launch') {
-      const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/u.exec(
-        target ?? '',
-      );
-      if (!manual || !match) throw new Error('review-operator-target-required');
-      const repository = await client.getRepository(match[1]!, match[2]!);
-      const item = await client.getItem(match[1]!, match[2]!, Number(match[3]));
-      const admission = admitReview({
-        ...binding,
-        repository,
-        item,
-        policy,
-        identity: client.identity,
-        now,
-        operator: {
-          kind: 'operator',
-          session: caller.sessionKey,
-          turn: caller.runId,
-          input: operatorInput!.inputEventId,
-        },
-      });
-      if (input.overrides) admission.selections = input.overrides;
-      if (!candidates.length) await retain(admission, state, manifestDigest, fresh, save);
-      return { status: 'admitted', target, instruction: 'Call review next with this target.' };
     }
     if (!['next', 'prepare', 'reconcile'].includes(input.operation))
       throw new Error('review-operation-unavailable');
