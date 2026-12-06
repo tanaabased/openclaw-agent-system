@@ -1,3 +1,5 @@
+import withRecoveryJournal from '../dispatch/dispatch-recovery-journal.ts';
+import withoutDispatchObservationTimes from '../dispatch/dispatch-observation-times.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import assignmentRetirement from './assignment-retirement.ts';
@@ -37,11 +39,17 @@ export default async function retireOpenClawTask(options: {
     manualTarget?.sourceThreadId ?? (await service.dependencies.coordinator(manifest, workspace));
   if (!manualTarget && caller.sessionKey === owner)
     throw new Error('dispatch-operator-caller-required');
-  const selected = await current.journal.exclusive(async (state, save) => {
+  const preview = !input.apply && !input.digest;
+  const previewId = preview
+    ? (input.id ?? snapshot.records.find((record) => record.threadId === caller.sessionKey)?.id)
+    : undefined;
+  if (preview && !previewId) throw new Error('dispatch-retire-selection-required');
+  const selected = await withRecoveryJournal(current.journal, previewId, async (state, save) => {
     const managedCaller = state.records.find((record) => record.threadId === caller.sessionKey);
     if (managedCaller && managedCaller.sessionCreation?.sessionId !== caller.sessionId)
       throw new Error('dispatch-retire-context-mismatch');
     const id = input.id ?? managedCaller?.id;
+    if (previewId && id !== previewId) throw new Error('dispatch-recovery-stale');
     if (!id) throw new Error('dispatch-retire-selection-required');
     const record = state.records.find((entry) => entry.id === id);
     const intake = record && dispatchAdmission(record, current.admitted.records ?? []);
@@ -83,7 +91,7 @@ export default async function retireOpenClawTask(options: {
       throw new Error('dispatch-workspace-binding-changed');
     const configuration = await openClawCleanupConfiguration(service.dependencies.config);
     const digest = automationHash({
-      record,
+      record: withoutDispatchObservationTimes(record),
       configuration,
       manifest: loaded.manifest,
       caller: { sessionKey: caller.sessionKey, sessionId: caller.sessionId, runId: caller.runId },

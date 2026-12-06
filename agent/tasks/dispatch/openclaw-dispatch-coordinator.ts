@@ -175,9 +175,10 @@ export default class OpenClawDispatchCoordinator {
     }
     const lifecycleAt = budget.clock();
     const state = await budget.read('dispatch-state', () => reporting.journal.read());
+    const scanState = await budget.read('intake-state', () => reporting.store.read());
     const report = openclawIntakeReport({
       state,
-      intake: await budget.read('intake-state', () => reporting.store.read()),
+      intake: scanState,
       slots: reporting.selected.policy.maxConcurrentItems,
       observation: intake,
       debug: manifest.debug,
@@ -319,6 +320,7 @@ export default class OpenClawDispatchCoordinator {
           }
         : {}),
       more,
+      ...(intakeFailure && 'notice' in intake && { notice: intake.notice }),
       outcome: actionable ? 'actionable' : code ? 'failed' : more ? 'paused' : 'unchanged',
       ...(code ? { code } : {}),
       changed:
@@ -344,19 +346,38 @@ export default class OpenClawDispatchCoordinator {
       (await this.context.dependencies.coordinator(manifest, current.workspace, true))
     )
       throw new Error('dispatch-intake-caller-required');
+    const replay = (response: string) => ({
+      status: 'reported' as const,
+      response,
+      instructions: 'Reproduce response unchanged. An empty response means no card.',
+    });
+    if (current.dispatchState.intakeReport?.runId === caller.runId) {
+      const latest = await current.journal.readManaged();
+      if (latest.intakeReport?.runId === caller.runId) {
+        await authority.assertCurrent?.();
+        return replay(latest.intakeReport.response);
+      }
+    }
     const observation = await this.context.observe(manifest, workspace);
     const intake = await current.store.read();
+    let claimCountsUnavailable = false;
+    const claims =
+      intake &&
+      observation.status === 'ready' &&
+      pendingAssignments(current.dispatchState, intake).length
+        ? await this.context.dependencies.claimStore?.read().catch(() => {
+            claimCountsUnavailable = true;
+            return undefined;
+          })
+        : undefined;
     return current.journal.exclusive(async (state, save) => {
-      if (state.intakeReport?.runId === caller.runId)
-        return {
-          status: 'reported' as const,
-          response: state.intakeReport.response,
-          instructions: 'Reproduce response unchanged. An empty response means no card.',
-        };
+      if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
       const report = openclawIntakeReport({
         state,
         intake,
         observation,
+        claims,
+        claimCountsUnavailable,
         slots: current.selected.policy.maxConcurrentItems,
       });
       const response = report.changed ? report.response : '';

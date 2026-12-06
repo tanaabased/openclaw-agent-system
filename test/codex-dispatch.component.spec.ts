@@ -1,3 +1,4 @@
+import { withPrivateStateLock } from '../core/private-state-lock-context.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { bindInstanceStore } from '../agent/storage/pickup-backend.ts';
@@ -9,6 +10,7 @@ import properLockfile from 'proper-lockfile';
 import composeResponseBlocks from '../channels/github/presentation/response-blocks.ts';
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import connectCodexGitHubAccount from '../agent/codex-github-client.ts';
+import { registerVerifiedScan } from '../agent/codex-intake-occurrence.ts';
 import { runCodexIntake } from '../agent/codex-intake.ts';
 import codexRuntimeRequest from '../agent/codex-runtime-request.ts';
 import { selectCodexTaskContext } from '../agent/tasks/context/codex-task-context.ts';
@@ -181,7 +183,10 @@ describe('agent/codex dispatch', () => {
     fixtureState.native!.turnStatus = 'completed';
     fixtureState.native!.turnEnded = true;
     const before = await store.read();
-    const preview = await fixtureState.request('recover', input, { threadId: 'operator' });
+    // A committed preview remains available while a writer holds the journal.
+    const preview = await store.exclusive(() =>
+      fixtureState.request('recover', input, { threadId: 'operator' }),
+    );
     assert.equal(preview.status, 'recovery-available');
     assert.deepEqual(await store.read(), before);
     observed.head = '2'.repeat(40);
@@ -769,6 +774,46 @@ describe('agent/codex dispatch', () => {
     assert.doesNotMatch(comments[0]!.body, /Assignment accepted/u);
   });
 
+  it('should cancel github work if the lease acquired after account connection is lost', async () => {
+    const bin = join(fixtureState.root, 'bin');
+    await mkdir(bin);
+    await writeFile(join(bin, 'gh'), '', { mode: 0o700 });
+    const previousPath = process.env.PATH;
+    const lease = new AbortController();
+    let processSignal: AbortSignal | undefined;
+    try {
+      process.env.PATH = bin;
+      const { account } = await connectCodexGitHubAccount(
+        fixtureState.workspace,
+        new AbortController().signal,
+        async (argv, options) => {
+          if (!argv.includes('/user')) {
+            lease.abort(new Error('lease lost'));
+            processSignal = options.signal;
+          }
+          return {
+            code: 0,
+            killed: false,
+            signal: null,
+            termination: 'exit',
+            stderr: '',
+            stdout: JSON.stringify(fixtureState.fixture.client.identity),
+          };
+        },
+      );
+      await assert.rejects(
+        withPrivateStateLock(
+          { signal: lease.signal, assertHeld: () => lease.signal.throwIfAborted() },
+          () => account.execute(['api', '/fixture']),
+        ),
+        /lease lost/u,
+      );
+      assert.equal(processSignal?.reason, lease.signal.reason);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
   it('should inherit native adapter capture and preserve signal versus timeout metadata', async () => {
     const bin = join(fixtureState.root, 'bin');
     await mkdir(bin);
@@ -1176,6 +1221,59 @@ describe('agent/codex dispatch', () => {
     );
   });
 
+  it('should finish assignment denial observation before an overlapping review registers', async () => {
+    await fixtureState.prepare();
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const assignment = (await journal.read()).run!;
+    assert.ok(assignment.actions > 0);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fixtureState.deps.native!.intakeDenial = async () => {
+      entered.resolve();
+      await release.promise;
+      return undefined;
+    };
+    const observing = fixtureState.request('observe-denials');
+    await Promise.race([
+      entered.promise,
+      observing.then(() => assert.fail('assignment denial lookup did not start')),
+    ]);
+    const registering = Promise.withResolvers<void>();
+    const observe = journal.observeIntake.bind(journal);
+    let actionsBeforeReview: number | undefined;
+    journal.observeIntake = (run) => {
+      registering.resolve();
+      return observe(async (state, save) => {
+        actionsBeforeReview = state.run?.actions;
+        return run(state, save);
+      });
+    };
+    const reviewRun = {
+      id: 'overlapping-review',
+      automationId: 'review-job',
+      currentTimeIso: assignment.currentTimeIso,
+    };
+    const registered = registerVerifiedScan(journal, await journal.readEnvelope(), reviewRun);
+    try {
+      await registering.promise;
+      await assert.rejects(
+        journal.exclusive(
+          async () => assert.fail('assignment observation released its lease'),
+          false,
+        ),
+        /private state file lock is busy/iu,
+      );
+      assert.deepEqual((await journal.read()).run, assignment);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([observing, registered]);
+    }
+    assert.equal((await observing).status, 'ready');
+    await registered;
+    assert.equal(actionsBeforeReview, assignment.actions);
+    assert.deepEqual((await journal.read()).run, { ...reviewRun, actions: 0 });
+  });
+
   it('should retry a verified denial only through a fresh operator recovery preview', async () => {
     const first = await fixtureState.prepare();
     const operator = {
@@ -1472,6 +1570,81 @@ describe('agent/codex dispatch', () => {
     assert.equal(resumed.status, 'routing-required');
     assert.equal(resumed.id, blocked.id);
   });
+
+  it('should release the journal during repository preparation and reject a reset before retaining the checkout', async () => {
+    fixtureState.projects = [];
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    fixtureState.deps.prepareRepository = async (_input, dependencies) => {
+      await journal.reset('during-repository-preparation');
+      await dependencies.authorize();
+      assert.fail('stale preparation authorized');
+    };
+    await assert.rejects(fixtureState.next(), /notification-reset-stale-operation/);
+    assert.equal((await journal.read()).records.length, 0);
+  });
+
+  for (const change of [
+    'lifecycle timestamp',
+    'review occurrence',
+    'review occurrence with a preparation failure',
+    'new assignment turn',
+    'assignment target',
+  ] as const) {
+    it(`should preserve assignment preparation custody during a concurrent ${change}`, async () => {
+      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+      fixtureState.source = join(
+        fixtureState.workspace,
+        '.agent-system',
+        'worktrees',
+        gitWorktreeRepositoryDirectoryName('github-10').replace(/\.git$/u, ''),
+        'codex-project',
+      );
+      await mkdir(fixtureState.source, { recursive: true });
+      Object.assign(fixtureState.projects[0]!, { path: fixtureState.source });
+      const prepare = fixtureState.deps.prepareRepository!;
+      const original = await fixtureState.deps.native!.occurrence('intake-thread');
+      fixtureState.deps.prepareRepository = async (...args) => {
+        await journal.exclusive(async (state, save) => {
+          if (change === 'lifecycle timestamp')
+            state.records[0]!.lifecycleCheckedAt = fixtureState.now;
+          else if (change === 'assignment target') state.records[0]!.intakeId = 'c'.repeat(64);
+          else
+            state.run = {
+              ...state.run!,
+              id: 'other-turn',
+              automationId: change === 'new assignment turn' ? original.automationId : 'review-job',
+              stopped: 'blocked',
+              actions: 1,
+            };
+          await save();
+        }, false);
+        const checkout = await prepare(...args);
+        if (change === 'review occurrence with a preparation failure')
+          throw new Error('dispatch-project-git-unavailable');
+        return checkout;
+      };
+      const next = fixtureState.next();
+      if (change === 'new assignment turn' || change === 'assignment target') {
+        await assert.rejects(next, /dispatch-preparation-stale/u);
+        assert.equal((await journal.read()).records[0]!.repositoryPreparation, undefined);
+        return;
+      }
+      const result = await next;
+      const state = await journal.read();
+      if (change === 'review occurrence with a preparation failure') {
+        assert.equal(result.code, 'dispatch-project-git-unavailable');
+        assert.equal(state.run?.id, 'other-turn');
+        assert.equal(state.run.stopped, 'blocked');
+        return;
+      }
+      assert.equal(result.status, 'routing-required');
+      const record = state.records[0]!;
+      assert.equal(record.preparationObservation?.turnId, original.id);
+      assert.equal(record.repositoryPreparation?.checkout, fixtureState.source);
+      if (change === 'review occurrence') assert.equal(state.run?.id, 'other-turn');
+      else assert.equal(record.lifecycleCheckedAt, fixtureState.now);
+    });
+  }
 
   for (const managed of [true, false]) {
     for (const broken of [true, false]) {
@@ -2528,7 +2701,7 @@ describe('agent/codex dispatch', () => {
     assert.deepEqual(await fixtureState.readDispatchState(), before);
   });
 
-  it('should defer pre-transaction continuation contention without consuming work or action counters', async () => {
+  it('should defer initial continuation checkpoint contention without consuming work or action counters', async () => {
     const work = await fixtureState.workIssue();
     const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
     const store = current.journal;

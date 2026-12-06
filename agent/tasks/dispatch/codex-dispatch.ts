@@ -1,3 +1,4 @@
+import withRecoveryJournal from './dispatch-recovery-journal.ts';
 import { taskResponse } from '../response/task-response.ts';
 import codexReview from '../review/codex-review.ts';
 import { realpath } from 'node:fs/promises';
@@ -263,7 +264,7 @@ async function runCodexDispatchScoped(
       },
       deps,
     );
-  if (action === 'retire' && input.preview !== true)
+  if (action === 'retire' && (input.apply || input.digest !== undefined))
     await reconcileCodexRetirementEffects(pluginData, deps, true);
   deps = {
     ...deps,
@@ -386,8 +387,14 @@ async function executeCodexDispatch(
   current.policy ??= retainedIntakePolicy(current.manifest, admitted, 'codex');
   const now = (deps.now ?? Date.now)();
   const waitForLock = childAction || action === 'report';
-  return store
-    .exclusive(async (state, save, signal) => {
+  const preview =
+    operatorAction && !input.apply && input.digest === undefined && typeof input.id === 'string'
+      ? input.id
+      : undefined;
+  return withRecoveryJournal(
+    store,
+    preview,
+    async (state, save, signal) => {
       if (!operatorAction && !childAction) {
         const occurrence = await withNative(current, deps, (host) => host.occurrence(caller));
         if (
@@ -662,7 +669,10 @@ async function executeCodexDispatch(
         }
       }
       throw new Error('dispatch-action-invalid');
-    }, waitForLock)
+    },
+    waitForLock,
+  )
+    .then((step) => (typeof step === 'function' ? step() : step))
     .then(async (result) => {
       if (
         operatorRetire &&

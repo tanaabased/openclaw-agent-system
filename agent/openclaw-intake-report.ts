@@ -3,14 +3,14 @@ import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussio
 
 import { intakeRemediation, type IntakeState } from '../channels/github/intake/record-store.ts';
 import {
-  githubNotificationQuote,
   githubNotificationMarkdownCode as inlineCode,
   githubNotificationMarkdownText as text,
 } from '../channels/github/presentation/card.ts';
-import intakeAutomationNotice from '../channels/github/presentation/intake-automation-notice.ts';
+import { assignmentReport } from '../channels/github/presentation/assignment-report.ts';
+import type { AssignmentClaimState } from './tasks/dispatch/assignment-claim-store.ts';
 import { awaitingReassignment } from './tasks/retirement/assignment-retirement.ts';
 import { automationHash } from './automation-hash.ts';
-import pendingAssignments from './tasks/dispatch/dispatch-pending.ts';
+import pendingAssignments, { countOwnedElsewhere } from './tasks/dispatch/dispatch-pending.ts';
 import { dispatchStorageNotice } from './tasks/dispatch/dispatch-storage.ts';
 import dispatchCapacity from './tasks/dispatch/openclaw-capacity.ts';
 import type {
@@ -35,6 +35,8 @@ export interface IntakeObservation {
 export default function openclawIntakeReport(input: {
   state: OpenClawDispatchState;
   intake?: IntakeState;
+  claims?: AssignmentClaimState;
+  claimCountsUnavailable?: boolean;
   observation: IntakeObservation;
   slots: number;
   debug?: boolean;
@@ -91,8 +93,10 @@ export default function openclawIntakeReport(input: {
   );
   const capacity = dispatchCapacity(state, input.slots, state.issuePickup);
   const started = managing.filter((record) => record.intakeReportedAt === undefined).slice(0, 12);
-  const pending =
-    intake && observation.status === 'ready' ? pendingAssignments(state, intake).length : undefined;
+  const waiting =
+    intake && observation.status === 'ready' ? pendingAssignments(state, intake) : undefined;
+  const ownedElsewhere = waiting && countOwnedElsewhere(waiting, input.claims);
+  const pending = waiting && waiting.length - (ownedElsewhere ?? 0);
   const missingTargets = intake ? missingIssueRecoveryTargets(active, intake.records) : [];
   const failures = [
     ...missingTargets,
@@ -147,7 +151,7 @@ export default function openclawIntakeReport(input: {
   const fingerprintFacts = {
     problems,
     managing: managing.length,
-    pending: pending ?? null,
+    pending: waiting?.length ?? null,
     capacity,
   };
   const fingerprint = automationHash(fingerprintFacts);
@@ -156,29 +160,8 @@ export default function openclawIntakeReport(input: {
     started.length > 0 ||
     delivered.length > 0 ||
     (fingerprint !== state.intakeReport?.fingerprint &&
-      (Boolean(state.intakeReport) || problems.length > 0 || Boolean(pending)));
-  const automationNotice = intakeAutomationNotice(observation.code ?? '');
-  const title =
-    automationNotice && visibleFailures.length === 1
-      ? `${automationNotice.emoji} ${automationNotice.title}`
-      : visibleFailures.length
-        ? observation.status === 'blocked'
-          ? '⚠️ Intake needs attention'
-          : '⚠️ Intake checked — some items need attention'
-        : started.length
-          ? `📥 Intake complete — ${started.length} issue${started.length === 1 ? '' : 's'} started`
-          : delivered.length
-            ? `📥 Intake complete — ${delivered.length} feedback item${delivered.length === 1 ? '' : 's'} delivered to chats`
-            : recovered.length
-              ? recovered.some((problem) =>
-                  issues.some((record) => problem.startsWith(record.id + ':') && record.retirement),
-                )
-                ? '📥 Retirement blocker cleared'
-                : '📥 Intake resumed'
-              : retirementNotices.length
-                ? '📥 Intake checked — retirement in progress'
-                : '📥 Intake checked';
-  const lines = ['## ' + title.toUpperCase(), ''];
+      (Boolean(state.intakeReport) || problems.length > 0 || Boolean(waiting?.length)));
+  const lines: string[] = [];
   if (storage.level !== 'normal' || recovered.some((entry) => entry.startsWith('storage:')))
     lines.push(
       storage.message,
@@ -223,15 +206,7 @@ export default function openclawIntakeReport(input: {
       );
       continue;
     }
-    const notice = intakeAutomationNotice(failure.code);
-    if (failure.id === 'intake' && notice) {
-      lines.push(
-        `- **What happened:** ${notice.summary}`,
-        `- **Next step:** ${notice.next}`,
-        `- **Technical detail:** ${inlineCode(failure.code)}`,
-      );
-      continue;
-    }
+    if (failure.id === 'intake') continue;
     const retiring = retirementNotices.find(({ record }) => record.id === failure.id);
     if (retiring) {
       lines.push(
@@ -243,11 +218,9 @@ export default function openclawIntakeReport(input: {
       );
       continue;
     }
-    const provider =
-      failure.id === 'intake'
-        ? intake?.blocker?.providerDiagnostic
-        : intake?.deferred?.find((entry) => 'deferred-' + entry.key === failure.id)
-            ?.providerDiagnostic;
+    const provider = intake?.deferred?.find(
+      (entry) => 'deferred-' + entry.key === failure.id,
+    )?.providerDiagnostic;
     if (provider)
       lines.push(
         `- **Provider:** ${text(provider.provider)} · ${inlineCode(provider.operation)}${provider.httpStatus ? ' · HTTP ' + provider.httpStatus : ''}`,
@@ -341,16 +314,6 @@ export default function openclawIntakeReport(input: {
         '.',
       '',
     );
-  lines.push(
-    `**Active:** ${managing.length} issues${pending === undefined ? '' : ` · **Pending:** ${pending}`}`,
-    `**Retirement pending:** ${retirementPending}`,
-    `**Awaiting reassignment:** ${retained.length}`,
-    `**Slots:** ${capacity.occupied}/${input.slots} occupied · ${capacity.available} available`,
-  );
-  if (pending && !capacity.available)
-    lines.push('Pending issues will start when a slot becomes available.');
-  if (observation.status === 'blocked')
-    lines.push('The check is incomplete; pending assignments are unknown.');
   return {
     changed,
     fingerprint,
@@ -358,6 +321,36 @@ export default function openclawIntakeReport(input: {
     delivered: delivered.map(({ record, event }) => ({ id: record.id, eventId: event.id })),
     started: started.map((record) => record.id),
     cleanupReported: retainedCheckouts.map((record) => record.id),
-    response: githubNotificationQuote(lines.join('\n')),
+    response: assignmentReport({
+      blocker:
+        observation.status === 'blocked'
+          ? {
+              code: observation.code ?? 'intake-check-incomplete',
+              providerDiagnostic:
+                intake?.blocker?.code === observation.code
+                  ? intake?.blocker?.providerDiagnostic
+                  : undefined,
+            }
+          : undefined,
+      problems: Boolean(visibleFailures.length),
+      started: started.length,
+      delivered: delivered.length,
+      recovered: recovered.length
+        ? recovered.some((problem) =>
+            issues.some((record) => problem.startsWith(record.id + ':') && record.retirement),
+          )
+          ? 'Retirement blocker cleared'
+          : 'Intake resumed'
+        : undefined,
+      retiring: Boolean(retirementNotices.length),
+      pending: input.claimCountsUnavailable ? undefined : pending,
+      ownedElsewhere,
+      active: managing.length,
+      retirementPending,
+      awaitingReassignment: retained.length,
+      slots: input.slots,
+      capacity,
+      lines,
+    }),
   };
 }

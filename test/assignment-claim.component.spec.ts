@@ -406,10 +406,35 @@ describe('agent/assignment-claim', () => {
     assert.equal(writes, 0);
   });
 
+  it('should refuse an unclaimed recovery when another claimant reserves during the lookup', async () => {
+    await stores[0]!.identity();
+    const lookup = async (...args: Parameters<typeof client.list>) => {
+      const observed = structuredClone(await client.list(...args));
+      await pass(0, 'competing');
+      return observed;
+    };
+    await assert.rejects(
+      recoverAssignmentClaim({
+        store: stores[0]!,
+        client: { ...client, list: lookup },
+        source,
+        predecessorReceipt: 'old-chat',
+        recoveryId: 'late-recovery',
+        operation: 'reserve',
+      }),
+      /claim-recovery-owner-unresolved/u,
+    );
+    assert.equal(
+      (await stores[0]!.read())?.claims[assignmentClaimKey(source)]?.firstPass,
+      'competing',
+    );
+  });
+
   it('should transfer only the exact accepted local claim and converge after reservation', async () => {
     await pass(0, 'first');
     await pass(0, 'second');
     await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'old-chat' });
+    const recoveryClient = { ...client };
     const recover = (
       operation: 'preview' | 'reserve' | 'accept',
       successorReceipt?: string,
@@ -417,7 +442,7 @@ describe('agent/assignment-claim', () => {
     ) =>
       recoverAssignmentClaim({
         store: stores[index]!,
-        client,
+        client: recoveryClient,
         source,
         predecessorReceipt: 'old-chat',
         recoveryId: 'exact-recovery',
@@ -425,8 +450,24 @@ describe('agent/assignment-claim', () => {
         successorReceipt,
       });
     const before = structuredClone(comments);
-    assert.ok(await recover('preview'));
+    const writer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    await writer.exclusive(async (state) => {
+      state.claims[assignmentClaimKey(source)]!.nativeReceipt = 'uncommitted-chat';
+      const preview = await recover('preview');
+      assert.equal(preview?.predecessorReceipt, 'old-chat');
+      assert.equal(
+        (await stores[0]!.read())?.claims[assignmentClaimKey(source)]!.recovery,
+        undefined,
+      );
+    });
     await assert.rejects(recover('reserve', undefined, 1), /claim-recovery-owner-unresolved/);
+    const list = client.list;
+    recoveryClient.list = async (...args) => {
+      await writer.exclusive(async (_state, save) => {
+        await save();
+      });
+      return list(...args);
+    };
     await recover('reserve');
     await recover('reserve');
     assert.equal((await pass(0, 'third')).code, 'claim-recovery-reserved');

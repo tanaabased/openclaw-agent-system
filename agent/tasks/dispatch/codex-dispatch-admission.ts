@@ -28,6 +28,7 @@ import {
 } from './codex-dispatch-context.ts';
 import {
   assertDispatchProjectInventory,
+  configuredDispatchProjectPath,
   dispatchGit,
   resolveDispatchProject,
   verifyDispatchWorktree,
@@ -579,14 +580,33 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
   }
   return prepareIssueProject(input, record, intake, tx);
 }
+// These fields select the assignment, its checkout and the preparation already retained for it.
+function preparationIdentity(record: DispatchRecord) {
+  return automationHash([
+    record.issueKey,
+    record.sourceThreadId,
+    record.createdAt,
+    record.intakeId,
+    record.manualIssue,
+    record.adoptedPullRequest,
+    record.claimId,
+    record.claimPass,
+    record.claimAccepted,
+    record.creationFailure,
+    record.manifestDigest,
+    record.project,
+    record.repositoryPreparation,
+    record.preparationObservation,
+    record.blocker,
+  ]);
+}
 export async function prepareIssueProject(
   input: Record<string, unknown>,
   record: DispatchRecord,
   intake: IntakeRecord,
   tx: CodexDispatchTransaction,
 ) {
-  const { current, deps, state, activation, now, signal, save, fresh } = tx;
-  let repositoryPreparation = false;
+  const { current, deps, state, signal, save } = tx;
   assertDispatchProjectInventory(input.projects);
   try {
     if (!record.manualIssue && !('initiation' in intake)) {
@@ -599,9 +619,82 @@ export async function prepareIssueProject(
       record.intakeId = intake.id;
       await save();
     }
-    const { client, repo } = await revalidateDispatchAssignment(current, intake, deps, signal);
+    const { client } = await revalidateDispatchAssignment(current, intake, deps, signal);
     const waiting = await selectClaim(record, intake, client, tx);
     if (waiting) return waiting;
+    await save();
+    const generation = state.resetGeneration;
+    const occurrence = tx.operatorInput ? undefined : state.run;
+    const turnId = tx.operatorInput?.turnId ?? state.run!.id;
+    const expected = preparationIdentity(record);
+    const journal = current.journal;
+    return () => {
+      let committed = expected;
+      const verify = (live: typeof state) => {
+        if (generation !== live.resetGeneration)
+          throw new Error('notification-reset-stale-operation');
+        const owner = live.records.find((entry) => entry.id === record.id);
+        if (
+          !owner ||
+          owner.reset ||
+          !unpreparedDispatch(owner) ||
+          preparationIdentity(owner) !== committed ||
+          (occurrence &&
+            (!live.run ||
+              (live.run.automationId === occurrence.automationId && live.run.id !== occurrence.id)))
+        )
+          throw new Error('dispatch-preparation-stale');
+        return owner;
+      };
+      return journal.transaction(
+        async (live, checkpoint, operationSignal) => {
+          const owner = verify(live);
+          const fresh = async () => {
+            await tx.fresh();
+            const latest = await journal.read();
+            verify(latest);
+            if (occurrence && latest.run?.automationId !== occurrence.automationId) {
+              const active = await withNative(current, deps, (host) => host.occurrence(tx.caller));
+              if (active.id !== turnId || active.automationId !== occurrence.automationId)
+                throw new Error('dispatch-preparation-stale');
+            }
+          };
+          return resolveIssueProject(input, owner, intake, turnId, {
+            ...tx,
+            state: live,
+            signal: operationSignal,
+            fresh,
+            save: async () => {
+              await checkpoint();
+              committed = preparationIdentity(owner);
+            },
+          });
+        },
+        {
+          reconcile: (before, proposed, live) => {
+            verify(live);
+            // A setup failure may stop its own turn. Preserve a sibling coordinator's accounting.
+            if (live.run?.id !== turnId) proposed.run = before.run;
+          },
+        },
+      );
+    };
+  } catch (error) {
+    return failDispatch(record, error, tx);
+  }
+}
+async function resolveIssueProject(
+  input: Record<string, unknown>,
+  record: DispatchRecord,
+  intake: IntakeRecord,
+  turnId: string,
+  tx: CodexDispatchTransaction,
+) {
+  const { current, deps, activation, now, signal, save, fresh } = tx;
+  let repositoryPreparation = false;
+  try {
+    await fresh();
+    const { client, repo } = await revalidateDispatchAssignment(current, intake, deps, signal);
     repositoryPreparation = true;
     const configuration = current.manifest.git?.worktrees ?? {};
     const repositoryId = 'github-' + repo.databaseId;
@@ -611,11 +704,7 @@ export async function prepareIssueProject(
       gitWorktreeRepositoryDirectoryName(repositoryId).replace(/\.git$/u, ''),
       'codex-project',
     );
-    const explicitPath = Object.hasOwn(layout.localRepositories, repositoryId)
-      ? layout.localRepositories[repositoryId]
-      : layout.workingDirectory
-        ? join(layout.workingDirectory, repo.name)
-        : undefined;
+    const explicitPath = configuredDispatchProjectPath(layout, repositoryId, repo.name);
     const projectInput = {
       projects: input.projects,
       repository: repository(intake),
@@ -731,7 +820,7 @@ export async function prepareIssueProject(
     if (!record.manualIssue)
       record.preparationObservation = {
         sourceThreadId: activation.sourceThreadId,
-        turnId: tx.operatorInput?.turnId ?? state.run!.id,
+        turnId,
         intakeId: intake.id,
         at: now,
         digest: automationHash({
@@ -749,10 +838,7 @@ export async function prepareIssueProject(
           pluginData: tx.pluginData,
         },
         afterItemId: await withNative(current, deps, (native) =>
-          native.intakeBoundary(
-            activation.sourceThreadId,
-            tx.operatorInput?.turnId ?? state.run!.id,
-          ),
+          native.intakeBoundary(activation.sourceThreadId, turnId),
         ),
       };
     delete record.blocker;
@@ -760,6 +846,7 @@ export async function prepareIssueProject(
     await save();
     return dispatchRoutingRequired(record, current, true);
   } catch (error) {
+    if (code(error) === 'dispatch-preparation-stale') throw error;
     return failDispatch(
       record,
       repositoryPreparation ? repositoryPreparationFailure(error) : error,

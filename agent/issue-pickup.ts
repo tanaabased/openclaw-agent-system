@@ -137,7 +137,7 @@ export function pickupAuthority(
     receipts: [],
   };
 }
-/** called inside the native dispatch journal lock; model results never supply enrollment. */
+/** Native adapters supply enrollment and the appropriate discovery or assignment checkpoint. */
 export default async function issuePickup<R extends ManagedRecord>(tx: {
   runtime: 'codex' | 'openclaw';
   scope: string;

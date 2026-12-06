@@ -93,7 +93,7 @@ async function runCodexContinuationScoped(
   const continuationNative =
     deps.continuationNative ?? codexContinuationNative(connection!.request);
   const git = deps.git ?? dispatchGit;
-  let entered = false;
+  let started = false;
   const commitOptions = {
     ...codexCommit(
       current.policy?.policy.maxConcurrentItems,
@@ -104,7 +104,6 @@ async function runCodexContinuationScoped(
   };
   try {
     const response = await store.transaction(async (state, save, signal) => {
-      entered = true;
       if (retry) {
         const record = state.records.find((entry) => entry.id === input.id);
         if (!record) throw new Error('continuation-record-missing');
@@ -125,6 +124,7 @@ async function runCodexContinuationScoped(
         state.continuationRun.actions++;
         await save();
       }
+      started = true;
       const admissions = managedIssueState(await current.store.read(), state.records);
       const context: CodexWorkContext = {
         records: state.records,
@@ -287,7 +287,7 @@ async function runCodexContinuationScoped(
   } catch (error) {
     const failure = workflowFailure(error, 'continuation-operation-failed');
     if (
-      !entered &&
+      !started &&
       ['next', 'reconcile'].includes(input.action) &&
       failure.code === 'private-state-file-lock-busy'
     )

@@ -1,3 +1,4 @@
+import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import itemReadFailure from '../provider/item-read-failure.ts';
 import repositoryScope, { type RepositoryScopeDecision } from '../repository-scope.ts';
 import authorizeProjectAssignment, {
@@ -47,6 +48,7 @@ interface AssignmentScanResult {
   status: 'ready' | 'blocked';
   changed: boolean;
   code?: string;
+  providerDiagnostic?: ProviderDiagnostic;
   recovered?: boolean;
   admitted?: number;
   baselineAt?: number;
@@ -87,7 +89,14 @@ export default async function scanAssignments(
         'intake-assignment-history-incomplete',
       ].includes(previous.blocker.code)
     ) {
-      const result = { status: 'blocked' as const, changed: false, code: previous.blocker.code };
+      const result = {
+        status: 'blocked' as const,
+        changed: false,
+        code: previous.blocker.code,
+        ...(previous.blocker.providerDiagnostic && {
+          providerDiagnostic: previous.blocker.providerDiagnostic,
+        }),
+      };
       return result;
     }
     const budget = input.budget ?? new DiscoveryBudget(20000);
@@ -495,6 +504,7 @@ export default async function scanAssignments(
           status: 'blocked' as const,
           code,
           changed,
+          ...(diagnostic && { providerDiagnostic: diagnostic }),
           diagnostic: {
             phase: budget.operation,
             elapsedMs: Math.max(0, budget.clock() - started),

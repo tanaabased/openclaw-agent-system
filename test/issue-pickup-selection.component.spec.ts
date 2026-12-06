@@ -29,6 +29,7 @@ import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import type OpenClawDispatchStore from '../agent/tasks/dispatch/openclaw-dispatch-state.ts';
 import OpenClawIntake from '../agent/openclaw-intake.ts';
 import { issuePickupPolicyDigest } from '../agent/issue-pickup-authority.ts';
+import { pickupIssueKey } from '../agent/issue-pickup-capacity.ts';
 import type { PickupInput } from '../agent/issue-pickup.ts';
 import type { IntakeRecord } from '../channels/github/intake/record-store.ts';
 import parseAgentManifest from '../manifest/parse.ts';
@@ -71,9 +72,10 @@ describe('issue pickup selection through native journals', () => {
     await bindInstanceStore(sqliteInstallation).identity();
     const enrollmentStore = await bindPickupStore(sqliteInstallation, 'receiver');
     const caller = { current: true };
-    const connectionFailure: { error?: Error } = {};
+    const connection: { error?: Error; beforeConnect?: () => Promise<void> } = {};
     const connect = async () => {
-      if (connectionFailure.error) throw connectionFailure.error;
+      await connection.beforeConnect?.();
+      if (connection.error) throw connection.error;
       return f.client;
     };
     const tick = { id: 'pickup-turn-1' };
@@ -150,6 +152,7 @@ describe('issue pickup selection through native journals', () => {
     const manifest = parsed.manifest;
     f.clock.now = baseline;
     let pickup: (input?: PickupInput) => ReturnType<typeof runCodexIssuePickup>;
+    let enroll: () => ReturnType<typeof prepareCodexPickupEnrollment>;
     let inspect: () => Promise<Array<{ code: string; status: string }>>;
     let scan: () => Promise<unknown>;
     let read: () => Promise<IntakeRecord[]>;
@@ -183,7 +186,8 @@ describe('issue pickup selection through native journals', () => {
       const selected = await selectCodexTaskContext(data, deps);
       scope = selected.store.location.scope;
       journal = selected.journal;
-      const enrollment = await prepareCodexPickupEnrollment(data, deps);
+      enroll = () => prepareCodexPickupEnrollment(data, deps);
+      const enrollment = await enroll();
       await enrollmentStore.activate(enrollment.enrollment.id, occurrence.nativeId);
       Object.assign(f.authority.enrollment, enrollment.enrollment);
       pickup = (input = {}) =>
@@ -225,7 +229,8 @@ describe('issue pickup selection through native journals', () => {
       const selected = await intake.select(manifest, workspace);
       scope = selected.store.location.scope;
       journal = selected.dispatch(data);
-      const enrollment = await intake.preparePickup(manifest, workspace);
+      enroll = () => intake.preparePickup(manifest, workspace);
+      const enrollment = await enroll();
       await enrollmentStore.activate(enrollment.enrollment.id, occurrence.nativeId);
       Object.assign(f.authority.enrollment, enrollment.enrollment);
       pickup = (input = {}) => intake.pickup(manifest, workspace, input, 'UTC', occurrence);
@@ -259,6 +264,7 @@ describe('issue pickup selection through native journals', () => {
     };
     return {
       ...f,
+      enroll,
       pickup,
       inspect,
       scan,
@@ -272,7 +278,7 @@ describe('issue pickup selection through native journals', () => {
       sqliteInstallation,
       configure,
       enrollmentStore,
-      connectionFailure,
+      connection,
     };
   }
 
@@ -301,6 +307,179 @@ describe('issue pickup selection through native journals', () => {
   });
 
   for (const runtime of ['codex', 'openclaw'] as const) {
+    it(`should let assignment bookkeeping finish during a pickup candidate search through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const checked = { at: f.clock.now, digest: 'b'.repeat(64) };
+      const discover = f.client.discoverProject;
+      f.client.discoverProject = async (...args) => {
+        await f.journal.exclusive(async (state, save) => {
+          state.checked = checked;
+          await save();
+        }, false);
+        return discover(...args);
+      };
+      const selection = await f.select();
+      assert.deepEqual((await f.journal.read()).checked, checked);
+      assert.equal((await f.pickup({ selection })).status, 'assigned');
+      assert.equal(f.effects.writes, 1);
+    });
+
+    it(`should discard candidate evidence from before a reset through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const read = f.client.projectCandidate;
+      f.client.projectCandidate = async (...args) => {
+        await f.journal.reset('after-candidate-read');
+        return read(...args);
+      };
+      await assert.rejects(f.pickup(), /notification-reset-stale-operation/);
+      const state = await f.journal.read();
+      assert.equal(state.resetGeneration, 'after-candidate-read');
+      assert.deepEqual(state.issuePickup?.operations, []);
+      assert.equal(f.effects.writes, 0);
+    });
+
+    it(`should continue pickup when intake admits an unrelated issue without reserving capacity through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const read = f.client.projectCandidate;
+      const unrelatedId = 'a'.repeat(64);
+      f.client.projectCandidate = async (...args) => {
+        const observation = await read(...args);
+        f.client.projectCandidate = read;
+        await f.journal.exclusive(async (state, save) => {
+          state.records.push({
+            id: unrelatedId,
+            intakeId: unrelatedId,
+            issueKey: pickupIssueKey(state.issuePickup!, 'other-issue-node', f.repository.nodeId),
+            sourceThreadId: 'assignment-thread',
+            createdAt: f.clock.now,
+            manifestDigest: 'manifest',
+          });
+          await save();
+        }, false);
+        return observation;
+      };
+      const selection = await f.select();
+      assert.ok((await f.journal.read()).records.some((record) => record.id === unrelatedId));
+      assert.equal((await f.pickup({ selection })).status, 'assigned');
+      assert.equal(f.effects.writes, 1);
+    });
+
+    it(`should recheck a candidate claimed by intake during discovery through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const read = f.client.projectCandidate;
+      f.client.projectCandidate = async (...args) => {
+        const observation = await read(...args);
+        f.client.projectCandidate = read;
+        await f.journal.exclusive(async (state, save) => {
+          state.records.push({
+            id: 'a'.repeat(64),
+            intakeId: 'a'.repeat(64),
+            issueKey: pickupIssueKey(state.issuePickup!, f.item.nodeId, f.repository.nodeId),
+            sourceThreadId: 'assignment-thread',
+            createdAt: f.clock.now,
+            manifestDigest: 'manifest',
+          });
+          await save();
+        }, false);
+        return observation;
+      };
+      await assert.rejects(f.pickup(), /private-state-snapshot-conflict/);
+      assert.equal((await f.pickup()).status, 'empty');
+      assert.equal(f.effects.writes, 0);
+    });
+
+    it(`should withhold a retained selection reset while reconnecting through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      await f.select();
+      f.connection.beforeConnect = () => f.journal.reset('before-material');
+      await assert.rejects(f.pickup(), /notification-reset-stale-operation/);
+      assert.deepEqual((await f.journal.read()).issuePickup?.operations, []);
+      assert.equal(f.effects.writes, 0);
+    });
+
+    it(`should preserve an assignment completed during an older candidate lookup through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const read = f.client.projectCandidate;
+      f.client.projectCandidate = async (...args) => {
+        const observation = await read(...args);
+        f.client.projectCandidate = read;
+        assert.equal((await f.pickup({ selection: await f.select() })).status, 'assigned');
+        return observation;
+      };
+      await assert.rejects(f.pickup(), /private-state-snapshot-conflict/);
+      const pickup = (await f.journal.read()).issuePickup!;
+      assert.equal(pickup.operations.length, 1);
+      assert.equal(pickup.operations[0]?.receipt?.issueNodeId, f.item.nodeId);
+      assert.equal(pickup.charges?.length, 1);
+      assert.equal(f.effects.writes, 1);
+    });
+
+    it(`should admit a journal write while resolving a pickup repository through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const repository = f.client.getRepository;
+      f.client.getRepository = async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return repository(...args);
+      };
+
+      const enrollment = f.enroll();
+      const checked = { at: f.clock.now, digest: 'a'.repeat(64) };
+      try {
+        await Promise.race([entered.promise, enrollment.then(() => assert.fail('lookup skipped'))]);
+        await f.journal.exclusive(async (state, save) => {
+          state.checked = checked;
+          await save();
+        }, false);
+      } finally {
+        release.resolve();
+        await enrollment;
+      }
+      assert.deepEqual((await f.journal.read()).checked, checked);
+      assert.equal((await enrollment).nativeId, 'pickup-job');
+    });
+
+    it(`should preserve a newer enrollment when an older milestone lookup finishes through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      await f.select();
+      const milestone = f.client.getMilestone!;
+      f.client.getMilestone = async (...args) => {
+        const old = { ...(await milestone(...args))!, nodeId: 'M_old_lookup' };
+        f.client.getMilestone = async () => ({ ...old, nodeId: 'M_winner' });
+        const winner = await f.enroll();
+        assert.equal(winner.enrollment.milestoneNodeId, 'M_winner');
+        return old;
+      };
+      await assert.rejects(f.enroll(), /issue-pickup-enrollment-changed/);
+      const [saved] = (await f.enrollmentStore.read()).records;
+      assert.equal(saved?.enrollment.milestoneNodeId, 'M_winner');
+      assert.equal(saved?.nativeId, 'pickup-job');
+      assert.deepEqual((await f.journal.read()).issuePickup?.enrollment, saved.enrollment);
+    });
+
+    for (const change of ['reset', 'rotation'] as const) {
+      it(`should reject pickup enrollment after ${change} during a lookup through ${runtime}`, async () => {
+        const f = await fixture(runtime);
+        const before = (await f.enrollmentStore.read()).records;
+        const milestone = f.client.getMilestone!;
+        f.client.getMilestone = async (...args) => {
+          if (change === 'reset') await f.journal.reset('new-generation');
+          else await f.enrollmentStore.instance.rotate(before[0]!.instanceId);
+          return { ...(await milestone(...args))!, nodeId: 'M_stale' };
+        };
+        await assert.rejects(
+          f.enroll(),
+          change === 'reset'
+            ? /notification-reset-stale-operation/
+            : /issue-pickup-enrollment-changed/,
+        );
+        assert.deepEqual((await f.enrollmentStore.read()).records, before);
+        assert.equal((await f.journal.read()).issuePickup, undefined);
+      });
+    }
+
     it(`should reopen the active sqlite enrollment and reuse its native schedule through ${runtime}`, async () => {
       const f = await fixture(runtime);
       const reopened = await bindPickupStore(f.sqliteInstallation, 'receiver');
@@ -316,13 +495,13 @@ describe('issue pickup selection through native journals', () => {
       const f = await fixture(runtime);
       const before = (await f.enrollmentStore.read()).records;
       f.milestone.state = 'closed';
-      f.connectionFailure.error = Error('inspection must not connect or scan');
+      f.connection.error = Error('inspection must not connect or scan');
       assert.ok(
         (await f.inspect()).some(
           (entry) => entry.code === 'issue-pickup-ready' && entry.status === 'healthy',
         ),
       );
-      delete f.connectionFailure.error;
+      delete f.connection.error;
       let result = await f.pickup();
       assert.equal(result.status, 'empty');
       assert.match(result.response, /⚠️.*NO ELIGIBLE ISSUES/);
@@ -777,7 +956,7 @@ describe('issue pickup selection through native journals', () => {
         httpStatus: 401,
         providerMessage: 'Bad credentials',
       });
-      f.connectionFailure.error = new GitHubWorkEventClientError(
+      f.connection.error = new GitHubWorkEventClientError(
         'github-client-unavailable',
         'Bad credentials',
         {},
@@ -789,10 +968,7 @@ describe('issue pickup selection through native journals', () => {
         assert.equal(error.code, 'github-client-unavailable');
         assert.equal(error.failure.status, 'error');
         assert.equal(error.failure.providerDiagnostic?.httpStatus, 401);
-        assert.match(
-          error.failure.response,
-          runtime === 'codex' ? /❌ SCAN BLOCKED/ : /❌.*ISSUE PICKUP/,
-        );
+        assert.match(error.failure.response, /❌ SCAN BLOCKED[\s\S]*Workflow:\*\* Issue pickup/);
         assert.match(error.failure.response, /github-client-unavailable/);
         assert.match(error.failure.response, /Bad credentials/);
         assert.match(error.failure.response, /Next/);

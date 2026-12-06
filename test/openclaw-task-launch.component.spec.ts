@@ -56,6 +56,7 @@ describe('agent/openclaw task-launch', () => {
       });
       let prHead = 'a'.repeat(40);
       let providerReads = 0;
+      let duringPreview: (() => Promise<void>) | undefined;
       fixtureState.service.dependencies.assessmentGit = async ({ argv }) =>
         argv.includes('--show-toplevel') ? fixtureState.root : prHead;
       fixtureState.service.dependencies.delivery = async () => ({
@@ -64,6 +65,7 @@ describe('agent/openclaw task-launch', () => {
           identity: fixtureState.fixture.client.identity,
           execute: async (argv) => {
             providerReads++;
+            await duringPreview?.();
             const data = argv.some((arg) => arg.includes('/pulls/'))
               ? {
                   nodeId: 'PR_7',
@@ -126,6 +128,11 @@ describe('agent/openclaw task-launch', () => {
         });
       }
       const unrelated = (await journal.read()).records[1]!;
+      duringPreview = () =>
+        journal.exclusive(async (state, save) => {
+          state.checked = { at: 1, digest: 'f'.repeat(64) };
+          await save();
+        }, false);
       const preview = await fixtureState.service.run(
         fixtureState.manifest,
         fixtureState.root,
@@ -133,6 +140,8 @@ describe('agent/openclaw task-launch', () => {
         action,
         true,
       );
+      duringPreview = undefined;
+      assert.equal((await journal.read()).checked?.at, 1);
       assert.equal(preview.status, 'recovery-available', JSON.stringify(preview));
       assert.ok('digest' in preview && typeof preview.digest === 'string');
       assert.deepEqual(await fixtureState.record(), predecessor);
@@ -454,6 +463,24 @@ describe('agent/openclaw task-launch', () => {
         1,
       );
       assert.equal(fixtureState.calls.filter((call) => call.method === 'chat.send').length, 1);
+      const { journal } = await fixtureState.service.scope(
+        fixtureState.manifest,
+        fixtureState.root,
+      );
+      const credential = fixtureState.service.dependencies.credential;
+      const use = credential.use.bind(credential);
+      credential.use = (authority, callback) =>
+        use(authority, (request) =>
+          callback(async (...args) => {
+            if (args[0] === 'sessions.describe' && args[1].key === retained.threadId) {
+              await journal.exclusive(async (state, save) => {
+                state.records[0]!.lifecycleCheckedAt = 453;
+                await save();
+              }, false);
+            }
+            return request(...args);
+          }),
+        );
       const reused = await fixtureState.service.run(
         fixtureState.manifest,
         fixtureState.root,
@@ -462,6 +489,8 @@ describe('agent/openclaw task-launch', () => {
         true,
       );
       assert.equal(reused.status, 'existing');
+      assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 453);
+      credential.use = use;
       assert.equal(
         fixtureState.calls.filter((call) => call.method === 'sessions.create').length,
         1,

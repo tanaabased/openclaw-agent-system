@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import withoutDispatchObservationTimes from '../dispatch/dispatch-observation-times.ts';
+import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
 import { resolve } from 'node:path';
 import { Type } from 'typebox';
@@ -17,7 +20,7 @@ import type { CodexDispatchDependencies } from '../dispatch/codex-dispatch-conte
 import { codexDispatchNative } from '../dispatch/codex-dispatch-native.ts';
 import unsubmittedNativeRequest from '../dispatch/codex-dispatch-unsubmitted.ts';
 import { codexNativeHandoff } from '../dispatch/codex-dispatch-handoff.ts';
-import { type DispatchRecord } from '../dispatch/codex-dispatch-state.ts';
+import { type DispatchState, type DispatchRecord } from '../dispatch/codex-dispatch-state.ts';
 import type { FeedbackEvent } from './codex-feedback-state.ts';
 import authorizeCodexFeedback from './codex-feedback-authority.ts';
 import connectCodexFeedback from './codex-feedback-client.ts';
@@ -188,9 +191,9 @@ async function runCodexFeedbackScoped(
       if (fresh.sourceThreadId !== activation!.sourceThreadId)
         throw new Error('feedback-schedule-owner-changed');
     }
-    const response = await store.exclusive(async (state, save, signal) => {
-      if (applyFeedbackScans(state.records, scans)) await save();
-      if (input.action === 'next') {
+    if (input.action === 'next')
+      await store.exclusive(async (state, save) => {
+        if (applyFeedbackScans(state.records, scans)) await save();
         let policyObserved = false;
         for (const record of state.records) {
           if (!ownsFeedback(record) || record.supersededBy || record.reset || !record.feedback)
@@ -208,24 +211,42 @@ async function runCodexFeedbackScoped(
             observedAt !== record.feedback.admission?.observedAt;
         }
         if (policyObserved) await save();
-      }
-      if (snapshot && occurrence && workflow === 'issue-assignment') {
-        const cycleAt = state.discoveryCycleAt ?? scanTime;
-        const owners = state.records.filter(
-          (r) => ownsFeedback(r) && !r.supersededBy && !r.retirement && !r.reset && r.threadId,
-        );
-        if (
-          owners.some(
-            (r) =>
-              (r.feedback?.scannedTime ?? 0) < cycleAt ||
-              r.feedback?.discoveryPending ||
-              Object.keys(r.feedback?.discovery ?? {}).length,
+        if (snapshot && occurrence && workflow === 'issue-assignment') {
+          const cycleAt = state.discoveryCycleAt ?? scanTime;
+          const owners = state.records.filter(
+            (r) => ownsFeedback(r) && !r.supersededBy && !r.retirement && !r.reset && r.threadId,
+          );
+          if (
+            owners.some(
+              (r) =>
+                (r.feedback?.scannedTime ?? 0) < cycleAt ||
+                r.feedback?.discoveryPending ||
+                Object.keys(r.feedback?.discovery ?? {}).length,
+            )
           )
-        )
-          state.discoveryCycleAt = cycleAt;
-        else delete state.discoveryCycleAt;
-        await save();
-      }
+            state.discoveryCycleAt = cycleAt;
+          else delete state.discoveryCycleAt;
+          await save();
+        }
+      }, false);
+    let selectedOwner: string | undefined;
+    const ownerSnapshot = (state: DispatchState) => {
+      const owner = state.records.find((record) => record.id === selectedOwner);
+      if (!owner) return;
+      return {
+        ...withoutDispatchObservationTimes(owner),
+        feedback: owner.feedback && {
+          ...owner.feedback,
+          events: owner.feedback.events.map((event) => ({ ...event, intakeReportedAt: undefined })),
+        },
+      };
+    };
+    const peerChecks: Array<(records: DispatchRecord[]) => boolean> = [];
+    const processFeedback = async (
+      state: DispatchState,
+      save: () => Promise<void>,
+      signal: AbortSignal,
+    ) => {
       const intake = await current.store.read();
       if (!intake && workflow !== 'review-request') throw new Error('feedback-intake-missing');
       const now = (deps.now ?? Date.now)();
@@ -266,17 +287,19 @@ async function runCodexFeedbackScoped(
           throw new Error('feedback-turn-changed');
         if (receipt.status === 'mismatch') {
           const sender = attempt.sourceThreadId ?? record.sourceThreadId;
-          const competing = state.records.some((other) =>
-            other.feedback?.events.some(
-              ({ attempt: candidate }) =>
-                candidate &&
-                candidate !== attempt &&
-                (candidate.sourceThreadId ?? other.sourceThreadId) === sender &&
-                candidate.sourceTurnId === attempt.sourceTurnId &&
-                candidate.request.threadId === attempt.request.threadId,
-            ),
-          );
-          if (competing || (attempt.turnId && attempt.turnId !== receipt.turnId))
+          const competing = (records: DispatchRecord[]) =>
+            records.some((other) =>
+              other.feedback?.events.some(
+                ({ id, attempt: candidate }) =>
+                  candidate &&
+                  (other.id !== record.id || id !== event.id) &&
+                  (candidate.sourceThreadId ?? other.sourceThreadId) === sender &&
+                  candidate.sourceTurnId === attempt.sourceTurnId &&
+                  candidate.request.threadId === attempt.request.threadId,
+              ),
+            );
+          peerChecks.push(competing);
+          if (competing(state.records) || (attempt.turnId && attempt.turnId !== receipt.turnId))
             return { status: 'pending' };
           if (input.action === 'next' || input.action === 'reconcile') {
             const { callId, requestDigest, turnId } = receipt;
@@ -341,6 +364,9 @@ async function runCodexFeedbackScoped(
             : [feedback.events.find((event) => event.id === input.eventId)];
         // An uncertain receipt belongs to that input; it cannot hold a different comment.
         for (const event of events) {
+          if (!state.records.includes(record) || record.reset || record.supersededBy) continue;
+          selectedOwner = record.id;
+          peerChecks.length = 0;
           let sourcePresentation: string | undefined;
           try {
             if (event?.mismatchAcknowledgment)
@@ -410,22 +436,24 @@ async function runCodexFeedbackScoped(
               throw new Error('feedback-owner-caller-required');
             const source = JSON.parse(event.source) as GitHubCanonicalFeedback;
             if (!event.attempt && event.itemType === 'pull-request') {
-              const competingRole = state.records.some((other) => {
-                if (
-                  other.reset ||
-                  other.retirement ||
-                  other.supersededBy ||
-                  !other.threadId ||
-                  Boolean(other.reviewAdmission) === Boolean(record.reviewAdmission)
-                )
-                  return false;
-                return (
-                  other.reviewAdmission?.issue.nodeId === event.nodeId ||
-                  taskPullRequest(other)?.pullRequestNodeId === event.nodeId ||
-                  taskAdmission(other, intake?.records ?? [])?.issue.nodeId === event.nodeId
-                );
-              });
-              if (competingRole) {
+              const competingRole = (records: DispatchRecord[]) =>
+                records.some((other) => {
+                  if (
+                    other.reset ||
+                    other.retirement ||
+                    other.supersededBy ||
+                    !other.threadId ||
+                    Boolean(other.reviewAdmission) === Boolean(record.reviewAdmission)
+                  )
+                    return false;
+                  return (
+                    other.reviewAdmission?.issue.nodeId === event.nodeId ||
+                    taskPullRequest(other)?.pullRequestNodeId === event.nodeId ||
+                    taskAdmission(other, intake?.records ?? [])?.issue.nodeId === event.nodeId
+                  );
+                });
+              peerChecks.push(competingRole);
+              if (competingRole(state.records)) {
                 // A reply to our inline finding belongs to the reviewer. An external formal
                 // review belongs to the author. A shared top-level mention selects neither.
                 const role = isReviewFeedback(source)
@@ -464,7 +492,7 @@ async function runCodexFeedbackScoped(
               });
             };
             await authorize();
-            delete event.policyHeld;
+            if (!input.material) delete event.policyHeld;
             const found = await native.find({
               sourceThreadId: record.sourceThreadId,
               prompt: record.request!.prompt,
@@ -515,6 +543,8 @@ async function runCodexFeedbackScoped(
                 assertCurrent: authorize,
                 save,
               });
+              // Authorization may await provider I/O after the attempt was saved. Recheck custody before handing it off.
+              await save();
               return {
                 status: 'feedback-prepared',
                 source: feedbackTarget(owner + '/' + name, event),
@@ -525,7 +555,7 @@ async function runCodexFeedbackScoped(
               };
             }
             {
-              return {
+              const response = {
                 ...feedbackInputContext({
                   runtime: 'codex',
                   event,
@@ -546,6 +576,8 @@ async function runCodexFeedbackScoped(
                 continuationRequest: { action: 'context' as const, id: record.id },
                 ...(record.worktree ? { project: { path: record.worktree } } : {}),
               };
+              await save();
+              return response;
             }
           } catch (error) {
             // A failed context read cannot undo confirmed native delivery.
@@ -561,7 +593,14 @@ async function runCodexFeedbackScoped(
                 reason: error.reason,
               };
             }
-            if (codexHostAccess(error)) throw error;
+            if (
+              codexHostAccess(error) ||
+              (error instanceof Error &&
+                [stateSnapshotConflictCode, 'notification-reset-stale-operation'].includes(
+                  error.message,
+                ))
+            )
+              throw error;
             const failure = workflowFailure(error, 'feedback-operation-failed');
             const { code } = failure;
             if (!failedEvent) feedback.code = code;
@@ -596,7 +635,16 @@ async function runCodexFeedbackScoped(
         }
       }
       return { status: 'idle' };
-    }, !['next', 'reconcile'].includes(input.action));
+    };
+    const response = await store.transaction(processFeedback, {
+      reconcile(before, _proposed, current) {
+        if (
+          !isDeepStrictEqual(ownerSnapshot(before), ownerSnapshot(current)) ||
+          peerChecks.some((check) => check(before.records) !== check(current.records))
+        )
+          throw new Error(stateSnapshotConflictCode);
+      },
+    });
     if (input.action === 'context' && response.status === 'verified')
       return feedbackContextMaterial(
         response,

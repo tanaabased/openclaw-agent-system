@@ -1,3 +1,4 @@
+import { intakeRemediation } from '../channels/github/intake/record-store.ts';
 import debugCard from '../channels/github/presentation/debug.ts';
 import retirementNotice from './tasks/retirement/retirement-notice.ts';
 import workflowRecovery from './tasks/workflow-recovery.ts';
@@ -31,7 +32,7 @@ const events: Record<Exclude<IssueNoticeEvent, 'failure'>, NoticeCopy> = {
   },
 };
 
-function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
+function failure(code: string, diagnostic?: ProviderDiagnostic, scan?: string): NoticeCopy {
   if (storageMigrationNotice(code))
     return {
       severity: 'warning',
@@ -361,6 +362,19 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       summary: 'Repository preparation stopped. Existing files have not been cleared for a retry.',
       next: 'Check the reported repository location and access. Preserve existing files while resolving the specific conflict.',
     };
+  if (scan)
+    return {
+      severity: 'error',
+      title: 'Scan blocked',
+      summary: `The ${scan.toLowerCase()} scan could not finish.`,
+      next: code.startsWith('intake-')
+        ? intakeRemediation(code)
+        : code.startsWith('automation-')
+          ? /sync|required|disabled|ownership/u.test(code)
+            ? 'Run Agent System Install to reconcile the automation.'
+            : 'Check the schedule and its execution health in Agent System Doctor before retrying.'
+          : 'Check the diagnostic before the next scan. Preserve pending work and any existing attempts.',
+    };
   return {
     severity: 'error',
     title: 'The issue workflow could not continue',
@@ -370,9 +384,9 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
 }
 
 /** classify user impact independently of polling status and never render raw errors. */
-export default function codexIssueNotice(input: {
+export default function workflowNotice(input: {
   event: IssueNoticeEvent;
-  scan?: string;
+  scan?: 'Issue assignments' | 'Issue pickup' | 'Review requests';
   changed: boolean;
   emoji?: string;
   code?: string;
@@ -391,7 +405,9 @@ export default function codexIssueNotice(input: {
     : undefined;
   const code = input.code && /^[a-z][a-z0-9-]{0,127}$/u.test(input.code) ? input.code : undefined;
   const reason =
-    input.event === 'failure' ? failure(code ?? 'unknown', diagnostic) : events[input.event];
+    input.event === 'failure'
+      ? failure(code ?? 'unknown', diagnostic, input.scan)
+      : events[input.event];
   const copy: NoticeCopy = input.scan
     ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
     : reason;

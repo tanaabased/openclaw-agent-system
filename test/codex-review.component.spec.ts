@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
@@ -49,6 +49,7 @@ describe('agent/tasks/review native first review', () => {
       threadId: 'review-coordinator',
       native: f.deps.native,
       git: f.deps.git,
+      readProjects: async () => [],
       activation: async () => ({
         threadId: 'review-coordinator',
         nativeId: 'native-intake',
@@ -140,6 +141,52 @@ describe('agent/tasks/review native first review', () => {
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
 
+  it('should preserve a retained review scan and its action count during native verification', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const review = await deps.native!.occurrence('review-coordinator');
+    await journal.observeIntake(async (state, save) => {
+      state.run = { ...review, actions: 4 };
+      await save();
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const activation = deps.activation!;
+    deps.activation = async (...args) => {
+      assert.equal(args[2], true);
+      entered.resolve();
+      await release.promise;
+      return activation(...args);
+    };
+    const scan = call('scan');
+    const attempt = {
+      ...review,
+      id: 'overlapping-assignment',
+      automationId: 'issue-assignments',
+    };
+    let concurrent: Promise<unknown> | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        scan.then(() => assert.fail('native verification was skipped')),
+      ]);
+      await assert.rejects(
+        journal.exclusive(async () => {}, false),
+        /private state file lock is busy/iu,
+      );
+      concurrent = journal.observeIntake(async (state, save) => {
+        assert.deepEqual(state.run, { ...review, actions: 4 });
+        await acceptCodexIntakeOccurrence(state, attempt, async () => {}, save);
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([scan, concurrent]);
+    }
+    const result = await scan;
+    assert.equal('admitted' in result && result.admitted, 1);
+    await concurrent;
+    assert.deepEqual((await journal.read()).run, { ...attempt, actions: 0 });
+  });
+
   it('should register issue assignments while a review request lookup is in flight', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const client = await deps.connect!(f.workspace, new AbortController().signal);
@@ -181,6 +228,68 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(state.run?.id, assignment.id);
     assert.equal(state.records.length, 1);
     assert.equal(state.records[0]?.reviewAdmission?.issue.number, 3);
+  });
+
+  it('should register assignments during the retirement lookup and keep the review on its own turn', async () => {
+    await call('scan');
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const review = await deps.native!.occurrence('review-coordinator');
+    const assignment = {
+      ...review,
+      automationId: 'issue-assignments',
+      id: 'concurrent-assignment',
+    };
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    const get = client.getRepository.bind(client);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    client.getRepository = async (...args) => {
+      started.resolve();
+      await resume.promise;
+      return get(...args);
+    };
+    ci.state = 'settled';
+    const next = call('next', { target });
+    try {
+      await Promise.race([
+        started.promise,
+        next.then(() => {
+          throw new Error('retirement lookup skipped');
+        }),
+      ]);
+      await journal.exclusive(
+        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        false,
+        'occurrence-registration',
+      );
+    } finally {
+      resume.resolve();
+      await next;
+    }
+    assert.equal((await next).status, 'routing-required');
+    const state = await journal.read();
+    assert.equal(state.run?.id, assignment.id);
+    assert.ok(state.records[0]?.lifecycleCheckedAt);
+    assert.equal(state.records[0]?.preparationObservation?.turnId, review.id);
+  });
+
+  it('should keep assignment progress written during a manual review lookup', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const getItem = client.getItem;
+    client.getItem = async (...args) => {
+      await journal.exclusive(async (state, save) => {
+        state.discoveryProgress = { pending: true, reported: false, sources: 2 };
+        await save();
+      }, false);
+      return getItem(...args);
+    };
+    deps.connect = async () => client;
+    assert.equal((await call('launch', { target }, 'operator')).status, 'admitted');
+    const state = await journal.read();
+    assert.equal(state.discoveryProgress?.sources, 2);
+    assert.equal(state.records[0]?.reviewAdmission?.origin.kind, 'operator');
   });
 
   it('should preserve a manual review admitted during discovery of the same pr', async () => {
@@ -267,6 +376,406 @@ describe('agent/tasks/review native first review', () => {
     });
   }
 
+  for (const race of [
+    'assignment progress',
+    'lifecycle refresh',
+    'replacement review turn',
+    'revision change',
+    'reset',
+  ] as const) {
+    it(`should handle ${race} during review ci polling`, async () => {
+      await call('scan');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const client = await deps.connect!(f.workspace, new AbortController().signal);
+      deps.connect = async () => client;
+      ci.state = 'settled';
+      let observed = 0;
+      client.getReviewCI = async () => {
+        observed++;
+        if (race === 'reset') await journal.reset('during-review-poll');
+        else
+          await journal.exclusive(async (state, save) => {
+            if (race === 'lifecycle refresh') state.records[0]!.lifecycleCheckedAt = 12345;
+            else if (race === 'revision change')
+              state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
+            else {
+              const automationId =
+                race === 'assignment progress' ? 'issue-assignments' : state.run!.automationId;
+              state.run = { ...state.run!, automationId, id: 'concurrent-turn', actions: 1 };
+            }
+            await save();
+          }, false);
+        return ci;
+      };
+      const next = call('next', { target });
+      if (race === 'lifecycle refresh') {
+        assert.equal((await next).status, 'routing-required');
+        assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+      } else if (race === 'assignment progress') {
+        assert.equal((await next).status, 'routing-required');
+        assert.equal((await journal.read()).run?.automationId, 'issue-assignments');
+      } else if (race === 'replacement review turn') {
+        await assert.rejects(next, /dispatch-occurrence-mismatch/u);
+        const after = await journal.read();
+        assert.equal(after.run?.id, 'concurrent-turn');
+        assert.equal(after.records[0]?.context, undefined);
+      } else {
+        await assert.rejects(
+          next,
+          race === 'reset' ? /notification-reset-stale-operation/u : /review-owner-changed/u,
+        );
+        const state = await journal.read();
+        if (race === 'reset') assert.equal(state.records.length, 0);
+        else {
+          assert.equal(state.records[0]!.reviewAdmission!.head, 'f'.repeat(40));
+          assert.equal(state.records[0]!.context, undefined);
+        }
+      }
+      assert.equal(observed, 1);
+    });
+  }
+
+  it('should discard a displaced review turn after an assignment registers', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    ci.state = 'settled';
+    await call('scan');
+    const review = await deps.native!.occurrence('review-coordinator');
+    let latest = review;
+    deps.native = { ...deps.native!, occurrence: async () => latest };
+    const get = client.getReviewRoutingContext.bind(client);
+    client.getReviewRoutingContext = async (...args) => {
+      latest = { ...review, id: 'new-review' };
+      for (const o of [
+        latest,
+        { ...review, id: 'assignment-c', automationId: 'issue-assignments' },
+      ])
+        await journal.exclusive(
+          (state, save) => acceptCodexIntakeOccurrence(state, o, async () => {}, save),
+          false,
+        );
+      return get(...args);
+    };
+    await assert.rejects(call('next', { target }), /dispatch-occurrence-mismatch/u);
+    const state = await journal.read();
+    assert.equal(state.run?.id, 'assignment-c');
+    assert.equal(state.records[0]!.preparationObservation, undefined);
+    assert.notEqual(latest.id, review.id);
+  });
+  it('should discard a receipt lookup if its reviewer retires during the read', async () => {
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    ci.state = 'settled';
+    await call('scan');
+    await call('next');
+    await call('prepare', {
+      target,
+      assessment: { complexity: 'medium', reason: 'Inspect the revision.' },
+    });
+    f.created();
+    await call('reconcile', { target });
+    await call(
+      'publish',
+      { draft: { event: 'COMMENT', body: 'Reviewed the change.', comments: [] } },
+      'issue-thread',
+    );
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const list = client.reviews.listReviews.bind(client.reviews);
+    client.reviews.listReviews = async (...args) => {
+      await journal.reset('replacement');
+      return list(...args);
+    };
+    await assert.rejects(
+      call('reconcile', {}, 'issue-thread'),
+      /notification-reset-stale-operation/u,
+    );
+    assert.equal(writes, 1);
+    assert.equal((await journal.read()).records.length, 0);
+  });
+
+  for (const changeOwner of [false, true]) {
+    it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
+      await call('scan');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const client = await deps.connect!(f.workspace, new AbortController().signal);
+      deps.connect = async () => client;
+      ci.state = 'settled';
+      const lookup = client.getReviewRoutingContext.bind(client);
+      client.getReviewRoutingContext = async (...args) => {
+        await journal.exclusive(async (state, save) => {
+          const record = state.records[0]!;
+          if (changeOwner) record.supersededBy = 'a'.repeat(64);
+          else record.lifecycleCheckedAt = 12345;
+          await save();
+        }, false);
+        return lookup(...args);
+      };
+      const result = call(changeOwner ? 'reconcile' : 'next', { target });
+      if (changeOwner) {
+        await assert.rejects(result, /review-owner-changed/u);
+        const saved = (await journal.read()).records[0]!;
+        assert.equal(saved.supersededBy, 'a'.repeat(64));
+        assert.equal(saved.context, undefined);
+      } else {
+        assert.equal((await result).status, 'routing-required');
+        assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+      }
+    });
+  }
+
+  for (const configuredExists of [true, false]) {
+    it(`should ${configuredExists ? 'prefer the configured clone over another saved clone' : 'prepare a projectless review when the configured clone is missing'}`, async () => {
+      const manifestPath = join(f.workspace, 'agent.yaml');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      const other = join(f.workspace, 'repo');
+      await mkdir(other, { mode: 0o700 });
+      const configured = configuredExists ? f.source : join(f.workspace, 'missing');
+      manifest.git = {
+        worktrees: {
+          repositories: {
+            local: { ['github-' + f.fixture.repository.databaseId]: configured },
+            'working-directory': f.workspace,
+          },
+        },
+      };
+      await writeFile(manifestPath, JSON.stringify(manifest));
+      const saved = {
+        projectId: 'configured-clone',
+        path: f.source,
+        projectKind: 'local',
+        hostId: 'local',
+        isGitRepository: true,
+      };
+      deps.readProjects = async () => [{ ...saved, projectId: 'other-clone', path: other }, saved];
+      ci.state = 'settled';
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      const prepared = await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+      });
+      assert.equal(prepared.status, 'prepared');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      assert.deepEqual(
+        (await journal.read()).records[0]!.request?.target,
+        configuredExists
+          ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
+          : { type: 'projectless' },
+      );
+    });
+  }
+
+  it('should prepare a projectless review when native project inventory is unavailable', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    ci.state = 'settled';
+    await call('scan');
+    assert.equal((await call('next', { target })).status, 'routing-required');
+    deps.readProjects = async () => {
+      await journal.exclusive(async () => {}, false);
+      return undefined;
+    };
+    const prepared = await call('prepare', {
+      target,
+      assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+    });
+    assert.equal(prepared.status, 'prepared');
+    assert.deepEqual((await journal.read()).records[0]!.request?.target, { type: 'projectless' });
+  });
+
+  it('should reserve scheduled review preparation before an overlapping assignment registers', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    ci.state = 'settled';
+    await call('scan');
+    assert.equal((await call('next', { target })).status, 'routing-required');
+    const before = (await journal.read()).run!;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const lookup = client.getReviewCI.bind(client);
+    client.getReviewCI = async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return lookup(...args);
+    };
+    const prepare = call('prepare', {
+      target,
+      assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+    });
+    const assignment = {
+      ...before,
+      id: 'overlapping-assignment',
+      automationId: 'issue-assignments',
+    };
+    let concurrent: Promise<unknown> | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        prepare.then(() => assert.fail('review readiness lookup was skipped')),
+      ]);
+      await assert.rejects(
+        journal.exclusive(async () => {}, false),
+        /private state file lock is busy/iu,
+      );
+      concurrent = journal.exclusive(async (state, save) => {
+        assert.deepEqual(state.run, { ...before, actions: before.actions + 1 });
+        assert.ok(state.records[0]!.request);
+        await acceptCodexIntakeOccurrence(state, assignment, async () => {}, save);
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([prepare, concurrent]);
+    }
+    assert.equal((await prepare).status, 'prepared');
+    await concurrent;
+    assert.deepEqual((await journal.read()).run, { ...assignment, actions: 0 });
+  });
+
+  for (const [match, expectedTarget] of [
+    ['unique', 'only the matching local project'],
+    ['missing', 'a projectless review when no project matches'],
+    ['ambiguous', 'a projectless review when multiple projects match'],
+  ] as const) {
+    it(`should prepare ${expectedTarget}`, async () => {
+      const unrelated = join(f.workspace, 'unrelated');
+      const subdirectory = join(f.source, 'subdirectory');
+      await mkdir(subdirectory);
+      await mkdir(unrelated);
+      await chmod(unrelated, 0o775);
+      const saved = {
+        path: f.source,
+        projectId: 'review-project',
+        projectKind: 'local',
+        hostId: 'local',
+        isGitRepository: true,
+      };
+      deps.readProjects = async () => [
+        { ...saved, path: unrelated, projectId: 'unrelated-project' },
+        { ...saved, path: subdirectory, projectId: 'nested-project' },
+        ...(match === 'missing' ? [] : [saved]),
+        ...(match === 'ambiguous' ? [{ ...saved, projectId: 'other-match' }] : []),
+      ];
+      const git = deps.git!;
+      deps.git = async (cwd, argv, signal) => {
+        assert.notEqual(argv[0], 'fetch');
+        assert.notEqual(cwd, unrelated);
+        // Git inherits the parent checkout's origin and top-level path here.
+        return git(cwd === subdirectory ? f.source : cwd, argv, signal);
+      };
+      ci.state = 'settled';
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      const prepared = await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review interacting concerns.' },
+      });
+      assert.equal(prepared.status, 'prepared');
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const record = (await journal.read()).records[0]!;
+      assert.deepEqual(
+        record.request?.target,
+        match === 'unique'
+          ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
+          : { type: 'projectless' },
+      );
+      assert.equal(record.project, undefined);
+      assert.equal(record.worktree, undefined);
+      f.created();
+      assert.equal((await call('reconcile', { target })).status, 'reconciled');
+    });
+  }
+
+  for (const change of [
+    'assignment progress',
+    'owner reconciliation',
+    'revision',
+    'reset',
+  ] as const) {
+    it(`should handle concurrent ${change} during reviewer context lookup`, async () => {
+      ci.state = 'settled';
+      await call('scan');
+      await call('next');
+      await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review the changes.' },
+      });
+      f.created();
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const native = deps.native!;
+      const mutate = async () => {
+        if (change === 'owner reconciliation') {
+          const result = await codexReview(
+            f.pluginData,
+            { action: 'review', operation: 'reconcile', target },
+            { ...deps, native },
+          );
+          assert.equal(result.status, 'reconciled');
+          return;
+        }
+        if (change === 'reset') return journal.reset('during-context');
+        await journal.exclusive(async (state, save) => {
+          if (change === 'revision') state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
+          else state.discoveryProgress = { pending: true, reported: false, sources: 2 };
+          await save();
+        }, false);
+      };
+      const find = deps.native!.find;
+      deps.native = {
+        ...deps.native!,
+        find: async (input) => {
+          await mutate();
+          return find(input);
+        },
+      };
+      const context = call('context', {}, 'issue-thread');
+      if (change === 'owner reconciliation') {
+        assert.equal((await context).status, 'verified');
+        assert.equal((await journal.read()).records[0]?.threadId, 'issue-thread');
+      } else if (change === 'assignment progress') {
+        const result = await context;
+        assert.equal(result.status, 'verified');
+        assert.equal((await journal.read()).discoveryProgress?.sources, 2);
+      } else {
+        await assert.rejects(
+          context,
+          change === 'reset' ? /notification-reset-stale-operation/u : /review-owner-changed/u,
+        );
+        const state = await journal.read();
+        if (change === 'reset') assert.equal(state.records.length, 0);
+        else assert.equal(state.records[0]!.reviewAdmission!.head, 'f'.repeat(40));
+      }
+    });
+  }
+
+  it('should preserve a competing publication that finishes during the readiness lookup', async () => {
+    ci.state = 'settled';
+    await call('scan');
+    await call('next');
+    await call('prepare', {
+      target,
+      assessment: { complexity: 'medium', reason: 'Review the changes.' },
+    });
+    f.created();
+    await call('reconcile', { target });
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    const publish = (body: string) =>
+      call('publish', { draft: { event: 'COMMENT', body, comments: [] } }, 'issue-thread');
+    const getCI = client.getReviewCI;
+    client.getReviewCI = async (...args) => {
+      client.getReviewCI = getCI;
+      assert.equal((await publish('The competing review.')).status, 'published');
+      return getCI(...args);
+    };
+    await assert.rejects(publish('The original review.'), /review-owner-changed/u);
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const publication = (await journal.read()).records[0]?.reviewPublication;
+    assert.equal(writes, 1);
+    assert.equal(publication?.draft.body, 'The competing review.');
+    assert.equal(publication?.receipt?.databaseId, 81);
+  });
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');
@@ -338,6 +847,27 @@ describe('agent/tasks/review native first review', () => {
     f.created();
     await call('reconcile', { target });
   }
+
+  it('should defer an idle reviewer handoff when its native turn changes during ci polling', async () => {
+    await start();
+    Object.assign(f.native!, { status: 'idle', turnEnded: true });
+    ci.changeFingerprint = 'new-evidence';
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    client.getReviewCI = async () => {
+      await journal.exclusive(async (state, save) => {
+        state.discoveryProgress = { pending: true, reported: false, sources: 1 };
+        await save();
+      }, false);
+      Object.assign(f.native!, { status: 'active', turnEnded: false, turnId: 'operator-turn' });
+      return ci;
+    };
+    assert.equal((await call('next')).status, 'unchanged');
+    const after = await journal.read();
+    assert.equal(after.discoveryProgress?.sources, 1);
+    assert.equal(after.records[0]?.reviewInput, undefined);
+  });
 
   it('should upgrade an unchanged saved observation and revisit a new head with identical checks', async () => {
     ci.changeFingerprint = 'no-checks';

@@ -184,7 +184,7 @@ plugin_root=$(jq -r .cachePath "$root/cache.json")
 runtime="$plugin_root/dist/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"codex-host-access-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-failure-data" \
-  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`codex-host-access-required`") and contains("native host approval"))'
+  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("❌ SCAN BLOCKED") and contains("Issue assignments") and contains("\u0060codex-host-access-required\u0060") and contains("native host approval"))'
 test ! -e "$root/uncreated-failure-data"
 
 # should distinguish a required automation update from first-time setup in the packaged failure response
@@ -193,10 +193,10 @@ plugin_root=$(jq -r .cachePath "$root/cache.json")
 runtime="$plugin_root/dist/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"intake-automation-update-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-update-data" \
-  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`intake-automation-update-required`") and contains("New intake is paused") and contains("Install to apply the update"))'
+  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("❌ SCAN BLOCKED") and contains("\u0060intake-automation-update-required\u0060") and contains("New intake is paused") and contains("Install to apply the update"))'
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"intake-activation-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-update-data" \
-  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`intake-activation-required`") and contains("has not been activated") and contains("Install to activate intake"))'
+  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("❌ SCAN BLOCKED") and contains("\u0060intake-activation-required\u0060") and contains("has not been activated") and contains("Install to activate intake"))'
 test ! -e "$root/uncreated-update-data"
 
 # should format a packaged quiet heartbeat without activating intake or changing its state

@@ -1,3 +1,4 @@
+import withLifecycleJournal, { type LifecycleJournal } from './assignment-lifecycle-journal.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import reviewPolicy from '../review/review-policy.ts';
 import { lstat } from 'node:fs/promises';
@@ -136,7 +137,12 @@ export default async function reconcileOpenClawLifecycle(input: {
       observed && { ...observed, idle: observed.idle && record.threadId !== input.activeSessionKey }
     );
   };
-  const reconcile = async (state: OpenClawDispatchState, save: () => Promise<void>) => {
+  const reconcile = async (
+    state: OpenClawDispatchState,
+    save: () => Promise<void>,
+    _signal: AbortSignal,
+    journal: LifecycleJournal,
+  ) => {
     // older retirements retained patch failures before archive requests had their own receipt.
     const archiveHolds = new Map(
       state.records.flatMap((record) => {
@@ -155,6 +161,7 @@ export default async function reconcileOpenClawLifecycle(input: {
     if (input.targetId && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
       throw new Error('dispatch-retire-target-mismatch');
     await reconcileAssignmentLifecycle({
+      journal,
       workflow: input.reviewOwner ? 'review-request' : 'issue-assignment',
       configuration,
       configurationDiagnostic: cleanupConfigurationDiagnostic(
@@ -675,10 +682,5 @@ export default async function reconcileOpenClawLifecycle(input: {
         retirement: target.retirement,
       };
   };
-  return current.journal.exclusive(
-    reconcile,
-    true,
-    'dispatch-reconcile',
-    input.budget?.signal ?? authority.signal,
-  );
+  return withLifecycleJournal(current.journal, reconcile, input.budget?.signal ?? authority.signal);
 }

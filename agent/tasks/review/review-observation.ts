@@ -3,6 +3,7 @@ import { githubIdentityMatches } from '../../../channels/github/provider/work-it
 import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
+import type DiscoveryBudget from '../../discovery-budget.ts';
 import type { ReviewAdmission } from './review-admission.ts';
 
 /** live provider facts decide readiness; a saved CI result never authorizes publication. */
@@ -13,14 +14,19 @@ export default async function observeReview(
   },
   policy: GitHubNotificationPolicy,
   retained = false,
+  budget?: DiscoveryBudget,
 ) {
+  const read = <T>(step: string, operation: () => Promise<T>) =>
+    budget ? budget.read(step, operation) : operation();
   if (!githubIdentityMatches(client.identity, admission.receiving))
     throw new Error('review-receiver-changed');
   if (!policy.reviewRequest && admission.origin.kind !== 'operator')
     throw new Error('review-request-disabled');
   const { owner, name } = admission.repository;
-  const repository = await client.getRepository(owner.login, name);
-  const item = await client.getItem(owner.login, name, admission.issue.number);
+  const repository = await read('repository', () => client.getRepository(owner.login, name));
+  const item = await read('pull-request', () =>
+    client.getItem(owner.login, name, admission.issue.number),
+  );
   if (
     repository.nodeId !== admission.repository.nodeId ||
     repository.databaseId !== admission.repository.databaseId ||
@@ -50,7 +56,9 @@ export default async function observeReview(
   if (admission.origin.kind === 'request') {
     const origin = admission.origin;
     if (retained) {
-      const latest = await client.reviewRequests.latest(owner.login, name, item.number);
+      const latest = await read('request-timeline', () =>
+        client.reviewRequests.latest(owner.login, name, item.number),
+      );
       if (!latest || latest.event === 'review_request_removed')
         return { status: 'removed' as const, item, repository };
       if (
@@ -70,7 +78,9 @@ export default async function observeReview(
       )
         throw new Error('review-request-requester-unapproved');
       requestId = origin.eventId;
-      const request = await client.reviewRequests.current(owner.login, name, item.number);
+      const request = await read('request-timeline', () =>
+        client.reviewRequests.current(owner.login, name, item.number),
+      );
       if (
         !request ||
         request.nodeId !== origin.eventId ||
@@ -80,7 +90,8 @@ export default async function observeReview(
     }
   }
   if (item.pullRequest.draft) return { status: 'draft' as const, item, repository };
-  const ci = await client.getReviewCI(owner.login, name, item.number, item.pullRequest.headSha);
+  const head = item.pullRequest.headSha;
+  const ci = await read('ci', () => client.getReviewCI(owner.login, name, item.number, head));
   const { changeFingerprint, ...legacyCI } = ci;
   const evidence = [changeFingerprint ?? ci, requestId, item.pullRequest.baseRef];
   const sameRevision =
