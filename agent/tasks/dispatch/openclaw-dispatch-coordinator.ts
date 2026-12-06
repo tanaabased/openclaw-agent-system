@@ -1,3 +1,7 @@
+import {
+  PrivateStateFileLockBusyError,
+  type PrivateStateContention,
+} from '../../../core/private-state-file-lock.ts';
 import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
@@ -62,6 +66,16 @@ import taskPullRequest from '../delivery/task-pull-request.ts';
 import workflowFailure from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
+// Only these zero-wait discovery writes can be retried from durable state on the next poll.
+function discoveryContention(error: unknown, operation: 'delivery-checkpoint' | 'dispatch-commit') {
+  if (
+    error instanceof PrivateStateFileLockBusyError &&
+    error.contention?.category === 'dispatch' &&
+    error.contention.operation === operation
+  )
+    return error.contention;
+  throw error;
+}
 function source(intake: IntakeRecord) {
   return managedTargetUrl(intake);
 }
@@ -199,6 +213,8 @@ export default class OpenClawDispatchCoordinator {
     );
     const issues = state.records.filter(hasIssueTarget(current.admitted.records));
     const issueState = { ...state, records: issues };
+    let contention: PrivateStateContention | undefined;
+    const deferred = new Error('discovery-checkpoint-deferred');
     let scans: OpenClawFeedbackScan[] = [];
     if (openClawFeedbackRecords(issueState).length) {
       const sourceThreadId = await budget.read('coordinator-binding', () =>
@@ -217,7 +233,17 @@ export default class OpenClawDispatchCoordinator {
         authority: { signal: budget.signal },
         budget,
         now: (this.context.dependencies.now ?? Date.now)(),
-        checkpoint: (scan) => discoveryCheckpoint(current.journal, scan, undefined, false),
+        checkpoint: async (scan) => {
+          try {
+            await discoveryCheckpoint(current.journal, scan, undefined, false);
+          } catch (error) {
+            contention = discoveryContention(error, 'delivery-checkpoint');
+            throw deferred;
+          }
+        },
+      }).catch((error: unknown) => {
+        if (error !== deferred) throw error;
+        return [];
       });
     }
     applyOpenClawFeedbackScans(state.records, scans);
@@ -225,7 +251,7 @@ export default class OpenClawDispatchCoordinator {
     const owners = issues.filter(
       (r) => !r.retirement && !r.reset && r.sessionCreation?.verified && r.threadId,
     );
-    const more = Boolean(
+    const incomplete = Boolean(
       ('more' in intake && intake.more) ||
       owners.some(
         (r) =>
@@ -234,30 +260,37 @@ export default class OpenClawDispatchCoordinator {
           Object.keys(r.feedback?.discovery ?? {}).length > 0,
       ),
     );
-    await current.journal.exclusive(
-      async (fresh, save) => {
-        fresh.discoveryCheckedAt = Date.now();
-        fresh.discoveryTimings = {
-          assignmentMs: Math.max(0, assignmentAt - startedAt),
-          lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
-          feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
-        };
-        if (more) fresh.discoveryCycleAt = cycleAt;
-        else delete fresh.discoveryCycleAt;
-        if (more || fresh.discoveryProgress)
-          fresh.discoveryProgress = {
-            pending: more,
-            sources: owners.length,
-            ...(fresh.discoveryProgress?.pending === more
-              ? { reported: fresh.discoveryProgress.reported }
-              : {}),
-          };
-        state.discoveryProgress = fresh.discoveryProgress;
-        await save();
-      },
-      false,
-      'dispatch-commit',
-    );
+    if (!contention)
+      await current.journal
+        .exclusive(
+          async (fresh, save) => {
+            fresh.discoveryCheckedAt = Date.now();
+            fresh.discoveryTimings = {
+              assignmentMs: Math.max(0, assignmentAt - startedAt),
+              lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
+              feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
+            };
+            if (incomplete) fresh.discoveryCycleAt = cycleAt;
+            else delete fresh.discoveryCycleAt;
+            if (incomplete || fresh.discoveryProgress)
+              fresh.discoveryProgress = {
+                pending: incomplete,
+                sources: owners.length,
+                ...(fresh.discoveryProgress?.pending === incomplete
+                  ? { reported: fresh.discoveryProgress.reported }
+                  : {}),
+              };
+            state.discoveryProgress = fresh.discoveryProgress;
+            await save();
+          },
+          false,
+          'dispatch-commit',
+        )
+        .catch((error: unknown) => {
+          contention = discoveryContention(error, 'dispatch-commit');
+        });
+    if (contention) signal?.throwIfAborted();
+    const more = incomplete || !!contention;
     const feedbackPending = issues.some(
       (record) =>
         !record.reset &&
@@ -318,10 +351,14 @@ export default class OpenClawDispatchCoordinator {
       status: 'ready' as const,
       ...(diagnostic || code || more
         ? {
-            diagnostic: diagnostic ?? {
-              phase: budget.operation,
-              elapsedMs: Math.max(0, budget.clock() - startedAt),
-              reason: code ?? 'discovery-incomplete',
+            diagnostic: {
+              ...(diagnostic ?? {
+                phase: budget.operation,
+                elapsedMs: Math.max(0, budget.clock() - startedAt),
+                reason:
+                  code ?? (contention ? 'discovery-checkpoint-deferred' : 'discovery-incomplete'),
+              }),
+              ...(contention && { contention, waitLimitMs: 0 }),
             },
           }
         : {}),
@@ -331,7 +368,7 @@ export default class OpenClawDispatchCoordinator {
       ...(code ? { code } : {}),
       changed:
         report.changed ||
-        scans.some((scan) => scan.feedback.code !== previousCodes.get(scan.id)) ||
+        issues.some((record) => record.feedback?.code !== previousCodes.get(record.id)) ||
         Boolean(
           state.discoveryProgress &&
           state.discoveryProgress.reported !== state.discoveryProgress.pending,
