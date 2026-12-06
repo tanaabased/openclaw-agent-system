@@ -472,6 +472,37 @@ describe('agent/tasks/review native first review', () => {
     assert.ok(read);
   });
 
+  it('should discard a receipt lookup if its reviewer retires during the read', async () => {
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    ci.state = 'settled';
+    await call('scan');
+    await call('next');
+    await call('prepare', {
+      target,
+      assessment: { complexity: 'medium', reason: 'Inspect the revision.' },
+    });
+    f.created();
+    await call('reconcile', { target });
+    await call(
+      'publish',
+      { draft: { event: 'COMMENT', body: 'Reviewed the change.', comments: [] } },
+      'issue-thread',
+    );
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const list = client.reviews.listReviews.bind(client.reviews);
+    client.reviews.listReviews = async (...args) => {
+      await journal.reset('replacement');
+      return list(...args);
+    };
+    await assert.rejects(
+      call('reconcile', {}, 'issue-thread'),
+      /notification-reset-stale-operation/u,
+    );
+    assert.equal(writes, 1);
+    assert.equal((await journal.read()).records.length, 0);
+  });
+
   for (const changeOwner of [false, true]) {
     it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
       await call('scan');

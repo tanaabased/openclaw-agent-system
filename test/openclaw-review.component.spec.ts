@@ -694,7 +694,14 @@ describe('openclaw independent review', () => {
       'presentation' in published &&
         String(published.presentation).includes('@operator Repair the failing assertion.'),
     );
+    const listReviews = provider.reviews.listReviews.bind(provider.reviews);
+    const { journal: reviewJournal } = await f.service.scope(f.manifest, f.root);
+    provider.reviews.listReviews = async (...args) => {
+      await reviewJournal.exclusive(async () => true, false);
+      return listReviews(...args);
+    };
     const reconciled = await publish('reconcile');
+    provider.reviews.listReviews = listReviews;
     assert.equal(reconciled.status, 'reconciled');
     assert.ok('presentation' in reconciled && reconciled.presentation === published.presentation);
     assert.equal(reviews.length, 1);

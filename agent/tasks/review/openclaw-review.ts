@@ -314,7 +314,17 @@ export default async function openClawReview(
       await deps.credential.use(authority, async (request) => {
         await describeIssueSession(request, owned, deps.config());
       });
-      return publishOwnedReview(owned, input, caller.runId, client, policy, fresh, save);
+      return publishOwnedReview(
+        owned,
+        input,
+        caller.runId,
+        client,
+        policy,
+        fresh,
+        save,
+        journal,
+        state.resetGeneration,
+      );
     }
     if (input.operation === 'launch') {
       const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/u.exec(

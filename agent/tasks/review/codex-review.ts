@@ -439,7 +439,17 @@ export default async function codexReview(
           throw new Error('review-owner-selectors-forbidden');
         const owned = currentOwner.record;
         await verifyOwnerCheckout(currentOwner);
-        return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
+        return publishOwnedReview(
+          owned,
+          input,
+          turnId,
+          client,
+          policy,
+          () => fresh(signal),
+          save,
+          journal,
+          state.resetGeneration,
+        );
       }
       if (input.operation === 'publish') throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
