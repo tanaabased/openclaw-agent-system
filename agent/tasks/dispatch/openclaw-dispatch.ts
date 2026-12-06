@@ -705,8 +705,18 @@ export default class OpenClawDispatch {
           throw error;
         });
     if (input.action === 'delivery' && input.operation === 'present') {
-      const current = await this.context.scope(manifest, workspace);
-      return this.issue.present(manifest, caller, input, authority, current);
+      const selected = await selectOpenClawTaskContext(
+        this.dependencies.taskContext,
+        manifest,
+        workspace,
+      );
+      const admitted = (await this.context.scope(manifest, workspace)).admitted;
+      if (!admitted) throw new Error('dispatch-intake-record-missing');
+      const journal = selected.dispatch(this.dependencies.root);
+      return this.issue.present(manifest, workspace, caller, input, authority, {
+        admitted,
+        journal,
+      });
     }
     const workAction =
       input.action === 'handoff' ||

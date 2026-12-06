@@ -1,37 +1,9 @@
-import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import { githubRepositoryPath } from '../../../channels/github/provider/work-item.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import workflowFailure from '../workflow-failure.ts';
 import { admitReview, type ReviewAdmission } from './review-admission.ts';
-import { type default as DiscoveryBudget, DiscoveryPaused } from '../../discovery-budget.ts';
-import { type reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
-
-const maximumSearchPages = 10;
-
-function advanceSearchPage(page: number) {
-  return page < maximumSearchPages ? page + 1 : 1;
-}
-
-export function reviewDiscoveryFailure(
-  error: unknown,
-  fallback: string,
-  budget?: DiscoveryBudget,
-  target?: string,
-) {
-  const failure = workflowFailure(error, fallback);
-  return {
-    target,
-    ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
-    code:
-      budget &&
-      (error instanceof DiscoveryPaused ||
-        (error instanceof Error && error.name === 'TimeoutError'))
-        ? `review-timeout-${budget.operation}`
-        : failure.code,
-  };
-}
 
 export default async function discoverReviews(
   client: Pick<
@@ -46,61 +18,30 @@ export default async function discoverReviews(
   baselineAt: number,
   signal: AbortSignal,
   retain: (admission: ReviewAdmission) => Promise<void>,
-  budget?: DiscoveryBudget,
-  order?: ReturnType<typeof reviewReadOrder>,
 ) {
-  const obstacles: Array<{
-    code: string;
-    target?: string;
-    providerDiagnostic?: ProviderDiagnostic;
-  }> = [];
-  const firstPage = order?.page ?? 1;
-  const visitedPages = new Set<number>();
-  for (let page = firstPage; !visitedPages.has(page);) {
-    visitedPages.add(page);
+  const obstacles: Array<{ code: string; target?: string }> = [];
+  for (let page = 1; ;) {
     let result;
-    let searchStarted = false;
     try {
-      const search = () => {
-        searchStarted = true;
-        return client.discoverReviewRequests(page);
-      };
-      result = await (budget ? budget.read('request-search', search) : search());
+      result = await client.discoverReviewRequests(page);
     } catch (error) {
       signal.throwIfAborted();
-      const failure = reviewDiscoveryFailure(error, 'review-discovery-failed', budget);
-      obstacles.push(failure);
-      // if no read started, give this page its turn under a fresh budget.
-      if (order && searchStarted)
-        order.page = failure.code === 'review-timeout-request-search' ? advanceSearchPage(page) : 1;
-      return { status: page === firstPage ? ('failed' as const) : ('partial' as const), obstacles };
+      obstacles.push({ code: workflowFailure(error, 'review-discovery-failed').code });
+      return { status: page === 1 ? ('failed' as const) : ('partial' as const), obstacles };
     }
     if (result.incomplete) {
-      if (order) order.page = advanceSearchPage(page);
       obstacles.push({ code: 'review-discovery-incomplete' });
       break;
     }
-    const nextPage = page < maximumSearchPages ? (result.nextPage ?? 1) : 1;
-    if (order) order.page = nextPage;
-    let attempted = 0;
-    for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
-      attempted++;
+    for (const candidate of result.candidates) {
       let target: string | undefined;
-      // reserve time for later candidates rather than letting one stalled read consume it all.
-      const slice = budget?.fork(budget.remaining / 2);
-      const read = <T>(step: string, operation: () => Promise<T>) =>
-        slice ? slice.read(step, operation) : operation();
       try {
         const { owner, name } = githubRepositoryPath(candidate.repositoryPath);
         target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
-        const repository = await read('repository', () => client.getRepository(owner!, name!));
+        const repository = await client.getRepository(owner!, name!);
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
-        const item = await read('pull-request', () =>
-          client.getItem(owner!, name!, candidate.number),
-        );
-        const request = await read('request-timeline', () =>
-          client.reviewRequests.current(owner!, name!, candidate.number),
-        );
+        const item = await client.getItem(owner!, name!, candidate.number);
+        const request = await client.reviewRequests.current(owner!, name!, candidate.number);
         if (
           !request ||
           !(Date.parse(request.createdAt) > baselineAt) ||
@@ -123,20 +64,19 @@ export default async function discoverReviews(
         await retain(admission);
       } catch (error) {
         signal.throwIfAborted();
-        obstacles.push(
-          reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
-        );
-        if (budget?.exhausted) return { status: 'partial' as const, obstacles };
+        obstacles.push({
+          target,
+          code: workflowFailure(error, 'review-request-observation-failed').code,
+        });
       }
     }
-    if (attempted < result.candidates.length) {
-      obstacles.push({ code: 'review-discovery-budget-exhausted' });
+    if (!result.nextPage || result.nextPage === 1) break;
+    // GitHub search exposes at most 1,000 results.
+    if (page >= 10) {
+      obstacles.push({ code: 'review-discovery-incomplete' });
       break;
     }
-    if (page >= maximumSearchPages && result.nextPage && result.nextPage !== 1)
-      obstacles.push({ code: 'review-discovery-incomplete' });
-    if (nextPage === firstPage || (!order && nextPage === 1)) break;
-    page = nextPage;
+    page = result.nextPage;
   }
   return { status: obstacles.length ? ('partial' as const) : ('observed' as const), obstacles };
 }

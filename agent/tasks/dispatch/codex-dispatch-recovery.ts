@@ -1,5 +1,4 @@
 import dispatchCreationStatus from './dispatch-creation-status.ts';
-import withoutDispatchObservationTimes from './dispatch-observation-times.ts';
 import type { GitHubNotificationIntakeClient } from '../../../channels/github/provider/work-event-types.ts';
 import { githubIdentityMatches } from '../../../channels/github/provider/work-item.ts';
 import IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
@@ -172,7 +171,7 @@ export default async function recoverDispatch(
     }
     const configuration = await context.readConfiguration();
     const digest = automationHash({
-      record: withoutDispatchObservationTimes(record),
+      record,
       manifest: manifestDigest,
       configuration,
       caller,

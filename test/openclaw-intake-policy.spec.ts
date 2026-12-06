@@ -1,4 +1,3 @@
-import workflowNotice from '../agent/workflow-notice.ts';
 import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 
@@ -44,40 +43,6 @@ describe('agent/openclaw-intake-policy', () => {
     }
   });
 
-  it('should carry the same blocker into a fired assignment or review turn and keep quiet checks silent', async () => {
-    const value = manifest();
-    value.models = { default: { model: 'openai/test', effort: 'medium' } };
-    value.github!.notifications!.reviewRequest = {
-      paused: false,
-      allowed: [{ login: 'operator', nodeId: 'U_operator' }],
-    };
-    for (const job of openclawIntakeJobs(value).filter((item) => item.internalOpenClaw?.trigger)) {
-      const review = job.id === 'github-review-request';
-      const message = workflowNotice({
-        event: 'failure',
-        changed: true,
-        code: 'private-state-file-lock-busy',
-        scan: review ? 'Review requests' : 'Issue assignments',
-      }).message;
-      for (const changed of [false, true]) {
-        let result: { fire: boolean; message?: string } | undefined;
-        await runInNewContext('(async()=>{' + job.internalOpenClaw!.trigger.script + '})()', {
-          agent_system_dispatch: async () => ({
-            status: 'ready',
-            outcome: 'failed',
-            changed,
-            ...(review ? { presentation: message } : { notice: { message } }),
-          }),
-          json: (value: typeof result) => {
-            result = value;
-          },
-        });
-        assert.equal(result?.fire, changed);
-        assert.equal(result?.message, changed ? message : undefined);
-      }
-    }
-  });
-
   it('should preserve bounded failure codes without mistaking contention for authorization loss', async () => {
     const value = manifest();
     value.models = { default: { model: 'openai/gpt-6-luna', effort: 'medium' } };
@@ -99,9 +64,7 @@ describe('agent/openclaw-intake-policy', () => {
       });
       assert.equal(result?.state.code, code);
       assert.equal(result?.state.status, status);
-      assert.match(result?.message ?? '', /❌ SCAN BLOCKED/);
-      assert.ok(result?.message?.includes(code!));
-      assert.doesNotMatch(result?.message ?? '', /secret provider response/);
+      assert.equal(result?.message, undefined);
     }
   });
   it('should retain discovery and unrelated jobs when a workflow stage is unsupported', () => {

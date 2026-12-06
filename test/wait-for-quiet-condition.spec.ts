@@ -20,7 +20,6 @@ describe('examples/openclaw-notifications-scheduling/wait-condition', () => {
         assert.equal(command, 'openclaw');
         assert.deepEqual(args, ['cron', 'get', 'native', '--json']);
         reads++;
-        if (reads === 2) return { status: null, error: { code: 'ETIMEDOUT' } };
         return {
           status: 0,
           stdout: JSON.stringify({
@@ -33,7 +32,7 @@ describe('examples/openclaw-notifications-scheduling/wait-condition', () => {
       fetchDiagnostics: async () =>
         assert.fail('successful observation must not fetch diagnostics'),
     });
-    assert.equal(reads, 3);
+    assert.equal(reads, 2);
   });
 
   it('should retain missing or failed condition evidence without hiding the failed assertion', async () => {

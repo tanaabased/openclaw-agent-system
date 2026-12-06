@@ -14,7 +14,7 @@ import {
 import prepareDispatchReport from './codex-dispatch-report.ts';
 import { type DispatchRecord, type DispatchState } from './codex-dispatch-state.ts';
 import codexHostAccess from '../../codex-host-access.ts';
-import workflowNotice from '../../workflow-notice.ts';
+import codexIssueNotice from '../../codex-issue-notice.ts';
 import { scheduleDispatchRetry } from './dispatch-retry.ts';
 import { WorkflowPolicyHeld } from '../live-workflow-policy.ts';
 import {
@@ -130,7 +130,7 @@ function remediation(value: string) {
   if (value.startsWith('dispatch-denial-'))
     return 'Native refusal history is incomplete, ambiguous, or conflicts with execution evidence. Stop this intake occurrence. Restore access to the original native turn and inspect the retained operation before using exact operator recovery; do not clear tracking, infer non-execution, or retry the denied action.';
   if (value === 'model-routing-metadata-conflict')
-    return workflowNotice({ event: 'failure', code: value, changed: false }).next;
+    return codexIssueNotice({ event: 'failure', code: value, changed: false }).next;
   const recovery = workflowRecovery(value);
   if (recovery) return recovery.next;
   if (value === 'dispatch-native-receipt-reused')
@@ -214,7 +214,7 @@ export function notice(record: DispatchRecord, intake?: IntakeRecord) {
     ...(failure
       ? {
           code: failure.code,
-          ...workflowNotice({
+          ...codexIssueNotice({
             event: 'failure',
             changed: true,
             code: failure.code,

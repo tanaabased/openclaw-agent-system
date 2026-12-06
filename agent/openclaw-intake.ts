@@ -16,10 +16,9 @@ import {
   issuePickupConfigurationCode,
   issuePickupErrorCode,
 } from './automations/issue-pickup-jobs.ts';
-import workflowNotice from './workflow-notice.ts';
+import reconcileIssuePickup from './issue-pickup-reconcile.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
-import withPickupJournal from './issue-pickup-journal.ts';
 import openClawCapacity, { openClawItemOccupied } from './tasks/dispatch/openclaw-capacity.ts';
 
 import { IntakeError } from '../channels/github/intake/record-store.ts';
@@ -112,8 +111,7 @@ export default class OpenClawIntake {
         authority = { enrollment: retained.enrollment, receipts: [] };
       }
       const journal = dispatch(store.location.root);
-      const occupied = openClawItemOccupied;
-      return await withPickupJournal(journal, input, occupied, async (state, save, signal) => {
+      return await journal.exclusive(async (state, save, signal) => {
         const readPolicy = async () => {
           const loaded = await this.dependencies.manifestService.loadForAgentId(
             manifest.agent.id,
@@ -164,7 +162,7 @@ export default class OpenClawIntake {
             inspect: async () => pickupStore?.instance.inspect(),
           },
           runId: occurrence?.runId ?? authority.enrollment.id,
-          occupied,
+          occupied: openClawItemOccupied,
           input,
         });
         if (['material', 'selection-required', 'discovering'].includes(result.status))
@@ -180,7 +178,6 @@ export default class OpenClawIntake {
           };
         const reportPolicy = await readPolicy();
         const report = issuePickupReport({
-          scan: !input.selection,
           outcome: result,
           debug: manifest.debug,
           capacity: {
@@ -200,7 +197,7 @@ export default class OpenClawIntake {
       });
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      throw new IssuePickupFailure(error, { debug: manifest.debug, scan: !input.selection });
+      throw new IssuePickupFailure(error, { debug: manifest.debug });
     }
   }
   async preparePickup(manifest: AgentManifest, workspaceDir: string) {
@@ -209,27 +206,26 @@ export default class OpenClawIntake {
     if (!selected || !pickupStore) throw new IntakeError('issue-pickup-activation-required');
     const code = issuePickupConfigurationCode(selected.policy);
     if (code) throw new IntakeError(code);
-    return pickupStore.prepare(
-      {
+    await pickupStore.owner();
+    const client = (await this.dependencies.connect(
+      { manifest, workspaceDir: workspace },
+      AbortSignal.timeout(30_000),
+    )) as IssuePickupClient;
+    if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
+      throw new IntakeError('intake-github-identity-mismatch');
+    await store.identities.resolve(selected.policy, client, 'assignment');
+    return dispatch(store.location.root).exclusive(async (state, save) =>
+      pickupStore.prepare({
         policy: selected.policy,
         runtime: 'openclaw',
         scope: store.location.scope,
         workspaceDir: workspace,
         agentId: manifest.agent.id,
-        client: async () => {
-          const client = (await this.dependencies.connect(
-            { manifest, workspaceDir: workspace },
-            AbortSignal.timeout(30_000),
-          )) as IssuePickupClient;
-          if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
-            throw new IntakeError('intake-github-identity-mismatch');
-          await store.identities.resolve(selected.policy, client, 'assignment');
-          return client;
-        },
+        client,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         now: (this.dependencies.now ?? Date.now)(),
-      },
-      dispatch(store.location.root),
+        reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
+      }),
     );
   }
   async inspectPickup(manifest: AgentManifest, workspaceDir: string) {
@@ -358,12 +354,6 @@ export default class OpenClawIntake {
         return {
           status: 'blocked' as const,
           code,
-          notice: workflowNotice({
-            event: 'failure',
-            scan: 'Issue assignments',
-            code,
-            changed: true,
-          }),
           changed: true,
           diagnostic: {
             phase: 'automation-readiness',
@@ -373,7 +363,7 @@ export default class OpenClawIntake {
         };
     }
     const target = store;
-    const result = await scanAssignments({
+    return scanAssignments({
       runtime: 'openclaw',
       readIssuePickup: async () =>
         pickupAuthority((await dispatch(store.location.root).inspectIntake()).issuePickup) ??
@@ -418,18 +408,6 @@ export default class OpenClawIntake {
         return client;
       },
     });
-    return action !== 'activate' && result.status === 'blocked'
-      ? {
-          ...result,
-          notice: workflowNotice({
-            event: 'failure',
-            scan: 'Issue assignments',
-            code: result.code,
-            changed: result.changed,
-            providerDiagnostic: result.providerDiagnostic,
-          }),
-        }
-      : result;
   }
   contribution(): AgentSystemLifecycleContribution {
     return {

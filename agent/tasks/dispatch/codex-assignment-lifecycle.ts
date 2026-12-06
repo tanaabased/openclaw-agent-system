@@ -1,4 +1,3 @@
-import withLifecycleJournal from './assignment-lifecycle-journal.ts';
 import reactivateAssignmentFeedback from '../feedback/assignment-feedback-reactivation.ts';
 import {
   codexCleanupConfiguration,
@@ -87,7 +86,7 @@ export default async function reconcileCodexLifecycle(
       : await native.occurrence(caller);
     const admitted = managedIssueState(await current.store.read(), snapshot.records);
     if (!admitted) throw new Error('dispatch-policy-reconciliation-required');
-    return await withLifecycleJournal(store, async (state, save, signal, journal) => {
+    return await store.exclusive(async (state, save, signal) => {
       const target = manual && state.records.find((record) => record.id === manual.id);
       if (manual && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
         throw new Error('dispatch-retire-target-mismatch');
@@ -100,7 +99,6 @@ export default async function reconcileCodexLifecycle(
       let needsInventory = false;
       const client = await (deps.connect ?? connectCodexGitHub)(current.workspace, signal);
       await reconcileAssignmentLifecycle({
-        journal,
         configuration,
         configurationDiagnostic: codexCleanupConfigurationDiagnostic,
         readConfiguration,

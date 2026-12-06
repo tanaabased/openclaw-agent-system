@@ -32,25 +32,28 @@ type Lookup = {
   find: ReturnType<typeof codexDispatchNative>['find'];
   receipt: ReturnType<typeof codexContinuationNative>;
 };
-export function codexTaskOwnerCandidates(records: readonly DispatchRecord[], threadId: string) {
-  const active = records.filter((record) => !record.reset && !record.supersededBy);
-  const owners = active.filter((record) => record.threadId === threadId);
-  if (owners.length > 1) throw new Error('turn-context-owner-ambiguous');
-  return owners.length ? owners : active.filter((record) => !record.threadId && record.request);
-}
 /** verify native creation custody, including a child that starts before coordinator readback. */
 export async function selectCodexTaskOwner(
   records: readonly DispatchRecord[],
   threadId: string,
   find: Lookup['find'],
 ) {
-  const candidates = codexTaskOwnerCandidates(records, threadId);
+  const owners = records.filter(
+    (record) => record.threadId === threadId && !record.reset && !record.supersededBy,
+  );
+  if (owners.length > 1) throw new Error('turn-context-owner-ambiguous');
   const matches: {
     record: DispatchRecord;
     native: DispatchNativeThread;
   }[] = [];
-  for (const record of candidates) {
-    if (!record.request) continue;
+  for (const record of owners.length ? owners : records) {
+    if (
+      !record.request ||
+      record.reset ||
+      record.supersededBy ||
+      (record.threadId && record.threadId !== threadId)
+    )
+      continue;
     let native;
     try {
       native = await find({
@@ -68,7 +71,7 @@ export async function selectCodexTaskOwner(
   }
   if (matches.length > 1) throw new Error('turn-context-owner-ambiguous');
   if (!matches.length) {
-    if (candidates[0]?.threadId) throw new Error('turn-context-owner-unverified');
+    if (owners.length) throw new Error('turn-context-owner-unverified');
     return;
   }
   return matches[0];
@@ -155,7 +158,7 @@ export async function selectCodexTurnTask(
     feedbackContextRequest: source && { action: 'context', id: record.id, eventId: source.id },
     ...(feedbackLimitation ? { feedbackLimitation } : {}),
     worktree:
-      record.reviewAdmission && !record.project && !record.worktree
+      record.reviewAdmission && record.request?.target?.type === 'projectless'
         ? undefined
         : (record.worktree ?? native.cwd),
     nativeCwd: native.cwd,

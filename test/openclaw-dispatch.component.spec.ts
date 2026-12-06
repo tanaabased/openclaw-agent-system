@@ -776,68 +776,6 @@ describe('agent/openclaw dispatch', () => {
     assert.equal(comments.length, 0);
   });
 
-  it('should keep assignments actionable when claim counts for the report are unavailable', async () => {
-    await fixtureState.assignments(1, 1);
-    fixtureState.enableClaims('local');
-    const store = fixtureState.service.dependencies.claimStore!;
-    store.read = async () => {
-      throw new Error('claim-count-read-failed');
-    };
-    const check = await fixtureState.service.check(fixtureState.manifest, fixtureState.root);
-    assert.equal(check.outcome, 'actionable');
-    const report = await fixtureState.service.run(
-      fixtureState.manifest,
-      fixtureState.root,
-      fixtureState.coordinator,
-      { action: 'report' },
-    );
-    assert.equal(report.status, 'reported');
-    assert.ok('response' in report && report.response);
-    assert.doesNotMatch(report.response, /pending locally|owned elsewhere/iu);
-  });
-
-  it('should report a verified remote winner separately from locally pending work', async () => {
-    const comments = fixtureState.enableClaims();
-    comments.push({
-      databaseId: 42,
-      nodeId: 'remote-claim',
-      author: account,
-      body: claimBody(
-        {
-          instanceId: '11111111-1111-4111-8111-111111111111',
-          assignmentEventId: fixtureState.fixture.events[0]!.nodeId,
-        },
-        'other-machine',
-      ),
-      bodyTruncated: false,
-      createdAt: new Date(baseline).toISOString(),
-      updatedAt: new Date(baseline).toISOString(),
-    });
-    const run = (action: 'next' | 'report') =>
-      fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {
-        action,
-      });
-    const selected = await run('next');
-    assert.equal('claim' in selected && selected.claim?.status, 'other-owner');
-    const report = await run('report');
-    assert.match(
-      String('response' in report && report.response),
-      /Pending locally:\*\* 0 · \*\*Owned elsewhere:\*\* 1/,
-    );
-    fixtureState.service.dependencies.claimStore!.read = async () =>
-      assert.fail('replaying the same report must not read claims again');
-    const journal = (await fixtureState.service.scope(fixtureState.manifest, fixtureState.root))
-      .journal;
-    await journal.exclusive(async () => {
-      const replay = await run('report');
-      assert.equal(
-        'response' in replay && replay.response,
-        'response' in report && report.response,
-      );
-    });
-    assert.equal(fixtureState.creates().length, 0);
-  });
-
   it('should hold a pending swarm claim after switching its route to local', async () => {
     const comments = fixtureState.enableClaims();
     assert.equal(

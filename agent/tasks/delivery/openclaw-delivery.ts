@@ -1,7 +1,7 @@
 import { responseBlocks } from '../../../channels/github/presentation/response-blocks.ts';
 import { verifyDeliveryCommits } from './delivery-base.ts';
 import { retainedAnnouncementPublication } from './delivery-announcement-recovery.ts';
-import workflowNotice from '../../workflow-notice.ts';
+import codexIssueNotice from '../../codex-issue-notice.ts';
 import invalidDeliveryRequest from '../../../tools/dispatch/delivery-request-error.ts';
 import taskPullRequest, { isCurrentTaskPullRequest } from './task-pull-request.ts';
 import {
@@ -552,7 +552,7 @@ export function presentOpenClawDelivery(
     linkedDelivery && { ...linkedDelivery, announcement: record.announcement },
   );
   const notice = incomplete
-    ? workflowNotice({ event: 'failure', changed: true, code: 'delivery-publication-incomplete' })
+    ? codexIssueNotice({ event: 'failure', changed: true, code: 'delivery-publication-incomplete' })
     : undefined;
   const card = githubNotificationPullRequestOpenedCard({
     issueNumber: managedPullRequest(intake) ? undefined : intake.issue.number,

@@ -10,7 +10,7 @@ import card, {
   githubNotificationMarkdownCode as code,
   githubNotificationMarkdownText as text,
 } from '../channels/github/presentation/card.ts';
-import workflowNotice from './workflow-notice.ts';
+import codexIssueNotice from './codex-issue-notice.ts';
 import debugCard from '../channels/github/presentation/debug.ts';
 import { storageMigrationNotice } from './storage/storage-lifecycle.ts';
 
@@ -27,19 +27,15 @@ export default function issuePickupReport(input: {
     providerDiagnostic?: ProviderDiagnostic;
     selectionGuidance?: PickupSelectionGuidance;
   };
-  scan?: boolean;
   debug?: boolean;
   capacity?: { occupied: number; limit: number };
 }) {
   const { outcome } = input;
-  const blocked = input.scan && outcome.status === 'failed';
-  if (blocked || storageMigrationNotice(outcome.code)) {
-    const notice = workflowNotice({
+  if (storageMigrationNotice(outcome.code)) {
+    const notice = codexIssueNotice({
       event: 'failure',
       changed: true,
-      ...(blocked && { scan: 'Issue pickup' }),
       code: outcome.code,
-      providerDiagnostic: outcome.providerDiagnostic,
     });
     return { response: notice.message, notify: notice.notify };
   }

@@ -30,7 +30,6 @@ export interface NotificationResetEffect {
 
 export interface NotificationResetAdapter {
   fence<T>(run: () => Promise<T>): Promise<T>;
-  inventoryRevision(): Promise<string>;
   snapshot(): Promise<NotificationResetSnapshot>;
   pause(
     record: NotificationResetRecord,
@@ -90,12 +89,10 @@ export default async function resetNotifications(input: {
 }) {
   const { store, adapter, preview } = input;
   return store.exclusive(async (retained, save, remove) => {
-    const checkpoint = retained ? undefined : await store.intakeCheckpoint();
-    const revision = retained ? undefined : await adapter.inventoryRevision();
-    const snapshot = retained ?? (await adapter.snapshot());
     const record = await adapter.fence(async () => {
+      const checkpoint = retained ? undefined : await store.intakeCheckpoint();
+      const snapshot = retained ?? (await adapter.snapshot());
       if (
-        (revision !== undefined && (await adapter.inventoryRevision()) !== revision) ||
         automationHash([snapshot, preview.fresh === true]) !== preview.fingerprint ||
         snapshot.scope !== store.scope ||
         snapshot.agentId !== preview.agentId ||

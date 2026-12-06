@@ -233,13 +233,13 @@ describe('agent/openclaw-intake-report', () => {
     assert.equal(prepare().changed, false);
     const blocked = prepare('intake-automation-update-required');
     assert.equal(blocked.changed, true);
-    assert.match(blocked.response, /> ## ❌ SCAN BLOCKED/);
+    assert.match(blocked.response, /> ## ✨ UPDATE REQUIRED/);
     assert.match(blocked.response, /New intake is paused/);
     assert.match(blocked.response, /Existing chats and work are retained/);
     assert.match(blocked.response, /Agent System Install/);
     assert.match(blocked.response, /`intake-automation-update-required`/);
     const initial = prepare('intake-activation-required');
-    assert.match(initial.response, /> ## ❌ SCAN BLOCKED/);
+    assert.match(initial.response, /> ## ⚠️ SET UP INTAKE AUTOMATION/);
     assert.doesNotMatch(initial.response, /update available/);
     assert.doesNotMatch(blocked.response, /Pending:\*\* 0/);
     journal.intakeReport = { ...blocked, runId: 'one' };

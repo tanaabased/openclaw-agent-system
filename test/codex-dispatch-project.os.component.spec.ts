@@ -5,7 +5,6 @@ import { delimiter, join } from 'node:path';
 
 import {
   dispatchGit,
-  findDispatchProject,
   githubOrigin,
   resolveDispatchProject,
   verifyDispatchWorktree,
@@ -44,21 +43,6 @@ describe('agent/codex-dispatch-project', () => {
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
-  });
-
-  it('should skip a stale saved git project alongside an eligible checkout', async () => {
-    const input = {
-      projects: [project(source), project(other)],
-      repository: 'owner/repo',
-      workspace: root,
-      skipIneligiblePaths: true,
-    };
-    assert.deepEqual(
-      await findDispatchProject(input, (cwd, args) =>
-        cwd === other ? dispatchGit(cwd, args) : git(cwd, args),
-      ),
-      { id: source, path: source },
-    );
   });
 
   it('should fetch the selected pr source and refuse a mismatched provider head', async () => {

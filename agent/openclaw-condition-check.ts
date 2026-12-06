@@ -1,13 +1,13 @@
 import DiscoveryBudget, { DiscoveryPaused } from './discovery-budget.ts';
-import workflowNotice from './workflow-notice.ts';
+import codexIssueNotice from './codex-issue-notice.ts';
 import workflowFailure from './tasks/workflow-failure.ts';
+import { storageMigrationNotice } from './storage/storage-lifecycle.ts';
 
 /** reserve ten seconds of the host's thirty-second gate for preparation and final commits. */
 export default async function openClawConditionCheck<T>(
   check: (budget: DiscoveryBudget) => Promise<T>,
   signal?: AbortSignal,
   budget = new DiscoveryBudget(20_000, signal),
-  scan: 'Issue assignments' | 'Review requests' = 'Issue assignments',
 ) {
   const started = budget.clock();
   try {
@@ -25,23 +25,17 @@ export default async function openClawConditionCheck<T>(
             : error instanceof Error && error.name === 'SyntaxError'
               ? 'syntax-error'
               : failure.code;
-    const code =
-      reason === 'discovery-budget-exhausted' ? 'dispatch-check-budget-exhausted' : failure.code;
+    const migration = !signal?.aborted && storageMigrationNotice(failure.code);
     return {
-      ...(!signal?.aborted && {
-        notice: workflowNotice({
-          event: 'failure',
-          scan,
-          changed: true,
-          code,
-          providerDiagnostic: failure.providerDiagnostic,
-        }),
+      ...(migration && {
+        notice: codexIssueNotice({ event: 'failure', changed: true, code: failure.code }),
       }),
       status: 'ready' as const,
       outcome: 'failed' as const,
       changed: true,
       more: true,
-      code,
+      code:
+        reason === 'discovery-budget-exhausted' ? 'dispatch-check-budget-exhausted' : failure.code,
       diagnostic: {
         phase: budget.operation,
         elapsedMs: Math.max(0, budget.clock() - started),

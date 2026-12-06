@@ -33,12 +33,7 @@ import {
 } from './command-authority.ts';
 import { issuePickupAutomationId } from './automations/issue-pickup-jobs.ts';
 import { dispatchAdmission, managedIssueState } from './tasks/managed-issue.ts';
-import {
-  notificationResetResources,
-  resetInventoryRevision,
-  encodeResetInventory,
-  type ResetInventory,
-} from './notification-reset-inventory.ts';
+import { notificationResetResources, type ResetInventory } from './notification-reset-inventory.ts';
 import notificationResetPickup from './notification-reset-pickup.ts';
 import NotificationResetStore, {
   type NotificationResetRecord,
@@ -214,7 +209,6 @@ export default async function runCodexNotificationReset(
     };
   };
   const participant = (pickup: boolean): NotificationResetAdapter => ({
-    inventoryRevision: () => resetInventoryRevision(journal),
     fence: (run) => current.store.exclusive(() => journal.exclusive(() => run(), true)),
     snapshot: async () => {
       const records = (await journal.read()).records;
@@ -246,7 +240,7 @@ export default async function runCodexNotificationReset(
         workspace: current.workspace,
         scope: current.store.location.scope,
         automation: JSON.stringify(saved),
-        inventory: encodeResetInventory(contents),
+        inventory: JSON.stringify(contents),
         resources: [
           {
             id: `coordinator:${saved.definition.targetThreadId}`,

@@ -267,7 +267,7 @@ describe('agent/codex-dispatch-report', () => {
       },
     };
     const update = prepareDispatchReport({ ...input, intake: current });
-    assert.match(update.response, /> ## ❌ SCAN BLOCKED/);
+    assert.match(update.response, /> ## ✨ UPDATE REQUIRED/);
     assert.match(update.response, /New intake is paused/);
     assert.match(update.response, /Install.*update.*resume intake/);
     assert.match(update.response, /`intake-automation-update-required`/);
@@ -282,7 +282,7 @@ describe('agent/codex-dispatch-report', () => {
       ...input,
       intake: { ...current, blocker: { ...current.blocker, code: 'intake-activation-required' } },
     });
-    assert.match(initial.response, /> ## ❌ SCAN BLOCKED/);
+    assert.match(initial.response, /> ## ⚠️ SET UP INTAKE AUTOMATION/);
     assert.doesNotMatch(initial.response, /update available/);
   });
 
@@ -316,9 +316,9 @@ describe('agent/codex-dispatch-report', () => {
     };
     const first = prepareDispatchReport({ ...input, intake: blocked });
     assert.match(first.response, /NOTIFY/);
-    assert.match(first.response, /> ## ❌ SCAN BLOCKED/);
-    assert.match(first.response, /Technical detail:\*\* `intake-provider-unavailable`/);
-    assert.doesNotMatch(first.response, /Pending locally:/);
+    assert.match(first.response, /⚠️/);
+    assert.match(first.response, /> ## ⚠️/);
+    assert.match(first.response, /> {3}\*\*Diagnostic:\*\*/);
     const next = { ...state, intakeHealth: first.health };
     assert.match(
       prepareDispatchReport({ ...input, state: next, intake: blocked }).response,

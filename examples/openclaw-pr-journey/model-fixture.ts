@@ -372,14 +372,7 @@ function respond(
         },
       });
     return {
-      content:
-        [
-          scanReviews && result('review-scan')?.presentation,
-          next.presentation,
-          result('review-prepare')?.presentation,
-        ]
-          .filter(Boolean)
-          .join('\n\n') || String(next.status),
+      content: String(result('review-prepare')?.presentation ?? next.presentation ?? next.status),
     };
   }
   if (options.independentReview && currentFacts(messages, false).stage === 'review') {

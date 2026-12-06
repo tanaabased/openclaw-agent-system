@@ -1,22 +1,25 @@
 import { isIssueTask, missingIssueRecoveryTargets } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import {
+  githubNotificationQuote,
   githubNotificationMarkdownCode as inlineCode,
   githubNotificationMarkdownText as text,
 } from '../../../channels/github/presentation/card.ts';
-import { assignmentReport } from '../../../channels/github/presentation/assignment-report.ts';
+import intakeAutomationNotice from '../../../channels/github/presentation/intake-automation-notice.ts';
 import providerErrorMessage from '../../../utils/provider-error-message.ts';
 import { awaitingReassignment } from '../retirement/assignment-retirement.ts';
 import { automationHash } from '../../automation-hash.ts';
+import { assignmentClaimKey } from './assignment-claim.ts';
+import assignmentClaimSource from './assignment-claim-source.ts';
 import type { AssignmentClaimState } from './assignment-claim-store.ts';
 import codexCapacity from './codex-capacity.ts';
 import { denialRecovery } from './codex-dispatch-denial.ts';
 import type { DispatchState } from './codex-dispatch-state.ts';
 import codexFeedbackProblem from '../feedback/codex-feedback-problem.ts';
 import codexHeartbeat, { codexHeartbeatEnvelope } from '../../codex-heartbeat.ts';
-import workflowNotice from '../../workflow-notice.ts';
+import codexIssueNotice from '../../codex-issue-notice.ts';
 import discoveryNotice from '../../discovery-notice.ts';
-import pendingDispatchAssignments, { countOwnedElsewhere } from './dispatch-pending.ts';
+import pendingDispatchAssignments from './dispatch-pending.ts';
 import { dispatchStorageNotice } from './dispatch-storage.ts';
 import { dispatchAdmission, type ManagedIssueState as IntakeState } from '../managed-issue.ts';
 import retirementNotice, { retainedCheckoutSummary } from '../retirement/retirement-notice.ts';
@@ -64,11 +67,19 @@ export default function prepareDispatchReport(input: {
       ].includes(record.retirement.code),
   );
   const managing = active.filter((record) => record.effective && record.threadId);
-  const capacity = codexCapacity(state, input.slots, state.issuePickup);
+  const occupied = codexCapacity(state, input.slots, state.issuePickup).occupied;
   const waiting = pendingDispatchAssignments(state, intake).filter(
     ({ record, intake: item }) => !record?.creationFailure?.terminal || record.intakeId !== item.id,
   );
-  const ownedElsewhere = countOwnedElsewhere(waiting, input.claims);
+  const ownedElsewhere = waiting.filter(({ intake: item, record }) => {
+    if (!input.claims || record?.blocker) return false;
+    const claim = input.claims.claims[assignmentClaimKey(assignmentClaimSource(item))];
+    return (
+      claim?.instanceId === input.claims.instanceId &&
+      claim.winnerId &&
+      (!claim.attempted || claim.cleaned || claim.cleanupPending)
+    );
+  }).length;
   const pending = waiting.length - ownedElsewhere;
   const feedbackOwners = active.filter((record) => !record.supersededBy);
   const feedback = feedbackOwners.flatMap((record) =>
@@ -157,7 +168,7 @@ export default function prepareDispatchReport(input: {
   ];
   const notices = observations.map((failure) => ({
     ...failure,
-    ...workflowNotice({
+    ...codexIssueNotice({
       event: 'failure',
       code: failure.code,
       providerDiagnostic: 'providerDiagnostic' in failure ? failure.providerDiagnostic : undefined,
@@ -213,7 +224,28 @@ export default function prepareDispatchReport(input: {
     dispatch: [{ status: 'idle', changed: false }],
   });
   if (quiet.status !== 'quiet') throw new Error('heartbeat-request-invalid');
-  const lines: string[] = [];
+  const automationNotice = intakeAutomationNotice(intake.blocker?.code ?? '');
+  const title =
+    automationNotice && notices.length === 1
+      ? `${automationNotice.emoji} ${automationNotice.title}`
+      : notices.length && severity !== 'info'
+        ? !intake.blocker
+          ? '⚠️ Intake checked — some items need attention'
+          : severity === 'error'
+            ? '❌ Intake could not finish'
+            : '⚠️ Intake needs attention'
+        : started.length
+          ? `📥 Intake complete — ${started.length} issue${started.length === 1 ? '' : 's'} started`
+          : delivered.length
+            ? `📥 Intake complete — ${delivered.length} feedback item${delivered.length === 1 ? '' : 's'} delivered to chats`
+            : recovered
+              ? '📥 Intake resumed'
+              : notices.length
+                ? '📥 Intake checked — retirement in progress'
+                : pending
+                  ? `📥 Intake checked — ${pending} issue${pending === 1 ? '' : 's'} pending locally`
+                  : '📥 Intake checked';
+  const lines = ['## ' + title.toUpperCase(), ''];
   if (storage.level !== 'normal' || recovered)
     lines.push(
       storage.message,
@@ -238,7 +270,14 @@ export default function prepareDispatchReport(input: {
   if (delivered.length) lines.push('');
   for (const notice of notices.slice(0, 12)) {
     const record = issues.find((entry) => entry.id === notice.id);
-    if (notice.id === 'scan') continue;
+    if (notice.id === 'scan' && intakeAutomationNotice(notice.code)) {
+      lines.push(
+        `- **What happened:** ${notice.summary}`,
+        `- **Next step:** ${notice.next}`,
+        `- **Technical detail:** ${inlineCode(notice.code)}`,
+      );
+      continue;
+    }
     lines.push(
       `- **${record ? 'Issue: ' + issueLabel(record.intakeId ?? record.manualIssue?.id) : 'Intake'}:** ${notice.summary}`,
       `  **Operation:** ${notice.operation}`,
@@ -290,27 +329,20 @@ export default function prepareDispatchReport(input: {
       '',
     );
   const queuedOwners = new Set(queuedFeedback.map(({ record }) => record.id)).size;
-  const operational = [
-    assignmentReport({
-      blocker: intake.blocker,
-      problems: severity !== 'info',
-      started: started.length,
-      delivered: delivered.length,
-      recovered: recovered ? 'Intake resumed' : undefined,
-      retiring: Boolean(notices.length),
-      pending,
-      ownedElsewhere,
-      active: managing.length,
-      retirementPending: retiring.filter((record) => record.retirement?.retiredAt === undefined)
-        .length,
-      awaitingReassignment: retained.length,
-      slots: input.slots,
-      capacity,
-      queuedFeedback: { items: queuedFeedback.length, owners: queuedOwners },
-      lines,
-    }),
-    discovery,
-  ]
+  lines.push(
+    `**Active:** ${managing.length} issues · **Pending locally:** ${pending} · **Owned elsewhere:** ${ownedElsewhere}`,
+    `**Queued feedback:** ${queuedFeedback.length} item${queuedFeedback.length === 1 ? '' : 's'} across ${queuedOwners} issue${queuedOwners === 1 ? '' : 's'}`,
+    `**Retirement pending:** ${retiring.filter((record) => record.retirement?.retiredAt === undefined).length}`,
+    `**Awaiting reassignment:** ${retained.length}`,
+    `**Slots:** ${occupied}/${input.slots} occupied`,
+  );
+  if (pending && !notices.length)
+    lines.push(
+      occupied >= input.slots
+        ? 'Pending issues will start when a slot becomes available.'
+        : 'Intake will continue pending assignments on the next check.',
+    );
+  const operational = [githubNotificationQuote(lines.join('\n')), discovery]
     .filter(Boolean)
     .join('\n\n');
   const notify =

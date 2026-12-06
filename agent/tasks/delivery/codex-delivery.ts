@@ -45,7 +45,7 @@ import connectCodexFeedback from '../feedback/codex-feedback-client.ts';
 import connectCodexGitHubAccount from '../../codex-github-client.ts';
 import codexHostAccess from '../../codex-host-access.ts';
 import codexIssueBranch from '../dispatch/codex-issue-branch.ts';
-import workflowNotice from '../../workflow-notice.ts';
+import codexIssueNotice from '../../codex-issue-notice.ts';
 import { connectCodexThreads, type CodexThreadRequest } from '../../codex-thread-client.ts';
 import deliveryAnnouncement, {
   announcementPrecedesDelivery,
@@ -126,7 +126,7 @@ export class CodexDeliveryFailure extends Error {
   constructor(
     error: unknown,
     readonly code: string,
-    readonly notices: Array<ReturnType<typeof workflowNotice>>,
+    readonly notices: Array<ReturnType<typeof codexIssueNotice>>,
     readonly pullRequest?: IssueDeliveryState['pullRequest'],
   ) {
     super(error instanceof Error ? error.message : code, { cause: error });
@@ -441,7 +441,7 @@ async function runCodexDeliveryScoped(
                 (current.manifest.debug && record.delivery?.reconciled)),
           )
           .map((code) => ({
-            ...workflowNotice({ event: 'failure', changed: true, code }),
+            ...codexIssueNotice({ event: 'failure', changed: true, code }),
             code,
           }));
       const url = (number: number) => `https://github.com/${repository}/pull/${number}`;
@@ -959,7 +959,7 @@ async function runCodexDeliveryScoped(
           if (codexHostAccess(error)) throw error;
           const evidence = workflowFailure(error, 'delivery-provider-failed');
           const { code } = evidence;
-          const notice = workflowNotice({
+          const notice = codexIssueNotice({
             event: 'failure',
             changed: true,
             ...evidence,

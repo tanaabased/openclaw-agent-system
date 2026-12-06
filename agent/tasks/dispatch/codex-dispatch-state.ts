@@ -33,17 +33,6 @@ const creationSchema = Type.Object(
           type: Type.Literal('project'),
           projectId: text,
           environment: Type.Object(
-            { type: Type.Literal('local') },
-            { additionalProperties: false },
-          ),
-        },
-        { additionalProperties: false },
-      ),
-      Type.Object(
-        {
-          type: Type.Literal('project'),
-          projectId: text,
-          environment: Type.Object(
             {
               type: Type.Literal('worktree'),
               startingState: Type.Object(
@@ -204,10 +193,9 @@ export default class CodexDispatchStore extends DispatchStore<DispatchRecord> {
       validRecord: (record) =>
         (!record.issueBranch || record.issueBranch.attemptId === record.id) &&
         (!record.request ||
-          (record.request.target.type === 'project' &&
-          record.request.target.environment.type === 'worktree'
-            ? Boolean(record.project)
-            : Boolean(record.reviewAdmission && !record.project && !record.worktree))) &&
+          (record.request.target.type === 'projectless'
+            ? Boolean(record.reviewAdmission && !record.project && !record.worktree)
+            : Boolean(record.project))) &&
         (!record.claimAccepted || Boolean(record.claimId && record.effective && record.threadId)),
     });
   }

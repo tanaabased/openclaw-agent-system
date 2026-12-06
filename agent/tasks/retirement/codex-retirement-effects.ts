@@ -14,9 +14,7 @@ export default async function reconcileCodexRetirementEffects(
 ) {
   const current = await selectCodexTaskContext(pluginData, deps);
   const store = current.journal;
-  const snapshot = await store.read();
-  const effects = snapshot.retirementEffects?.filter((effect) => effect.kind !== 'review');
-  if (!effects?.length) return;
+  if (!(await store.read()).retirementEffects?.length) return;
   if (operator) {
     const caller = deps.threadId ?? process.env.CODEX_THREAD_ID;
     if (!caller) throw new Error('dispatch-native-caller-required');
@@ -35,10 +33,10 @@ export default async function reconcileCodexRetirementEffects(
       current.workspace,
       AbortSignal.timeout(20_000),
     ));
-  await reconcileRetirementEffects(
-    store,
-    { ...snapshot, retirementEffects: effects },
-    {
+  await store.exclusive(async (state, save) => {
+    await reconcileRetirementEffects({
+      effects: state.retirementEffects ?? [],
+      save,
       comments: async () => {
         const provider = await connect();
         return {
@@ -49,6 +47,8 @@ export default async function reconcileCodexRetirementEffects(
         };
       },
       delivery: async () => new IssueDeliveryProvider((await connect()).account),
-    },
-  );
+    });
+    if (!state.retirementEffects?.length) delete state.retirementEffects;
+    await save();
+  });
 }

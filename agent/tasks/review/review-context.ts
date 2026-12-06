@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
-import type DispatchStore from '../dispatch/dispatch-state.ts';
 import issueChatTitle from '../dispatch/issue-chat-title.ts';
 import { reviewRequested } from '../../../channels/github/presentation/review.ts';
 import type { ReviewAdmission } from './review-admission.ts';
@@ -41,39 +39,6 @@ export const reviewerInstructions = [
   'Publish grouped findings as a formal review through dispatch review publish. Include the PR author in the summary when requesting repairs. Use COMMENT, REQUEST_CHANGES or APPROVE based on actual findings. Approval is allowed on the first pass after a complete review and current acceptable CI; passing tests alone do not justify it.',
   'Use dispatch review context only if trusted turn context is missing. Publication resolves the current chat and reviewed revision internally; supply only draft:{event,body,comments:[{path,line,side,body,startLine?,startSide?}]}. Reconcile uncertain publication with dispatch review reconcile and no draft. Lead with the returned published review presentation. To recover missing display output, reconcile the original submission without another draft. Never repeat a native or provider denial, or bypass the shared publication owner.',
 ].join('\n\n');
-
-/** Native lookups may outlive the owner or revision they were asked about. */
-export async function readCommittedReviewContext<R extends SharedDispatchRecord>(
-  journal: Pick<DispatchStore<R>, 'read'>,
-  candidates: (records: R[], verified?: R) => R[],
-  inspect: (
-    records: R[],
-  ) => Promise<{ owner: R; context: Awaited<ReturnType<typeof reviewContext>> }>,
-) {
-  const before = await journal.read();
-  const { owner, context } = await inspect(candidates(before.records));
-  const after = await journal.read();
-  if (before.resetGeneration !== after.resetGeneration)
-    throw new Error('notification-reset-stale-operation');
-  const matches = candidates(after.records, owner);
-  const [live] = matches;
-  if (
-    matches.length !== 1 ||
-    !live ||
-    live.id !== owner.id ||
-    live.createdAt !== owner.createdAt ||
-    live.sourceThreadId !== owner.sourceThreadId ||
-    (owner.threadId !== undefined && live.threadId !== owner.threadId) ||
-    !isDeepStrictEqual(live.retirement, owner.retirement) ||
-    live.routing !== owner.routing ||
-    live.worktree !== owner.worktree ||
-    !isDeepStrictEqual(live.reviewAdmission, owner.reviewAdmission) ||
-    !isDeepStrictEqual(live.request, owner.request) ||
-    !isDeepStrictEqual('project' in live && live.project, 'project' in owner && owner.project)
-  )
-    throw new Error('review-owner-changed');
-  return context;
-}
 
 export default async function reviewContext(input: {
   record: SharedDispatchRecord;
