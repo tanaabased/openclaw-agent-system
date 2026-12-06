@@ -42,7 +42,7 @@ import publishOwnedReview from './publish-owned-review.ts';
 import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
 import observeReview from './review-observation.ts';
-import reviewCandidates from './review-polling.ts';
+import reviewCandidates, { type Locked, type Poll } from './review-polling.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import routingInstructions, {
   assertRoutingInstructions,
@@ -289,6 +289,15 @@ export default async function openClawReview(
       },
     );
   }
+  if (
+    !coordinator &&
+    !operatorInput &&
+    !(await journal.read()).records.some((r) => activeReview(r) && callerOwns(r))
+  )
+    throw new Error('review-native-caller-required');
+  const { client, manifestDigest, fresh } = await connect(
+    authority.signal ?? new AbortController().signal,
+  );
   const notices: ReviewNoticeItem[] = [];
   const step = await journal.exclusive(async (state, save, signal) => {
     const active = state.records.filter(activeReview);
@@ -297,7 +306,7 @@ export default async function openClawReview(
     const candidates = target ? active.filter((r) => reviewTarget(r) === target) : active;
     const manual = !!operatorInput;
     if (!owned && !coordinator && !manual) throw new Error('review-native-caller-required');
-    const { client, manifestDigest, fresh } = await connect(signal);
+    await fresh();
     const now = Date.now();
     if (owned) {
       if (target || !['publish', 'reconcile'].includes(input.operation))
@@ -354,7 +363,6 @@ export default async function openClawReview(
     let visited = 0;
     let sawWaiting = false;
     return reviewCandidates(journal, { state, save, signal }, queue, {
-      operation: input.operation,
       async fresh(signal, live) {
         signal.throwIfAborted();
         authority.signal?.throwIfAborted();
@@ -583,96 +591,108 @@ export default async function openClawReview(
               await assertCurrent();
               await save();
             }
-            const assertEvidence = async () => {
-              await assertCurrent();
-              const live = await observeReview(
-                admission,
-                client,
-                policy,
-                !!record.sessionCreation?.verified,
-              );
+            const verifyEvidence = async (retained: boolean) => {
+              const live = await observeReview(admission, client, policy, retained);
               if (live.status !== 'ready' || live.fingerprint !== observed.fingerprint)
                 throw new Error('review-evidence-changed');
             };
-            const resumed = !!record.reviewObservation;
-            if (!record.sessionCreation?.verified)
-              await createIssueSession({
-                record,
-                save,
-                credential: new OpenClawDispatchContext(deps).guardedCredential(assertEvidence),
-                authority,
-                config: deps.config(),
-              });
-            if (record.claimId && !record.claimAccepted && deps.claims) {
-              await acceptAssignmentClaim({
-                store: deps.claims.store,
-                client: deps.claims.connect(client),
-                source: reviewClaimSource(admission),
-                nativeReceipt: record.sessionCreation!.sessionId!,
-              });
-              record.claimAccepted = true;
-              await save();
-            }
-            const delivery = await deps.credential.use(authority, async (request) => {
-              const session = await observeIssueActivity(request, record, deps.config());
-              const existing = record.nativeTurns?.find((e) => e.role === 'review')?.turn;
-              if (session.busy && !existing) return { status: 'busy', target: url };
-              const receipt = await deliverOpenClawTaskInput({
-                record,
-                turn: existing as OpenClawTurn | undefined,
-                source: 'feedback',
-                request,
-                config: deps.config(),
-                save,
-                assertCurrent: assertEvidence,
-                prepare: async () => ({
-                  runId: automationHash([record.id, fingerprint, caller.runId]),
-                  leaf: typeof session.leaf === 'string' ? session.leaf : null,
-                  message: reviewOpening(
-                    admission,
-                    url,
-                    observed.item.title,
-                    undefined,
-                    observed.requester,
-                  ).prompt,
-                }),
-                retain: (turn) => {
-                  record.nativeTurns = [{ role: 'review', turn }];
-                  admission.head = observed.ci.head;
-                  admission.baseRef = observed.item.pullRequest!.baseRef;
-                  record.reviewObservation = fingerprint;
-                },
-              });
-              if (receipt.status === 'delivered') {
-                record.nativeTurns = record.nativeTurns?.filter((e) => e.role !== 'review');
+            const deliver = async ({ record, save, signal }: Locked<OpenClawDispatchRecord>) => {
+              const admission = record.reviewAdmission!;
+              const resumed = !!record.reviewObservation;
+              if (record.claimId && !record.claimAccepted && deps.claims) {
+                await acceptAssignmentClaim({
+                  store: deps.claims.store,
+                  client: deps.claims.connect(client),
+                  source: reviewClaimSource(admission),
+                  nativeReceipt: record.sessionCreation!.sessionId!,
+                });
+                record.claimAccepted = true;
                 await save();
               }
-              const chat =
-                buildControlUiSessionPath({
-                  namespace: 'chat',
-                  sessionKey: record.threadId!,
-                  exactKey: true,
-                }) ?? undefined;
-              return {
-                status: receipt.status,
-                target: url,
-                presentation: reviewIntake(
-                  receipt.status === 'delivered' ? (resumed ? 'resumed' : 'created') : 'obstacles',
-                  [
-                    {
-                      target: url,
-                      chat,
-                      ...(receipt.status === 'delivered' ? {} : { code: receipt.status }),
-                    },
-                  ],
-                ),
-              };
-            });
-            if (!target && ['pending', 'busy'].includes(delivery.status)) {
-              waiting.push({ target: url, code: delivery.status });
-              return;
-            }
-            return delivery;
+              const delivery = await deps.credential.use(authority, async (request) => {
+                const session = await observeIssueActivity(request, record, deps.config());
+                const existing = record.nativeTurns?.find((e) => e.role === 'review')?.turn;
+                if (session.busy && !existing) return { status: 'busy', target: url };
+                const receipt = await deliverOpenClawTaskInput({
+                  record,
+                  turn: existing as OpenClawTurn | undefined,
+                  source: 'feedback',
+                  request,
+                  config: deps.config(),
+                  save,
+                  assertCurrent: async () => {
+                    signal.throwIfAborted();
+                    await fresh();
+                  },
+                  prepare: async () => ({
+                    runId: automationHash([record.id, fingerprint, caller.runId]),
+                    leaf: typeof session.leaf === 'string' ? session.leaf : null,
+                    message: reviewOpening(
+                      admission,
+                      url,
+                      observed.item.title,
+                      undefined,
+                      observed.requester,
+                    ).prompt,
+                  }),
+                  retain: (turn) => {
+                    record.nativeTurns = [{ role: 'review', turn }];
+                    admission.head = observed.ci.head;
+                    admission.baseRef = observed.item.pullRequest!.baseRef;
+                    record.reviewObservation = fingerprint;
+                  },
+                });
+                if (receipt.status === 'delivered') {
+                  record.nativeTurns = record.nativeTurns?.filter((e) => e.role !== 'review');
+                  await save();
+                }
+                const chat =
+                  buildControlUiSessionPath({
+                    namespace: 'chat',
+                    sessionKey: record.threadId!,
+                    exactKey: true,
+                  }) ?? undefined;
+                return {
+                  status: receipt.status,
+                  target: url,
+                  presentation: reviewIntake(
+                    receipt.status === 'delivered'
+                      ? resumed
+                        ? 'resumed'
+                        : 'created'
+                      : 'obstacles',
+                    [
+                      {
+                        target: url,
+                        chat,
+                        ...(receipt.status === 'delivered' ? {} : { code: receipt.status }),
+                      },
+                    ],
+                  ),
+                };
+              });
+              if (!target && ['pending', 'busy'].includes(delivery.status)) {
+                waiting.push({ target: url, code: delivery.status });
+                return;
+              }
+              return delivery;
+            };
+            const beforeDelivery = (poll: Poll<OpenClawDispatchRecord>) =>
+              poll(() => verifyEvidence(true), deliver);
+            if (record.sessionCreation?.verified) return beforeDelivery(pollRouting);
+            return pollRouting(
+              () => verifyEvidence(false),
+              async ({ record, save }, _observation, poll) => {
+                await createIssueSession({
+                  record,
+                  save,
+                  credential: new OpenClawDispatchContext(deps).guardedCredential(fresh),
+                  authority,
+                  config: deps.config(),
+                });
+                return beforeDelivery(poll);
+              },
+            );
           },
         );
       },

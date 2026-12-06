@@ -2,14 +2,14 @@ import { automationHash } from '../../automation-hash.ts';
 import type DispatchStore from '../dispatch/dispatch-state.ts';
 import type { DispatchState, SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
 
-type Locked<R extends SharedDispatchRecord> = {
+export type Locked<R extends SharedDispatchRecord> = {
   state: DispatchState<R>;
   record: R;
   save(): Promise<void>;
   signal: AbortSignal;
 };
 type Step<T> = T | (() => Promise<Step<T>>);
-type Poll<R extends SharedDispatchRecord> = <T, Observation>(
+export type Poll<R extends SharedDispatchRecord> = <T, Observation>(
   read: () => Promise<Observation>,
   apply: (locked: Locked<R>, observed: Observation, poll: Poll<R>) => Promise<Step<T>>,
 ) => Promise<Step<T>>;
@@ -19,21 +19,19 @@ function reviewVersion(record: SharedDispatchRecord) {
   return automationHash({ ...record, lifecycleCheckedAt: undefined });
 }
 
-/** Keep prepare atomic. Release the journal for declared observations during polling and reconciliation. */
+/** Observe without the dispatch lease, then apply to the same current owner under the lease. */
 export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
   journal: DispatchStore<R>,
   scope: Omit<Locked<R>, 'record'>,
   candidates: Iterable<R>,
   options: {
-    operation: string;
     fresh(signal: AbortSignal, state: DispatchState<R>): Promise<void>;
     visit(locked: Locked<R>, poll: Poll<R>): Promise<Step<T> | undefined>;
     onError(record: R, error: unknown): void;
     finish(): F;
   },
 ) {
-  const { operation, fresh, visit, onError, finish } = options;
-  const polling = operation === 'next' || operation === 'reconcile';
+  const { fresh, visit, onError, finish } = options;
   const withCurrent = <V>(
     id: string,
     expected: string,
@@ -50,7 +48,6 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
   const pollFrom =
     (locked: Locked<R>): Poll<R> =>
     async (read, apply) => {
-      if (!polling) return apply(locked, await read(), pollFrom(locked));
       const expected = reviewVersion(locked.record);
       return async () => {
         const observed = await read();
@@ -59,13 +56,11 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
         );
       };
     };
-  const run = async () => {
+  return async () => {
     for (const record of candidates) {
       try {
         const visitCurrent = (locked: Locked<R>) => visit(locked, pollFrom(locked));
-        let result = polling
-          ? await withCurrent(record.id, reviewVersion(record), visitCurrent)
-          : await visitCurrent({ ...scope, record });
+        let result = await withCurrent(record.id, reviewVersion(record), visitCurrent);
         while (typeof result === 'function') result = await (result as () => Promise<Step<T>>)();
         if (result !== undefined) return result;
       } catch (error) {
@@ -75,5 +70,4 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
     }
     return finish();
   };
-  return polling ? run : run();
 }

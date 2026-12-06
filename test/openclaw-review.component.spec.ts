@@ -206,6 +206,36 @@ describe('openclaw independent review', () => {
     });
   }
 
+  it('should allow other writers during review preparation reads', async () => {
+    const { call, provider: client, ci, at, event, target } = setupReview();
+    event.at = at + 1;
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const connect = f.service.dependencies.connect;
+    f.service.dependencies.connect = async (...args) => {
+      await journal.exclusive(async () => true, false);
+      return connect(...args);
+    };
+    ci.state = 'settled';
+    await call('scan');
+    assert.equal((await call('next', { target })).status, 'routing-required');
+    const prepare = () =>
+      call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Inspect review races.' },
+      });
+    const previous = client.getReviewCI.bind(client);
+    let read = false;
+    client.getReviewCI = async (...args) => {
+      await journal.exclusive(async () => true, false);
+      read = true;
+      return previous(...args);
+    };
+
+    const result = await prepare();
+    assert.equal(result.status, 'delivered');
+    assert.ok(read);
+  });
+
   for (const changeOwner of [false, true]) {
     it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
       const { call, provider: client, ci, at, event, target } = setupReview();

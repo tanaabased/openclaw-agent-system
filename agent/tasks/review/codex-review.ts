@@ -498,7 +498,6 @@ export default async function codexReview(
           );
       const waiting: ReviewNoticeItem[] = [];
       return reviewCandidates(journal, { state, save, signal }, candidates, {
-        operation: input.operation,
         async fresh(signal, live) {
           await assertReviewTurn(live);
           await fresh(signal);
@@ -656,7 +655,7 @@ export default async function codexReview(
                     await save();
                   } else if (pending.reviewObservation !== fingerprint) {
                     if (observed.status === 'ready' && observed.item.itemType === 'pull-request') {
-                      if (input.operation === 'next' || input.operation === 'reconcile') {
+                      {
                         const live = await native.find({
                           sourceThreadId: pending.sourceThreadId,
                           threadId: found.id,
@@ -755,6 +754,9 @@ export default async function codexReview(
               if (item.itemType !== 'pull-request')
                 throw new Error('review-open-pull-request-required');
               const { repository } = observation;
+              // Preparation charges the current occurrence. Never spend a sibling run's budget.
+              if (input.operation === 'prepare' && !operator && state.run?.id !== turnId)
+                throw new Error('dispatch-occurrence-mismatch');
               if (admission.origin.kind === 'request') {
                 const route = repositoryScope(policy, repository, 'review-request');
                 const decision = await selectAssignmentClaim({
