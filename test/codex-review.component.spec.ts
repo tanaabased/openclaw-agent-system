@@ -457,6 +457,68 @@ describe('agent/tasks/review native first review', () => {
     });
   }
 
+  for (const change of [
+    'assignment progress',
+    'owner reconciliation',
+    'revision',
+    'reset',
+  ] as const) {
+    it(`should handle concurrent ${change} during reviewer context lookup`, async () => {
+      ci.state = 'settled';
+      await call('scan');
+      await call('next');
+      await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review the changes.' },
+      });
+      f.created();
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const native = deps.native!;
+      const mutate = async () => {
+        if (change === 'owner reconciliation') {
+          const result = await codexReview(
+            f.pluginData,
+            { action: 'review', operation: 'reconcile', target },
+            { ...deps, native },
+          );
+          assert.equal(result.status, 'reconciled');
+          return;
+        }
+        if (change === 'reset') return journal.reset('during-context');
+        await journal.exclusive(async (state, save) => {
+          if (change === 'revision') state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
+          else state.discoveryProgress = { pending: true, reported: false, sources: 2 };
+          await save();
+        }, false);
+      };
+      const find = deps.native!.find;
+      deps.native = {
+        ...deps.native!,
+        find: async (input) => {
+          await mutate();
+          return find(input);
+        },
+      };
+      const context = call('context', {}, 'issue-thread');
+      if (change === 'owner reconciliation') {
+        assert.equal((await context).status, 'verified');
+        assert.equal((await journal.read()).records[0]?.threadId, 'issue-thread');
+      } else if (change === 'assignment progress') {
+        const result = await context;
+        assert.equal(result.status, 'verified');
+        assert.equal((await journal.read()).discoveryProgress?.sources, 2);
+      } else {
+        await assert.rejects(
+          context,
+          change === 'reset' ? /notification-reset-stale-operation/u : /review-owner-changed/u,
+        );
+        const state = await journal.read();
+        if (change === 'reset') assert.equal(state.records.length, 0);
+        else assert.equal(state.records[0]!.reviewAdmission!.head, 'f'.repeat(40));
+      }
+    });
+  }
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');

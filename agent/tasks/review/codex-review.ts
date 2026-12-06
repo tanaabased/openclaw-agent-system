@@ -17,7 +17,7 @@ import {
   selectCodexTaskContext,
   type CodexTaskContextDependencies,
 } from '../context/codex-task-context.ts';
-import { selectCodexTaskOwner } from '../context/codex-turn-task.ts';
+import { codexTaskOwnerCandidates, selectCodexTaskOwner } from '../context/codex-turn-task.ts';
 import { codexDispatchNative } from '../dispatch/codex-dispatch-native.ts';
 import {
   configuredDispatchProjectPath,
@@ -52,7 +52,11 @@ import observeReview from './review-observation.ts';
 import reviewCandidates from './review-polling.ts';
 import reviewClaimSource from './review-claim-source.ts';
 import workflowFailure from '../workflow-failure.ts';
-import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
+import reviewContext, {
+  readCommittedReviewContext,
+  reviewOpening,
+  reviewTarget,
+} from './review-context.ts';
 import retireCodexReviews from './codex-review-retirement.ts';
 import codexRetirementNative from '../retirement/codex-retirement-native.ts';
 import {
@@ -251,6 +255,52 @@ export default async function codexReview(
           'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
       };
     }
+    const verifyOwnerCheckout = (
+      owner: NonNullable<Awaited<ReturnType<typeof selectCodexTaskOwner>>>,
+    ) => {
+      const { record, native } = owner;
+      if (!record.request) throw new Error('review-native-creation-unverified');
+      return record.project
+        ? verifyDispatchWorktree(
+            record.project,
+            native.cwd,
+            `${record.reviewAdmission!.repository.owner.login}/${record.reviewAdmission!.repository.name}`,
+            deps.git,
+          )
+        : undefined;
+    };
+    if (input.operation === 'context') {
+      return await readCommittedReviewContext(
+        journal,
+        (records, verified) => {
+          const candidates = codexTaskOwnerCandidates(records, caller);
+          // An unreconciled child proves ownership from its native creation prompt and parent.
+          return verified
+            ? candidates.filter(
+                (r) =>
+                  r.threadId === caller ||
+                  (r.sourceThreadId === verified.sourceThreadId &&
+                    r.request?.prompt === verified.request?.prompt),
+              )
+            : candidates;
+        },
+        async (records) => {
+          const owner = await selectCodexTaskOwner(records, caller, native.find);
+          if (!owner?.record.reviewAdmission) throw new Error('review-native-owner-required');
+          const signal = new AbortController().signal;
+          await connect(signal);
+          const path = await verifyOwnerCheckout(owner);
+          const result = await reviewContext({
+            record: { ...owner.record, worktree: path },
+            manifest: current.manifest,
+            workspace: current.workspace,
+            resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
+          });
+          await fresh(signal);
+          return { owner: owner.record, context: result };
+        },
+      );
+    }
     const step = await journal.exclusive(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
@@ -264,7 +314,7 @@ export default async function codexReview(
         : [];
       if (selected.length > 1) throw new Error('review-target-ambiguous');
       const currentOwner =
-        ['context', 'publish', 'reconcile'].includes(input.operation) && !input.target
+        ['publish', 'reconcile'].includes(input.operation) && !input.target
           ? await selectCodexTaskOwner(state.records, caller, native.find)
           : undefined;
       if (currentOwner && !currentOwner.record.reviewAdmission)
@@ -338,26 +388,10 @@ export default async function codexReview(
         if (input.target || input.overrides || input.assessment || input.title)
           throw new Error('review-owner-selectors-forbidden');
         const owned = currentOwner.record;
-        if (!owned.request) throw new Error('review-native-creation-unverified');
-        const path = owned.project
-          ? await verifyDispatchWorktree(
-              owned.project,
-              currentOwner.native.cwd,
-              `${owned.reviewAdmission!.repository.owner.login}/${owned.reviewAdmission!.repository.name}`,
-              deps.git,
-            )
-          : undefined;
-        if (input.operation === 'context')
-          return reviewContext({
-            record: { ...owned, worktree: path },
-            manifest: current.manifest,
-            workspace: current.workspace,
-            resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
-          });
+        await verifyOwnerCheckout(currentOwner);
         return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
       }
-      if (input.operation === 'context' || input.operation === 'publish')
-        throw new Error('review-native-owner-required');
+      if (input.operation === 'publish') throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
         if (!record || !operatorInput) throw new Error('review-operator-target-required');
         record.retirement = assignmentRetirement({

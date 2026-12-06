@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 
 import type {
   OpenClawPluginApi,
@@ -297,6 +298,66 @@ describe('openclaw independent review', () => {
       assert.ok(foreign);
       assert.equal(!!foreign.reviewWaitingNotice, shouldAnnounce);
       assert.equal(f.creates().length, 0);
+    });
+  }
+
+  for (const change of ['assignment progress', 'revision', 'reset'] as const) {
+    it(`should handle concurrent ${change} during reviewer context lookup`, async () => {
+      const { call, target, ci, deps, at, event } = setupReview();
+      event.at = at + 1;
+      ci.state = 'settled';
+      await call('scan');
+      await call('next');
+      await call('prepare', {
+        target,
+        assessment: { complexity: 'medium', reason: 'Review the changes.' },
+      });
+      f.ordinarySkills.push({
+        name: 'agent-system-task-review',
+        source: 'openclaw-plugins',
+        filePath: join(f.root, 'SKILL.md'),
+        eligible: true,
+        modelVisible: true,
+      });
+      const who = {
+        ...f.child,
+        sessionKey: (await f.record()).threadId!,
+        sessionId: String(f.session!.sessionId),
+      };
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      const mutate = async () => {
+        if (change === 'reset') return journal.reset('during-context');
+        await journal.exclusive(async (state, save) => {
+          if (change === 'revision') state.records[0]!.reviewAdmission!.head = 'f'.repeat(40);
+          else state.discoveryProgress = { pending: true, reported: false, sources: 2 };
+          await save();
+        }, false);
+      };
+      const use = deps.credential.use;
+      deps.credential.use = (authority, callback) =>
+        use(authority, (request) =>
+          callback(async (...args) => {
+            if (args[0] === 'sessions.describe') await mutate();
+            return request(...args);
+          }),
+        );
+      const context = f.service.runModel(f.manifest, f.root, who, {
+        action: 'review',
+        operation: 'context',
+      });
+      if (change === 'assignment progress') {
+        const result = await context;
+        assert.equal(result.status, 'verified');
+        assert.equal((await journal.read()).discoveryProgress?.sources, 2);
+      } else {
+        await assert.rejects(
+          context,
+          change === 'reset' ? /notification-reset-stale-operation/u : /review-owner-changed/u,
+        );
+        const state = await journal.read();
+        if (change === 'reset') assert.equal(state.records.length, 0);
+        else assert.equal(state.records[0]!.reviewAdmission!.head, 'f'.repeat(40));
+      }
     });
   }
 

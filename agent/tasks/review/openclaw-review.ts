@@ -29,7 +29,11 @@ import { automationHash } from '../../automation-hash.ts';
 import type { OpenClawTurn } from '../../openclaw-turn-state.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import reviewPolicy from './review-policy.ts';
-import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
+import reviewContext, {
+  readCommittedReviewContext,
+  reviewOpening,
+  reviewTarget,
+} from './review-context.ts';
 import { scanReviewFeedback } from './openclaw-review-feedback.ts';
 import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
 import authorizeFeedback from '../feedback/feedback-source-context.ts';
@@ -260,6 +264,31 @@ export default async function openClawReview(
         : {}),
     };
   }
+  if (input.operation === 'context') {
+    return readCommittedReviewContext(
+      journal,
+      (records) => records.filter((r) => activeReview(r) && callerOwns(r)),
+      async (owners) => {
+        if (owners.length !== 1) throw new Error('review-native-caller-required');
+        const owned = owners[0]!;
+        const { fresh } = await connect(authority.signal ?? new AbortController().signal);
+        const result = await deps.credential.use(authority, async (request) => {
+          await describeIssueSession(request, { ...owned }, deps.config());
+          return reviewContext({
+            record: owned,
+            manifest,
+            workspace,
+            resolveSkill: openClawSkillResolver(request, {
+              agentId: manifest.agent.id,
+              key: caller.sessionKey,
+            }),
+          });
+        });
+        await fresh();
+        return { owner: owned, context: result };
+      },
+    );
+  }
   const notices: ReviewNoticeItem[] = [];
   const step = await journal.exclusive(async (state, save, signal) => {
     const active = state.records.filter(activeReview);
@@ -271,23 +300,11 @@ export default async function openClawReview(
     const { client, manifestDigest, fresh } = await connect(signal);
     const now = Date.now();
     if (owned) {
-      if (target || !['context', 'publish', 'reconcile'].includes(input.operation))
+      if (target || !['publish', 'reconcile'].includes(input.operation))
         throw new Error('review-owner-selectors-forbidden');
       await deps.credential.use(authority, async (request) => {
         await describeIssueSession(request, owned, deps.config());
       });
-      if (input.operation === 'context')
-        return deps.credential.use(authority, (request) =>
-          reviewContext({
-            record: owned,
-            manifest,
-            workspace,
-            resolveSkill: openClawSkillResolver(request, {
-              agentId: manifest.agent.id,
-              key: caller.sessionKey,
-            }),
-          }),
-        );
       return publishOwnedReview(owned, input, caller.runId, client, policy, fresh, save);
     }
     if (input.operation === 'launch') {
