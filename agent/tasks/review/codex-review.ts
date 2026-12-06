@@ -29,7 +29,9 @@ import { recordUnsubmittedCreation } from '../dispatch/codex-dispatch-unsubmitte
 import type { DispatchState } from '../dispatch/codex-dispatch-state.ts';
 import codexCapacity from '../dispatch/codex-capacity.ts';
 import { inspectCodexReviewActivation } from '../../automations/codex-automation-activation.ts';
-import acceptCodexIntakeOccurrence from '../../codex-intake-occurrence.ts';
+import acceptCodexIntakeOccurrence, {
+  registerVerifiedScan,
+} from '../../codex-intake-occurrence.ts';
 import { automationHash } from '../../automation-hash.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import { modelRoutingRubric } from '../../models/model-routing.ts';
@@ -106,9 +108,9 @@ export default async function codexReview(
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
   const native = deps.native ?? codexDispatchNative(connection!.request);
-  const registerOccurrence = async (state: DispatchState, save: () => Promise<void>) => {
+  const inspectOccurrence = async (previousId?: string) => {
     const inspect = (turnId: string) =>
-      (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, state.run?.id === turnId);
+      (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, previousId === turnId);
     let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
     const occurrence = await native.occurrence(
       caller,
@@ -122,7 +124,6 @@ export default async function codexReview(
     const activation = scanActivation ?? (await inspect(occurrence.id));
     if (activation.threadId !== caller || activation.nativeId !== occurrence.automationId)
       throw new Error('review-native-occurrence-mismatch');
-    await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
     return { occurrence, activation };
   };
   const connect = async (signal: AbortSignal) => {
@@ -183,16 +184,14 @@ export default async function codexReview(
   try {
     if (input.operation === 'scan') {
       const now = Date.now();
-      const { occurrence, activation, resetGeneration, owners } = await journal.exclusive(
-        async (state, save) => ({
-          ...(await registerOccurrence(state, save)),
-          resetGeneration: state.resetGeneration,
-          owners: new Map(
-            state.records
-              .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
-              .map((r) => [r.issueKey, r.id]),
-          ),
-        }),
+      const before = await journal.read();
+      const { occurrence, activation } = await inspectOccurrence(before.run?.id);
+      await registerVerifiedScan(journal, before, occurrence);
+      const resetGeneration = before.resetGeneration;
+      const owners = new Map(
+        before.records
+          .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
+          .map((r) => [r.issueKey, r.id]),
       );
       const signal = new AbortController().signal;
       const client = await connect(signal);
@@ -274,7 +273,8 @@ export default async function codexReview(
         operatorInput = await native.operatorInput(caller);
         turnId = operatorInput.turnId;
       } else {
-        const { occurrence, activation } = await registerOccurrence(state, save);
+        const { occurrence, activation } = await inspectOccurrence(state.run?.id);
+        await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
         turnId = occurrence.id;
         baseline = activation.baseline;
       }

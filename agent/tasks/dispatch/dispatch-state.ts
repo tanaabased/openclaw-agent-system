@@ -598,13 +598,17 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   }
   async observeIntake<T>(
     run: (
-      state: Pick<DispatchState<R>, 'run' | 'checked'>,
+      state: Pick<DispatchState<R>, 'run' | 'checked' | 'resetGeneration'>,
       save: () => Promise<void>,
     ) => Promise<T>,
   ): Promise<T> {
     return this.exclusive(
       async (state, save) => {
-        const observation = { run: state.run, checked: state.checked };
+        const observation = {
+          run: state.run,
+          checked: state.checked,
+          resetGeneration: state.resetGeneration,
+        };
         return run(observation, async () => {
           state.run = observation.run;
           state.checked = observation.checked;

@@ -140,6 +140,54 @@ describe('agent/tasks/review native first review', () => {
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
 
+  for (const [scenario, job, turn, retained, rejected] of [
+    ['let a fresh review follow a concurrent assignment', 'assignment-job', 'other', false, false],
+    ['keep a competing turn from the same review job', 'native-intake', 'other', false, true],
+    ['retain the action count for the same review turn', 'native-intake', 'same', false, false],
+    ['leave a displaced retained turn closed', 'assignment-job', 'other', true, true],
+  ] as const) {
+    it(`should ${scenario} during native review verification`, async () => {
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const review = await deps.native!.occurrence('review-coordinator');
+      const other = {
+        ...review,
+        id: turn === 'same' ? review.id : 'another-turn',
+        automationId: job,
+      };
+      if (retained) {
+        await journal.observeIntake((state, save) =>
+          acceptCodexIntakeOccurrence(state, review, async () => {}, save),
+        );
+      }
+      const activation = deps.activation!;
+      deps.activation = async (...args) => {
+        assert.equal(args[2], retained);
+        // An independent writer must be able to commit before this native read returns.
+        await journal.exclusive(
+          async (state, save) => {
+            state.run = { ...other, actions: 1 };
+            await save();
+          },
+          false,
+          'occurrence-registration',
+        );
+        return activation(...args);
+      };
+      if (rejected) {
+        deps.connect = async () => assert.fail('stale review must stop before github discovery');
+        await assert.rejects(call('scan'), /dispatch-occurrence-mismatch/u);
+      } else {
+        const result = await call('scan');
+        assert.equal('admitted' in result && result.admitted, 1);
+      }
+      const state = await journal.read();
+      assert.deepEqual(
+        state.run,
+        rejected || turn === 'same' ? { ...other, actions: 1 } : { ...review, actions: 0 },
+      );
+    });
+  }
+
   it('should register issue assignments while a review request lookup is in flight', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const client = await deps.connect!(f.workspace, new AbortController().signal);
