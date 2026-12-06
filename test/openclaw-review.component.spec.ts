@@ -282,7 +282,7 @@ describe('openclaw independent review', () => {
   });
 
   for (const changeOwner of [false, true]) {
-    it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle progress during the routing lookup'}`, async () => {
+    it(`should ${changeOwner ? 'discard routing context for a superseded review' : 'allow lifecycle and report bookkeeping during the routing lookup'}`, async () => {
       const { call, provider: client, ci, at, event, target } = setupReview();
       event.at = at + 1;
       await call('scan');
@@ -293,7 +293,10 @@ describe('openclaw independent review', () => {
         await journal.exclusive(async (state, save) => {
           const record = state.records[0]!;
           if (changeOwner) record.supersededBy = 'a'.repeat(64);
-          else record.lifecycleCheckedAt = 12345;
+          else {
+            record.lifecycleCheckedAt = 12345;
+            record.intakeReportedAt = 12346;
+          }
           await save();
         }, false);
         return lookup(...args);
@@ -307,6 +310,7 @@ describe('openclaw independent review', () => {
       } else {
         assert.equal((await result).status, 'routing-required');
         assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 12345);
+        assert.equal((await journal.read()).records[0]!.intakeReportedAt, 12346);
       }
     });
   }

@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
+import { observeCodexActivity } from '../agent/tasks/dispatch/codex-capacity-reconcile.ts';
 
 import codexReview, { type CodexReviewDependencies } from '../agent/tasks/review/codex-review.ts';
 import type { GitHubPullRequestReview } from '../channels/github/provider/review-types.ts';
@@ -258,11 +259,14 @@ describe('agent/tasks/review native first review', () => {
           throw new Error('retirement lookup skipped');
         }),
       ]);
-      await journal.exclusive(
-        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
-        false,
-        'occurrence-registration',
-      );
+      await journal.exclusive(async (state, save) => {
+        await acceptCodexIntakeOccurrence(state, assignment, async () => {}, save);
+        state.records[0]!.capacityObservation = {
+          at: f.now,
+          code: 'dispatch-capacity-native-ended',
+        };
+        await save();
+      }, false);
     } finally {
       resume.resolve();
       await next;
@@ -271,6 +275,7 @@ describe('agent/tasks/review native first review', () => {
     const state = await journal.read();
     assert.equal(state.run?.id, assignment.id);
     assert.ok(state.records[0]?.lifecycleCheckedAt);
+    assert.equal(state.records[0]?.capacityObservation?.at, f.now);
     assert.equal(state.records[0]?.preparationObservation?.turnId, review.id);
   });
 
@@ -886,15 +891,27 @@ describe('agent/tasks/review native first review', () => {
     assert.equal((await call('next', { projects: f.projects })).status, 'evidence-prepared');
   });
 
-  it('should deliver changed settled ci to the same idle reviewer once before its first publication', async () => {
+  it('should resume the same idle reviewer once while assignment capacity refreshes', async () => {
     await start();
     Object.assign(f.native!, { status: 'idle', turnEnded: true });
     ci.state = 'running';
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
     ci.state = 'settled';
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const at = Date.now();
+    client.getReviewCI = async () => {
+      await journal.exclusive(async (state, save) => {
+        observeCodexActivity(state.records[0]!, f.native!, at);
+        await save();
+      }, false);
+      return ci;
+    };
+    deps.connect = async () => client;
     const result = await call('next', { projects: f.projects });
     assert.equal(result.status, 'evidence-prepared');
+    assert.equal((await journal.read()).records[0]?.capacityObservation?.at, at);
     deps.continuationNative = async () => ({ status: 'uncertain' });
     assert.equal((await call('reconcile', { target })).status, 'input-uncertain');
     deps.continuationNative = async () => ({

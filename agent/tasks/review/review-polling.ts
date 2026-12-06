@@ -1,6 +1,8 @@
 import { automationHash } from '../../automation-hash.ts';
+import type { DispatchRecord } from '../dispatch/codex-dispatch-state.ts';
 import type DispatchStore from '../dispatch/dispatch-state.ts';
 import type { DispatchState, SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
+import type { OpenClawDispatchRecord } from '../dispatch/openclaw-dispatch-state.ts';
 
 export type Locked<R extends SharedDispatchRecord> = {
   state: DispatchState<R>;
@@ -14,13 +16,38 @@ export type Poll<R extends SharedDispatchRecord> = <T, Observation>(
   apply: (locked: Locked<R>, observed: Observation, poll: Poll<R>) => Promise<Step<T>>,
 ) => Promise<Step<T>>;
 
-// Lifecycle scans can refresh this timestamp without changing the review or its native receipts.
-function reviewVersion(record: SharedDispatchRecord) {
-  return automationHash({ ...record, lifecycleCheckedAt: undefined });
+type ReviewRecord = DispatchRecord | OpenClawDispatchRecord;
+
+function reviewVersion(record: ReviewRecord) {
+  return automationHash([
+    record.reviewAdmission,
+    record.reset,
+    record.retirement,
+    record.supersededBy,
+    record.cleanupPending,
+    record.sourceThreadId,
+    record.threadId,
+    record.createdAt,
+    record.request,
+    record.worktree,
+    'project' in record && record.project,
+    'sessionCreation' in record && record.sessionCreation,
+    'nativeTurns' in record && record.nativeTurns,
+    'reviewInput' in record && record.reviewInput,
+    'denial' in record && record.denial,
+    'creationFailure' in record && record.creationFailure,
+    record.reviewObservation,
+    record.reviewPublication,
+    record.context,
+    record.routingInstructions,
+    record.manifestDigest,
+    // OpenClaw reads and replaces the review's feedback as part of the poll.
+    'sessionCreation' in record && record.feedback,
+  ]);
 }
 
 /** Observe without the dispatch lease, then apply to the same current owner under the lease. */
-export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
+export default function reviewCandidates<R extends ReviewRecord, T, F>(
   journal: DispatchStore<R>,
   scope: Omit<Locked<R>, 'record'>,
   candidates: Iterable<R>,

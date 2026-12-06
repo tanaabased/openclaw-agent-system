@@ -338,30 +338,82 @@ describe('issue pickup selection through native journals', () => {
       assert.equal(f.effects.writes, 0);
     });
 
-    it(`should continue pickup when intake admits an unrelated issue without reserving capacity through ${runtime}`, async () => {
+    it(`should finish discovery while another issue takes the last slot and recheck capacity before assigning through ${runtime}`, async () => {
       const f = await fixture(runtime);
       const read = f.client.projectCandidate;
       const unrelatedId = 'a'.repeat(64);
       f.client.projectCandidate = async (...args) => {
         const observation = await read(...args);
         f.client.projectCandidate = read;
-        await f.journal.exclusive(async (state, save) => {
-          state.records.push({
-            id: unrelatedId,
-            intakeId: unrelatedId,
-            issueKey: pickupIssueKey(state.issuePickup!, 'other-issue-node', f.repository.nodeId),
-            sourceThreadId: 'assignment-thread',
-            createdAt: f.clock.now,
-            manifestDigest: 'manifest',
-          });
-          await save();
-        }, false);
+        const row = {
+          id: unrelatedId,
+          intakeId: unrelatedId,
+          issueKey: unrelatedId,
+          sourceThreadId: 'assignment-thread',
+          createdAt: f.clock.now,
+          manifestDigest: 'manifest',
+          context: '{}',
+          routing: '{}',
+        };
+        if (runtime === 'codex') {
+          await (f.journal as CodexDispatchStore).exclusive(async (state, save) => {
+            state.records.push({
+              ...row,
+              project: {
+                id: 'other',
+                path: root,
+                commonDir: root,
+                ref: 'main',
+                commit: 'a'.repeat(40),
+              },
+              request: {
+                title: 'other issue',
+                prompt: 'a reserved assignment',
+                model: 'model',
+                thinking: 'high',
+                target: {
+                  type: 'project',
+                  projectId: 'other',
+                  environment: {
+                    type: 'worktree',
+                    startingState: { type: 'branch', branchName: 'main' },
+                  },
+                },
+              },
+            });
+            await save();
+          }, false);
+        } else {
+          await (f.journal as OpenClawDispatchStore).exclusive(async (state, save) => {
+            state.records.push({
+              ...row,
+              worktree: root,
+              request: {
+                key: 'agent:receiver:other',
+                idempotencyKey: unrelatedId,
+                agentId: 'receiver',
+                label: 'other issue',
+                category: 'other',
+                cwd: root,
+                model: 'model',
+                thinkingLevel: 'high',
+              },
+              sessionCreation: {
+                attempted: false,
+                sourceSessionId: 'assignment-session',
+                sourceRunId: 'assignment-run',
+                sourceToolCallId: 'assignment-tool-call',
+              },
+            });
+            await save();
+          }, false);
+        }
         return observation;
       };
       const selection = await f.select();
       assert.ok((await f.journal.read()).records.some((record) => record.id === unrelatedId));
-      assert.equal((await f.pickup({ selection })).status, 'assigned');
-      assert.equal(f.effects.writes, 1);
+      assert.equal((await f.pickup({ selection })).status, 'at-capacity');
+      assert.equal(f.effects.writes, 0);
     });
 
     it(`should recheck a candidate claimed by intake during discovery through ${runtime}`, async () => {

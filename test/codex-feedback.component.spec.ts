@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { parseCleanupConfiguration } from '../agent/cleanup-configuration.ts';
 import reconcileCodexLifecycle from '../agent/tasks/dispatch/codex-assignment-lifecycle.ts';
+import { observeCodexActivity } from '../agent/tasks/dispatch/codex-capacity-reconcile.ts';
 import {
   runCodexDispatch,
   type CodexDispatchDependencies,
@@ -932,7 +933,41 @@ describe('agent/codex-feedback', () => {
     assert.ok(calls > 0);
   });
 
-  it('should retain a verified feedback receipt when lifecycle and reporting timestamps advance', async () => {
+  it('should retain a verified feedback receipt while assignment activity and discovery advance', async () => {
+    const ref = await prepare();
+    const found = await deps.native!.find({
+      sourceThreadId: 'intake',
+      prompt: 'assessment',
+      createdAfter: baseline,
+      threadId: 'child',
+    });
+    assert.ok(found);
+    await store.exclusive(async (state, save) => {
+      observeCodexActivity(state.records[0]!, found, baseline);
+      await save();
+    });
+    sent = true;
+    turn = 'feedback';
+    const read = deps.continuationNative!;
+    deps.continuationNative = async (...args) => {
+      const receipt = await read(...args);
+      await store.exclusive(async (state, save) => {
+        const owner = state.records[0]!;
+        observeCodexActivity(owner, found, baseline + 1);
+        owner.feedback!.scannedTime = baseline + 2;
+        await save();
+      }, false);
+      return receipt;
+    };
+    await call('reconcile', ref);
+    const owner = (await store.read()).records[0]!;
+    assert.equal(owner.capacityObservation?.at, baseline + 1);
+    assert.equal(owner.feedback?.scannedTime, baseline + 2);
+    assert.equal(owner.nativeInactive, undefined);
+    assert.equal(owner.feedback!.events[0]!.phase, 'delivered');
+  });
+
+  it('should withhold a feedback receipt when the selected native attempt changes', async () => {
     const ref = await prepare();
     sent = true;
     turn = 'feedback';
@@ -940,17 +975,15 @@ describe('agent/codex-feedback', () => {
     deps.continuationNative = async (...args) => {
       const receipt = await read(...args);
       await store.exclusive(async (state, save) => {
-        state.records[0]!.lifecycleCheckedAt = 12345;
-        state.records[0]!.intakeReportedAt = 12346;
+        state.records[0]!.feedback!.events[0]!.attempt!.sourceTurnId = 'different-attempt';
         await save();
       }, false);
       return receipt;
     };
-    await call('reconcile', ref);
-    const owner = (await store.read()).records[0]!;
-    assert.equal(owner.lifecycleCheckedAt, 12345);
-    assert.equal(owner.intakeReportedAt, 12346);
-    assert.equal(owner.feedback!.events[0]!.phase, 'delivered');
+    await assert.rejects(call('reconcile', ref), /private-state-snapshot-conflict/);
+    const event = (await store.read()).records[0]!.feedback!.events[0]!;
+    assert.equal(event.phase, 'prepared');
+    assert.equal(event.attempt?.sourceTurnId, 'different-attempt');
   });
 
   it('should discard native feedback receipt evidence when its owner resets during lookup', async () => {

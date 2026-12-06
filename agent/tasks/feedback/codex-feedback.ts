@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import withoutDispatchObservationTimes from '../dispatch/dispatch-observation-times.ts';
 import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
 import { resolve } from 'node:path';
@@ -230,16 +229,30 @@ async function runCodexFeedbackScoped(
         }
       }, false);
     let selectedOwner: string | undefined;
+    let selectedEvent: string | undefined;
     const ownerSnapshot = (state: DispatchState) => {
       const owner = state.records.find((record) => record.id === selectedOwner);
       if (!owner) return;
-      return {
-        ...withoutDispatchObservationTimes(owner),
-        feedback: owner.feedback && {
-          ...owner.feedback,
-          events: owner.feedback.events.map((event) => ({ ...event, intakeReportedAt: undefined })),
-        },
-      };
+      const event = owner.feedback?.events.find((event) => event.id === selectedEvent);
+      const activity = owner.capacityObservation;
+      return [
+        owner.intakeId,
+        owner.manualIssue,
+        owner.reviewAdmission,
+        taskPullRequest(owner),
+        owner.sourceThreadId,
+        owner.threadId,
+        owner.createdAt,
+        owner.request,
+        owner.worktree,
+        owner.reset,
+        owner.supersededBy,
+        owner.cleanupPending,
+        owner.retirement,
+        owner.nativeInactive,
+        activity && [activity.threadId, activity.turnId, activity.code],
+        event && { ...event, intakeReportedAt: undefined },
+      ];
     };
     const peerChecks: Array<(records: DispatchRecord[]) => boolean> = [];
     const processFeedback = async (
@@ -318,7 +331,6 @@ async function runCodexFeedbackScoped(
             event.phase = 'delivered';
             record.feedback!.lastServedAt = now;
             delete record.nativeInactive;
-            delete record.capacityObservation;
             delete event.code;
             delete event.retry;
             delete event.retryAfter;
@@ -366,6 +378,7 @@ async function runCodexFeedbackScoped(
         for (const event of events) {
           if (!state.records.includes(record) || record.reset || record.supersededBy) continue;
           selectedOwner = record.id;
+          selectedEvent = event?.id;
           peerChecks.length = 0;
           let sourcePresentation: string | undefined;
           try {
@@ -536,7 +549,6 @@ async function runCodexFeedbackScoped(
                 retain(prepared) {
                   event.attempt = prepared;
                   delete record.nativeInactive;
-                  delete record.capacityObservation;
                   event.phase = 'prepared';
                 },
                 reconcile: () => reconcileInput(record, event),

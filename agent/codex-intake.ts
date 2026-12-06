@@ -373,7 +373,7 @@ export async function runCodexIssuePickup(
       authority = { enrollment: retained.enrollment, receipts: [] };
     }
     return await withDispatchTask('codex', undefined, () =>
-      withPickupJournal(journal, input, codexItemOccupied, async (state, save, signal) => {
+      withPickupJournal(journal, input, async (state, save, signal) => {
         const readPolicy = async () => {
           const live = await selectCodexTaskContext(pluginData, deps);
           if (live.store.location.scope !== current.store.location.scope || !live.policy)

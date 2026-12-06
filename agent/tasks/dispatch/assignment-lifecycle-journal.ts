@@ -23,8 +23,28 @@ export default function withLifecycleJournal<R extends SharedDispatchRecord, T>(
   let owner: string | undefined;
   const watched = (state: DispatchState<R>) => {
     const record = state.records.find((entry) => entry.id === owner);
-    // A report can acknowledge this task while the lifecycle owner is inspecting it.
-    return record && { ...record, intakeReportedAt: undefined };
+    if (!record) return;
+    return [
+      record.intakeId,
+      record.manualIssue,
+      record.reviewAdmission,
+      record.sourceThreadId,
+      record.threadId,
+      record.createdAt,
+      record.request,
+      record.worktree,
+      'project' in record && record.project,
+      'sessionCreation' in record && record.sessionCreation,
+      'receiptThreadId' in record && record.receiptThreadId,
+      record.reset,
+      record.supersededBy,
+      record.cleanupPending,
+      record.retirement && { ...record.retirement, cleanupReportedAt: undefined },
+      record.assignmentObservation,
+      record.feedbackReactivation,
+      record.nativeInactive,
+      Boolean(record.effective),
+    ];
   };
   return store.transaction(
     (state, save, signal, protect) =>

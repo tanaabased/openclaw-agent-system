@@ -113,7 +113,7 @@ export default class OpenClawIntake {
       }
       const journal = dispatch(store.location.root);
       const occupied = openClawItemOccupied;
-      return await withPickupJournal(journal, input, occupied, async (state, save, signal) => {
+      return await withPickupJournal(journal, input, async (state, save, signal) => {
         const readPolicy = async () => {
           const loaded = await this.dependencies.manifestService.loadForAgentId(
             manifest.agent.id,

@@ -10,14 +10,12 @@ import type { DispatchState, SharedDispatchRecord } from './tasks/dispatch/dispa
 export default function withPickupJournal<R extends SharedDispatchRecord, T>(
   journal: DispatchStore<R>,
   input: PickupInput,
-  occupied: (record: R) => boolean,
   run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
 ) {
   if (input.selection || input.cancel) return journal.exclusive(run);
   const observation = (state: DispatchState<R>) => ({
     generation: state.resetGeneration,
     pickup: state.issuePickup,
-    occupied: state.records.filter(occupied).length,
     isolated: state.isolatedRecords?.map((entry) => entry.issueKey) ?? [],
     managed: state.records
       .filter((record) => !record.reset && !record.supersededBy)
@@ -48,10 +46,8 @@ export default function withPickupJournal<R extends SharedDispatchRecord, T>(
       isolated: snapshot.isolated.filter((key) => relevant.has(key)).sort(),
       managed: snapshot.managed.filter(([key]) => relevant.has(key)),
     });
-    // Unrelated records matter to capacity only when they actually reserve a slot.
+    // Selection checks live capacity under the lease before it can assign an issue.
     if (
-      expected.occupied !== live.occupied ||
-      expected.isolated.length !== live.isolated.length ||
       !isDeepStrictEqual(expected.pickup, live.pickup) ||
       !isDeepStrictEqual(custody(expected), custody(live))
     )

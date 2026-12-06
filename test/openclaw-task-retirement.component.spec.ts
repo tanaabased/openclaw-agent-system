@@ -86,7 +86,7 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(record?.retirement, undefined);
   });
 
-  it('should reach queued work when a report writes during another issue lifecycle lookup', async () => {
+  it('should reach queued work when assignment bookkeeping changes during a lifecycle lookup', async () => {
     const { items } = await fixtureState.assignments(2, 2);
     const first = await fixtureState.next();
     await fixtureState.prepare(first);
@@ -102,7 +102,7 @@ describe('agent/openclaw task-retirement', () => {
         reported = true;
         items.find((entry) => entry.nodeId === item.nodeId)!.state = 'closed';
         await journal.exclusive(async (state, save) => {
-          state.records.find((record) => record.id === first.id)!.intakeReportedAt = now;
+          state.records.find((record) => record.id === first.id)!.retryAfter = now;
           await save();
         }, false);
       }
@@ -113,7 +113,7 @@ describe('agent/openclaw task-retirement', () => {
     assert.ok(reported);
     const state = await journal.read();
     const firstRecord = state.records.find((record) => record.id === first.id);
-    assert.equal(firstRecord?.intakeReportedAt, now);
+    assert.equal(firstRecord?.retryAfter, now);
     assert.equal(firstRecord?.retirement?.reason, 'issue-closed');
     assert.ok(state.records.some((record) => record.id === next.id));
   });
@@ -128,7 +128,7 @@ describe('agent/openclaw task-retirement', () => {
     client.getItem = async (...args) => {
       const item = await read(...args);
       await journal.exclusive(async (state, save) => {
-        state.records[0]!.blocker = 'newer-owner-observation';
+        state.records[0]!.supersededBy = 'a'.repeat(64);
         await save();
       }, false);
       return item;
@@ -145,7 +145,7 @@ describe('agent/openclaw task-retirement', () => {
       /private-state-snapshot-conflict/,
     );
     const [owner] = (await journal.read()).records;
-    assert.equal(owner?.blocker, 'newer-owner-observation');
+    assert.equal(owner?.supersededBy, 'a'.repeat(64));
     assert.equal(owner?.retirement, undefined);
     assert.equal(
       fixtureState.calls.some((call) => call.method === 'sessions.patch' && call.params.archived),
