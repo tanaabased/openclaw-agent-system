@@ -105,6 +105,7 @@ describe('openclaw independent review', () => {
 
   it('should discard a manual admission when reset during its provider lookup', async () => {
     const { provider, target } = setupReview();
+    f.multiple = true;
     const caller = {
       sessionKey: 'agent:receiver:operator',
       sessionId: 'operator-session',
@@ -730,14 +731,24 @@ describe('openclaw independent review', () => {
             : {}),
         },
       );
+    const { journal: reviewJournal } = await f.service.scope(f.manifest, f.root);
+    const getCI = provider.getReviewCI;
+    provider.getReviewCI = async (...args) => {
+      provider.getReviewCI = getCI;
+      await reviewJournal.exclusive(async (state, save) => {
+        state.discoveryProgress = { pending: true, reported: false, sources: 2 };
+        await save();
+      }, false);
+      return getCI(...args);
+    };
     const published = await publish('publish');
+    assert.equal((await reviewJournal.read()).discoveryProgress?.sources, 2);
     assert.equal(published.status, 'published');
     assert.ok(
       'presentation' in published &&
         String(published.presentation).includes('@operator Repair the failing assertion.'),
     );
     const listReviews = provider.reviews.listReviews.bind(provider.reviews);
-    const { journal: reviewJournal } = await f.service.scope(f.manifest, f.root);
     provider.reviews.listReviews = async (...args) => {
       await reviewJournal.exclusive(async () => true, false);
       return listReviews(...args);

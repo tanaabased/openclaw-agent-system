@@ -1,3 +1,4 @@
+import { withPrivateStateLock } from '../core/private-state-lock-context.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { bindInstanceStore } from '../agent/storage/pickup-backend.ts';
@@ -770,6 +771,46 @@ describe('agent/codex dispatch', () => {
     assert.equal(records[0]!.claimAccepted, undefined);
     assert.deepEqual(await store.read(), before);
     assert.doesNotMatch(comments[0]!.body, /Assignment accepted/u);
+  });
+
+  it('should cancel github work if the lease acquired after account connection is lost', async () => {
+    const bin = join(fixtureState.root, 'bin');
+    await mkdir(bin);
+    await writeFile(join(bin, 'gh'), '', { mode: 0o700 });
+    const previousPath = process.env.PATH;
+    const lease = new AbortController();
+    let processSignal: AbortSignal | undefined;
+    try {
+      process.env.PATH = bin;
+      const { account } = await connectCodexGitHubAccount(
+        fixtureState.workspace,
+        new AbortController().signal,
+        async (argv, options) => {
+          if (!argv.includes('/user')) {
+            lease.abort(new Error('lease lost'));
+            processSignal = options.signal;
+          }
+          return {
+            code: 0,
+            killed: false,
+            signal: null,
+            termination: 'exit',
+            stderr: '',
+            stdout: JSON.stringify(fixtureState.fixture.client.identity),
+          };
+        },
+      );
+      await assert.rejects(
+        withPrivateStateLock(
+          { signal: lease.signal, assertHeld: () => lease.signal.throwIfAborted() },
+          () => account.execute(['api', '/fixture']),
+        ),
+        /lease lost/u,
+      );
+      assert.equal(processSignal?.reason, lease.signal.reason);
+    } finally {
+      process.env.PATH = previousPath;
+    }
   });
 
   it('should inherit native adapter capture and preserve signal versus timeout metadata', async () => {

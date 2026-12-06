@@ -704,6 +704,34 @@ describe('agent/tasks/review native first review', () => {
     });
   }
 
+  it('should preserve a competing publication that finishes during the readiness lookup', async () => {
+    ci.state = 'settled';
+    await call('scan');
+    await call('next');
+    await call('prepare', {
+      target,
+      assessment: { complexity: 'medium', reason: 'Review the changes.' },
+    });
+    f.created();
+    await call('reconcile', { target });
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    deps.connect = async () => client;
+    const publish = (body: string) =>
+      call('publish', { draft: { event: 'COMMENT', body, comments: [] } }, 'issue-thread');
+    const getCI = client.getReviewCI;
+    client.getReviewCI = async (...args) => {
+      client.getReviewCI = getCI;
+      assert.equal((await publish('The competing review.')).status, 'published');
+      return getCI(...args);
+    };
+    await assert.rejects(publish('The original review.'), /review-owner-changed/u);
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const publication = (await journal.read()).records[0]?.reviewPublication;
+    assert.equal(writes, 1);
+    assert.equal(publication?.draft.body, 'The competing review.');
+    assert.equal(publication?.receipt?.databaseId, 81);
+  });
+
   it('should resume an old review request through running ci and publish once', async () => {
     const scan = await call('scan');
     assert.equal(scan.status, 'observed');

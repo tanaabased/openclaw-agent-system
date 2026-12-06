@@ -460,6 +460,12 @@ export default async function codexReview(
           save,
           journal,
           state.resetGeneration,
+          async (live) => {
+            const owner = await selectCodexTaskOwner(live.records, caller, native.find);
+            if (owner?.record.id !== owned.id || owner.native.turnId !== turnId)
+              throw new Error('review-owner-changed');
+            await verifyOwnerCheckout(owner);
+          },
         );
       }
       if (input.operation === 'publish') throw new Error('review-native-owner-required');

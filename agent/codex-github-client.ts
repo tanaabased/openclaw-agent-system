@@ -1,3 +1,4 @@
+import { privateStateLockSignal } from '../core/private-state-lock-context.ts';
 import cliOutputComplete from '../api/cli-output-complete.ts';
 import GitHubRequestCooldown from '../core/github-request-cooldown.ts';
 import {
@@ -55,7 +56,7 @@ export default async function connectCodexGitHubAccount(
       ...(options?.maxOutputBytes === undefined ? {} : { maxOutputBytes: options.maxOutputBytes }),
       killGraceMs: 1000,
       killProcessTree: true,
-      signal,
+      signal: privateStateLockSignal(signal),
     });
     const captured = {
       stdout: result.stdout,

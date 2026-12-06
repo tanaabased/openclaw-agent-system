@@ -367,6 +367,13 @@ export default async function openClawReview(
         save,
         journal,
         state.resetGeneration,
+        async (live) => {
+          const current = live.records.find((record) => activeReview(record) && callerOwns(record));
+          if (current?.id !== owned.id) throw new Error('review-owner-changed');
+          await deps.credential.use(authority, (request) =>
+            describeIssueSession(request, current, deps.config()),
+          );
+        },
       );
     }
     if (!['next', 'prepare', 'reconcile'].includes(input.operation))
