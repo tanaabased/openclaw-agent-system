@@ -893,29 +893,52 @@ describe('agent/shared dispatch state', () => {
     assert.equal((await store.read()).records[0]!.context, 'outer observation');
   });
 
-  it('should cancel transaction acquisition while an independent writer still holds its lease', async () => {
-    const store = codexStore(scope);
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const held = store.exclusive(async () => {
-      entered.resolve();
-      await release.promise;
+  for (const [runtime, makeStore] of [
+    ['codex', codexStore],
+    ['openclaw', openclawStore],
+  ] as const) {
+    it(`should read a ${runtime} transaction snapshot while waiting to checkpoint behind a writer`, async () => {
+      const store = makeStore(scope);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const held = store.exclusive(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      const controller = new AbortController();
+      try {
+        await entered.promise;
+        const other = makeStore(scope);
+        const observed = Promise.withResolvers<void>();
+        const pending = other.transaction(
+          async (state, save) => {
+            state.discoveryCheckedAt = 1;
+            observed.resolve();
+            await save();
+          },
+          { signal: controller.signal },
+        );
+        // The callback must enter before the writer releases, even when its save cannot.
+        const deadline = AbortSignal.timeout(500);
+        try {
+          await Promise.race([
+            observed.promise,
+            new Promise<never>((_resolve, reject) =>
+              deadline.addEventListener('abort', () => reject(deadline.reason), { once: true }),
+            ),
+          ]);
+          assert.equal((await other.read()).discoveryCheckedAt, undefined);
+        } finally {
+          controller.abort(new Error('cancelled checkpoint'));
+          await assert.rejects(pending, /cancelled checkpoint/);
+        }
+        assert.equal((await other.read()).discoveryCheckedAt, undefined);
+      } finally {
+        release.resolve();
+        await held;
+      }
     });
-    await entered.promise;
-    const controller = new AbortController();
-    const other = codexStore(scope);
-    const pending = other.transaction(async () => assert.fail('cancelled transaction entered'), {
-      signal: controller.signal,
-    });
-    controller.abort(new Error('cancelled transaction'));
-    try {
-      await assert.rejects(pending, /cancelled transaction/);
-    } finally {
-      release.resolve();
-      await held;
-    }
-    await other.exclusive(async () => {});
-  });
+  }
 
   it('should refresh durable checkpoints without treating omitted optional fields as competing edits', async () => {
     const store = codexStore(scope);

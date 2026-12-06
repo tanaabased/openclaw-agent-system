@@ -681,13 +681,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       ? AbortSignal.any([options.signal, lifetime.signal])
       : lifetime.signal;
     signal.throwIfAborted();
-    await this.assertManagement();
-    const state = await this.exclusive(
-      async (current) => current,
-      true,
-      'dispatch-reconcile',
-      signal,
-    );
+    const state = await this.readManaged();
+    signal.throwIfAborted();
     let before = structuredClone(state);
     const commit = async (current: DispatchState<R>, save: () => Promise<void>) => {
       signal.throwIfAborted();
