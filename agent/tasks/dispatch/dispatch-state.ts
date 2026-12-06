@@ -46,6 +46,18 @@ const text = Type.String({ minLength: 1, maxLength: 4096 });
 const hash = Type.String({ pattern: '^[a-f0-9]{64}$' });
 export const dispatchRecordProperties = {
   delivery: Type.Optional(issueDeliveryStateSchema),
+  deliveryHistory: Type.Optional(
+    Type.Array(
+      Type.Object(
+        {
+          delivery: issueDeliveryStateSchema,
+          announcement: Type.Optional(deliveryAnnouncementStateSchema),
+          announcementRecovery: Type.Optional(announcementRecoverySchema),
+        },
+        { additionalProperties: false },
+      ),
+    ),
+  ),
   announcement: Type.Optional(deliveryAnnouncementStateSchema),
   announcementRecovery: Type.Optional(announcementRecoverySchema),
   blocker: Type.Optional(text),

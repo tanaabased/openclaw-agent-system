@@ -135,6 +135,11 @@ The agent asks when it needs clarification. Once the PR is ready, mention
 `@tanaabot` in PR comments or inline review replies to request changes to the same
 work. Configured reviewers can direct these follow-ups; merging remains your decision.
 
+In OpenClaw and standalone Codex, you can explicitly ask the agent to publish a
+follow-up PR from a fresh branch in the same issue conversation. Keep the issue
+open and merge or close the previous PR first. If a previous publication is still
+uncertain, reconcile it on its original branch before publishing another.
+
 ### Let the agent choose whether to plan or implement
 
 Use Auto for a mix of straightforward fixes and issues that need discussion. Keep

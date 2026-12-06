@@ -45,11 +45,16 @@ describe('agent/openclaw-delivery', () => {
   let pr: Record<string, unknown> | undefined;
   let input: Omit<Parameters<typeof openClawDelivery>[0], 'action'>;
   let rejectCreation = false;
+  let prNumber: number, issueOpen: boolean;
+  let priorPullRequests: Map<number, Record<string, unknown>>;
   let adopted = false;
   beforeEach(async () => {
     rejectCreation = false;
     adopted = false;
     root = await realpath(await mkdtemp(join(tmpdir(), 'openclaw-delivery-')));
+    prNumber = 7;
+    issueOpen = true;
+    priorPullRequests = new Map();
     announcement = announcementFixture({ login: 'agent', nodeId: 'U_agent', type: 'User' });
     creates = pushes = saves = linkWrites = 0;
     linked = lostLink = false;
@@ -156,7 +161,10 @@ describe('agent/openclaw-delivery', () => {
               if (argv.includes('graphql')) {
                 const request = JSON.parse(stdin!);
                 if (request.query.startsWith('mutation')) {
-                  assert.deepEqual(request.variables, { issue: 'I_issue', pullRequests: ['PR_7'] });
+                  assert.deepEqual(request.variables, {
+                    issue: 'I_issue',
+                    pullRequests: [`PR_${prNumber}`],
+                  });
                   linkWrites++;
                   if (failLink) throw new Error('link write failed');
                   linked = true;
@@ -167,23 +175,43 @@ describe('agent/openclaw-delivery', () => {
                 }
                 if (failLink) throw new Error('link read failed');
                 return response({
-                  id: 'PR_7',
+                  id: `PR_${prNumber}`,
                   closingIssuesReferences: { nodes: linked ? [{ id: 'I_issue' }] : [] },
                 });
               }
               const endpoint = argv.find((arg) => arg.startsWith('repos/'));
               if (
-                endpoint === 'repos/owner/repo/pulls/7' &&
+                argv.includes('{nodeId:.node_id,state}') &&
+                endpoint === 'repos/owner/repo/issues/3'
+              )
+                return response({ nodeId: 'I_issue', state: issueOpen ? 'open' : 'closed' });
+              if (
+                argv.includes(
+                  '{nodeId:.node_id,number,state,repositoryId:.base.repo.node_id,headRef:.head.ref,authorId:.user.node_id}',
+                )
+              ) {
+                const prior = priorPullRequests.get(Number(endpoint?.split('/').at(-1)));
+                return response({
+                  nodeId: prior?.itemNodeId ?? pr?.itemNodeId,
+                  number: prior?.number ?? pr?.number,
+                  state: prior?.state ?? pr?.state,
+                  repositoryId: 'R_repo',
+                  headRef: prior?.headRef ?? pr?.headRef,
+                  authorId: 'U_agent',
+                });
+              }
+              if (
+                endpoint === `repos/owner/repo/pulls/${prNumber}` &&
                 argv.includes('{nodeId:.node_id,title,body}')
               )
                 return response({ nodeId: pr?.itemNodeId, title: pr?.title, body: pr?.body });
               if (
-                endpoint === 'repos/owner/repo/pulls/7' &&
+                endpoint === `repos/owner/repo/pulls/${prNumber}` &&
                 argv.some((arg) => arg.includes('branch:.head.ref'))
               )
                 return response({
-                  nodeId: 'PR_7',
-                  number: 7,
+                  nodeId: `PR_${prNumber}`,
+                  number: prNumber,
                   state: 'open',
                   repositoryId: 'R_repo',
                   headRepositoryId: 'R_repo',
@@ -215,8 +243,8 @@ describe('agent/openclaw-delivery', () => {
                 const created = JSON.parse(stdin!);
                 if (!missing)
                   pr = {
-                    itemNodeId: 'PR_7',
-                    number: 7,
+                    itemNodeId: `PR_${prNumber}`,
+                    number: prNumber,
                     state: 'open',
                     baseRef: created.base,
                     headRef: created.head,
@@ -227,18 +255,18 @@ describe('agent/openclaw-delivery', () => {
                 return response(pr);
               }
               if (
-                endpoint === 'repos/owner/repo/pulls/7' &&
+                endpoint === `repos/owner/repo/pulls/${prNumber}` &&
                 argv.some((arg) => arg.includes('draft,state'))
               )
                 return response({
-                  nodeId: 'PR_7',
+                  nodeId: `PR_${prNumber}`,
                   draft: announcement.draft,
                   state: 'open',
                   head: remote,
                   title: pr?.title,
                   body: pr?.body,
                 });
-              if (endpoint === 'repos/owner/repo/pulls/7' && argv.includes('PATCH')) {
+              if (endpoint === `repos/owner/repo/pulls/${prNumber}` && argv.includes('PATCH')) {
                 patches++;
                 if (failPatch === 'before') throw new Error('update interrupted');
                 pr = { ...pr, ...JSON.parse(stdin!) };
@@ -247,13 +275,13 @@ describe('agent/openclaw-delivery', () => {
               }
               if (
                 adopted &&
-                endpoint === 'repos/owner/repo/pulls/7' &&
+                endpoint === `repos/owner/repo/pulls/${prNumber}` &&
                 argv.some((arg) => arg.includes('itemNodeId:'))
               )
                 return response(pr);
-              if (endpoint === 'repos/owner/repo/pulls/7')
+              if (endpoint === `repos/owner/repo/pulls/${prNumber}`)
                 return response({
-                  nodeId: 'PR_7',
+                  nodeId: `PR_${prNumber}`,
                   repositoryId: 'R_repo',
                   headRepositoryId: 'R_repo',
                   headSha: remote,
@@ -267,7 +295,7 @@ describe('agent/openclaw-delivery', () => {
                     (adopted ? 'release' : 'main'),
                   headRef: record.adoptedPullRequest?.branch ?? pr?.headRef ?? branch,
                   state: 'open',
-                  number: 7,
+                  number: prNumber,
                 });
               throw new Error('unexpected request');
             },
@@ -282,6 +310,7 @@ describe('agent/openclaw-delivery', () => {
   const request = (
     operation:
       | 'bind'
+      | 'link'
       | 'prepare'
       | 'publish'
       | 'reconcile'
@@ -295,6 +324,66 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
+  it('should deliver through a third branch without changing settled receipts or duplicating an uncertain pr', async () => {
+    input.operator = true;
+    const first = await publish();
+    await request('link');
+    const original = structuredClone(record.delivery);
+    assert.ok(original?.reconciled);
+    const selectNext = (state: 'open' | 'closed', merged: boolean) => {
+      priorPullRequests.set(prNumber, { ...pr!, state, merged });
+      prNumber++;
+      branch = `follow-up-${prNumber}`;
+      head = String(prNumber).repeat(40);
+      remote = '';
+      pr = undefined;
+      linked = false;
+    };
+    selectNext('open', false);
+    const content = { title: 'Follow-up work', body: 'New description.' };
+    await assert.rejects(request('prepare', content), /delivery-prior-pull-request-not-closed/);
+    priorPullRequests.set(7, { ...priorPullRequests.get(7), state: 'closed', merged: true });
+    issueOpen = false;
+    await assert.rejects(request('prepare', content), /delivery-successor-issue-not-open/);
+    issueOpen = true;
+    assert.equal((await request('prepare', content)).status, 'prepared');
+    assert.deepEqual(record.delivery, original);
+    assert.equal(creates, 1);
+    lost = true;
+    await assert.rejects(request('publish', content), /response lost/);
+    const uncertain = structuredClone(record.delivery);
+    assert.ok(uncertain?.creationAttempted && !uncertain.reconciled);
+    const retryBranch = branch;
+    branch = 'attempted-third-branch';
+    await assert.rejects(request('prepare', content), /delivery-reconciliation-required/);
+    assert.deepEqual(record.delivery, uncertain);
+    branch = retryBranch;
+    lost = false;
+    const second = await publish(content);
+    assert.equal(second.status, 'published');
+    assert.ok('pullRequest' in second);
+    assert.equal(second.pullRequest?.pullRequestNumber, 8);
+    assert.equal(creates, 2);
+    selectNext('closed', false);
+    const third = await publish({ title: 'Third change', body: 'Separate description.' });
+    assert.equal(third.status, 'published');
+    assert.ok('pullRequest' in third);
+    assert.equal(third.pullRequest?.pullRequestNumber, 9);
+    const linkedThird = await request('link');
+    assert.ok('pullRequest' in linkedThird);
+    assert.equal(linkedThird.pullRequest?.pullRequestNumber, 9);
+    assert.equal(creates, 3);
+    assert.ok('pullRequest' in first);
+    assert.equal(first.pullRequest?.pullRequestNumber, 7);
+    const history = record.deliveryHistory;
+    assert.deepEqual(history?.[0]?.delivery, original);
+    assert.equal(history?.[1]?.delivery.pullRequest?.pullRequestNumber, 8);
+    assert.equal(
+      new Set([history?.[0]?.delivery.id, history?.[1]?.delivery.id, record.delivery?.id]).size,
+      3,
+    );
+  });
+
   async function publish(content = { title: 'Fix issue', body: 'Closes #3' }) {
     const prepared = await request('prepare', content);
     assert.ok('publishRequest' in prepared && prepared.publishRequest);
