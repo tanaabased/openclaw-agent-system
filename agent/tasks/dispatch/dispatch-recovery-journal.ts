@@ -10,24 +10,23 @@ export default async function withRecoveryJournal<R extends SharedDispatchRecord
   waitForLock = true,
 ) {
   if (!previewId) return store.exclusive(run, waitForLock);
-  return store.transaction(async (state, _save, signal) => {
-    const key = state.records.find((record) => record.id === previewId)?.issueKey;
-    const owners = (snapshot: DispatchState<R>) =>
-      snapshot.records.filter((record) => record.issueKey === key);
-    const before = structuredClone(owners(state));
-    const result = await run(
-      state,
-      async () => {
-        throw new Error('dispatch-recovery-preview-read-only');
-      },
-      signal,
-    );
-    const latest = await store.read();
-    if (
-      state.resetGeneration !== latest.resetGeneration ||
-      !isDeepStrictEqual(before, owners(latest))
-    )
-      throw new Error('dispatch-recovery-stale');
-    return result;
-  });
+  const state = await store.readManaged();
+  const key = state.records.find((record) => record.id === previewId)?.issueKey;
+  const owners = (snapshot: DispatchState<R>) =>
+    snapshot.records.filter((record) => record.issueKey === key);
+  const before = structuredClone(owners(state));
+  const result = await run(
+    state,
+    async () => {
+      throw new Error('dispatch-recovery-preview-read-only');
+    },
+    new AbortController().signal,
+  );
+  const latest = await store.readManaged();
+  if (
+    state.resetGeneration !== latest.resetGeneration ||
+    !isDeepStrictEqual(before, owners(latest))
+  )
+    throw new Error('dispatch-recovery-stale');
+  return result;
 }

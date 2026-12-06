@@ -181,7 +181,10 @@ describe('agent/codex dispatch', () => {
     fixtureState.native!.turnStatus = 'completed';
     fixtureState.native!.turnEnded = true;
     const before = await store.read();
-    const preview = await fixtureState.request('recover', input, { threadId: 'operator' });
+    // A committed preview remains available while a writer holds the journal.
+    const preview = await store.exclusive(() =>
+      fixtureState.request('recover', input, { threadId: 'operator' }),
+    );
     assert.equal(preview.status, 'recovery-available');
     assert.deepEqual(await store.read(), before);
     observed.head = '2'.repeat(40);

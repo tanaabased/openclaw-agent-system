@@ -631,6 +631,10 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     }
     return (await this.read()).records.filter((record) => record.threadId === threadId);
   }
+  async readManaged(): Promise<DispatchState<R>> {
+    await this.assertManagement();
+    return this.read();
+  }
   async read(): Promise<DispatchState<R>> {
     return (await this.snapshot()).state;
   }
