@@ -1,3 +1,4 @@
+import { automationHash } from './automation-hash.ts';
 import type { ManagedIssueState as IntakeState } from './tasks/managed-issue.ts';
 import type { DispatchRecord } from './tasks/dispatch/codex-dispatch-state.ts';
 import type { OpenClawDispatchRecord } from './tasks/dispatch/openclaw-dispatch-state.ts';
@@ -45,4 +46,12 @@ export function notificationResetResources(inventory: ResetInventory): Notificat
       ['chat', 'worktree'].indexOf(a.kind) - ['chat', 'worktree'].indexOf(b.kind) ||
       a.id.localeCompare(b.id),
   );
+}
+
+/** Only the generation and task inventory can change which local resources reset owns. */
+export async function resetInventoryRevision(journal: {
+  read(): Promise<{ resetGeneration?: string; records: unknown[]; isolatedRecords?: unknown[] }>;
+}) {
+  const { resetGeneration, records, isolatedRecords } = await journal.read();
+  return automationHash([resetGeneration, records, isolatedRecords]);
 }

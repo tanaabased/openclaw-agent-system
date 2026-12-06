@@ -45,6 +45,7 @@ describe('agent/notification reset recovery', () => {
     };
     adapter = {
       fence: (run) => run(),
+      inventoryRevision: async () => snapshot.inventory,
       snapshot: async () => structuredClone(snapshot),
       pause: async () => {
         events.push('pause');
@@ -301,6 +302,23 @@ describe('agent/notification reset recovery', () => {
     assert.equal((await run()).status, 'complete');
     assert.equal(events.filter((event) => event === 'pause').length, 2);
     await assertNotificationManagement(scope, sqlite.agent);
+  });
+
+  it('should release the dispatch journal during reset inventory and reject a changed generation', async () => {
+    const journal = new CodexDispatchStore(scope, sqliteDispatchPersistence(sqlite.agent, scope));
+    adapter.inventoryRevision = async () => (await journal.read()).resetGeneration ?? 'initial';
+    adapter.fence = (run) => journal.exclusive(run);
+    const preview = await previewNotificationReset(store, adapter, false);
+    adapter.snapshot = async () => {
+      await journal.reset('inventory-changed');
+      return structuredClone(snapshot);
+    };
+    await assert.rejects(
+      resetNotifications({ store, adapter, preview }),
+      /notification-reset-preview-changed/,
+    );
+    assert.equal(await store.read(), undefined);
+    assert.deepEqual(events, []);
   });
 
   it('should reject confirmation drift before writing a recovery record', async () => {
