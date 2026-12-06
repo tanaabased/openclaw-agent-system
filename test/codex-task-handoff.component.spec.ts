@@ -46,7 +46,16 @@ describe('agent/codex task-handoff', () => {
         throw new Error('schedule changed');
       },
     };
+    const find = fixtureState.deps.native!.find;
+    fixtureState.deps.native!.find = async (input) => {
+      await branchStore.exclusive(async (state, save) => {
+        state.checked = undefined;
+        await save();
+      }, false);
+      return find(input);
+    };
     const preview = await fixtureState.request('handoff', { id: prepared.id }, operator);
+    fixtureState.deps.native!.find = find;
     assert.equal(preview.status, 'handoff-available');
     await assert.rejects(
       fixtureState.request('handoff', { id: prepared.id, digest: 'stale' }, operator),

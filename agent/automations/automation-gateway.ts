@@ -116,6 +116,10 @@ export function nativeAutomationHistory(
 
 export type AutomationGatewayCaller = typeof callGatewayFromCli;
 
+export function isAutomationSetupWrite(method: Parameters<AutomationGateway>[0]) {
+  return ['cron.add', 'cron.update', 'sessions.create', 'sessions.patch'].includes(method);
+}
+
 const operatorGateways = new WeakSet<AutomationGateway>();
 
 /** operator origin alone does not prove completeness; also compare native aggregate counts. */
@@ -133,11 +137,9 @@ export function createAutomationGateway(
 ): AutomationGateway {
   const request: AutomationGateway = async (method, params) => {
     assertPrivateStateLocksHeld();
-    const setupWrite = ['cron.add', 'cron.update', 'sessions.create', 'sessions.patch'].includes(
-      method,
-    );
+    const setupWrite = isAutomationSetupWrite(method);
     const readOnly = !setupWrite && method !== 'cron.run';
-    // Install can reach a scheduler write while hot reload is replacing the agent harness.
+    // Install can reach a setup write while hot reload is replacing the agent harness.
     // Wait before sending it. An already-dispatched write still follows its original receipt.
     if (setupWrite || method === 'models.list' || isSessionRead(method)) {
       await waitForReady?.(method);
@@ -305,23 +307,22 @@ export function createAutomationGateway(
 export const requestAutomationGateway: AutomationGateway = async (method, params) => {
   const { callGatewayFromCli } = await import('openclaw/plugin-sdk/gateway-runtime');
   return createAutomationGateway(callGatewayFromCli, undefined, async (method) => {
-    const { default: waitForAutomationGateway, waitForSchedulerConfig } =
+    const { default: waitForAutomationGateway, waitForAppliedSetupConfig } =
       await import('./automation-gateway-readiness.ts');
     await waitForAutomationGateway();
-    if (method === 'cron.add' || method === 'cron.update')
-      await waitForSchedulerConfig(method, (timeout, signal) =>
-        callGatewayFromCli(
-          'config.get',
-          { timeout: String(timeout) },
-          {},
-          {
-            progress: false,
-            scopes: ['operator.read'],
-            sharedStateMode: 'read-only',
-            signal,
-          },
-        ),
-      );
+    await waitForAppliedSetupConfig(method, (timeout, signal) =>
+      callGatewayFromCli(
+        'config.get',
+        { timeout: String(timeout) },
+        {},
+        {
+          progress: false,
+          scopes: ['operator.read'],
+          sharedStateMode: 'read-only',
+          signal,
+        },
+      ),
+    );
   })(method, params);
 };
 operatorGateways.add(requestAutomationGateway);

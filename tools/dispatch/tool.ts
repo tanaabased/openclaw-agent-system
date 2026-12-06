@@ -1,6 +1,6 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 import { Value } from 'typebox/value';
-import codexIssueNotice from '../../agent/codex-issue-notice.ts';
+import workflowNotice from '../../agent/workflow-notice.ts';
 import contextMaterialTransport from '../../agent/tasks/context/context-material-transport.ts';
 import { dispatchFailurePhase } from '../../agent/tasks/dispatch/dispatch-retry.ts';
 import nativeTaskInstructions from '../../agent/tasks/context/native-task-instructions.ts';
@@ -250,15 +250,21 @@ export default function createDispatchTool(input: {
             assertDispatchModelRequest(params, 'dispatch-request-invalid');
             let result;
             if (params.action === 'review' && params.operation === 'check')
-              result = await openClawConditionCheck(async (budget) => {
-                const binding = await loaded(context);
-                return openClawReviewCheck(
-                  service.dependencies,
-                  binding.manifest,
-                  binding.scope.workspaceDir,
-                  budget.signal,
-                );
-              }, signal);
+              result = await openClawConditionCheck(
+                async (budget) => {
+                  const binding = await budget.read('manifest-binding', () => loaded(context));
+                  return openClawReviewCheck(
+                    service.dependencies,
+                    binding.manifest,
+                    binding.scope.workspaceDir,
+                    signal,
+                    budget,
+                  );
+                },
+                signal,
+                undefined,
+                'Review requests',
+              );
             else if (params.action === 'check')
               result = await openClawConditionCheck(async (budget) => {
                 const binding = await budget.read('manifest-binding', () => loaded(context));
@@ -322,7 +328,13 @@ export default function createDispatchTool(input: {
                     status: dispatchFailurePhase({}, failure.code, error),
                     ...failure,
                     ...workflowFailureScope('openclaw', 'dispatch', params),
-                    notice: codexIssueNotice({ event: 'failure', changed: true, ...failure }),
+                    notice: workflowNotice({
+                      event: 'failure',
+                      changed: true,
+                      ...failure,
+                      ...(params.action === 'review' &&
+                        params.operation === 'scan' && { scan: 'Review requests' }),
+                    }),
                     presentationInstructions: workflowNoticeInstructions(true),
                   };
                 });
@@ -336,7 +348,13 @@ export default function createDispatchTool(input: {
               const failure = workflowFailure(result, openClawDispatchFailureCode(result));
               result = {
                 ...result,
-                notice: codexIssueNotice({ event: 'failure', changed: true, ...failure }),
+                notice: workflowNotice({
+                  event: 'failure',
+                  changed: true,
+                  ...failure,
+                  ...(params.action === 'review' &&
+                    params.operation === 'scan' && { scan: 'Review requests' }),
+                }),
                 presentationInstructions: workflowNoticeInstructions(true),
               };
             }

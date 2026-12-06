@@ -555,7 +555,7 @@ export default function openclawDispatchFixture(options: { discover?: boolean } 
         typeof value.id === 'string' &&
         typeof value.digest === 'string',
     );
-    return value;
+    return { ...value, id: value.id, digest: value.digest };
   }
   function prepare(
     input: { id: string; digest: string },

@@ -572,7 +572,7 @@ describe('agent/codex-intake', () => {
     assert.equal(retained.records?.length, 1);
   });
 
-  async function checkReconciliation(disable: 'manifest corruption' | 'workflow disable') {
+  async function installIntakeSchedule() {
     await writeFile(join(workspace, 'agent.yaml'), JSON.stringify(manifest));
     const fixture = intakeFixture();
     fixture.events[0]!.createdAt = new Date(baseline - 1000).toISOString();
@@ -669,6 +669,73 @@ describe('agent/codex-intake', () => {
     await acknowledgeCodexAutomation(pluginData, desired.digest, undefined, deps);
     assert.equal((await plan()).status, 'aligned');
     assert.equal((await plan()).actions.length, 0);
+    return {
+      deps,
+      inputs,
+      conversations,
+      nativeId,
+      plan,
+      prepared,
+      saveNative,
+      creationCount: () => creates,
+    };
+  }
+
+  it('should discard a scheduled assignment scan reset during native lookup', async () => {
+    const { deps, nativeId } = await installIntakeSchedule();
+    const { journal } = await selectCodexTaskContext(pluginData, deps);
+    await assert.rejects(
+      runCodexIntake(pluginData, false, {
+        ...deps,
+        threadId: 'intake-thread',
+        intakeNative: {
+          async occurrence() {
+            await journal.reset('new-generation');
+            return {
+              id: 'old-turn',
+              automationId: nativeId,
+              currentTimeIso: new Date(baseline).toISOString(),
+            };
+          },
+        },
+        connect: async () => assert.fail('a reset scan must stop before github discovery'),
+      }),
+      /notification-reset-stale-operation/u,
+    );
+    const after = await journal.read();
+    assert.equal(after.resetGeneration, 'new-generation');
+    assert.equal(after.run, undefined);
+  });
+
+  it('should continue an accepted assignment scan after a pause and block a new turn', async () => {
+    const { deps, nativeId, prepared, saveNative } = await installIntakeSchedule();
+    let id = 'accepted-turn';
+    const scan = () =>
+      runCodexIntake(pluginData, false, {
+        ...deps,
+        ...deps.intake,
+        threadId: 'intake-thread',
+        intakeNative: {
+          occurrence: async () => ({
+            id,
+            automationId: nativeId,
+            currentTimeIso: new Date(baseline).toISOString(),
+          }),
+        },
+      });
+    assert.equal((await scan()).status, 'ready');
+    await saveNative({ ...prepared.request, status: 'PAUSED' });
+    assert.equal((await scan()).status, 'ready');
+    id = 'next-turn';
+    const paused = await scan();
+    assert.equal('code' in paused && paused.code, 'intake-automation-paused');
+    const { journal } = await selectCodexTaskContext(pluginData, deps);
+    assert.equal((await journal.read()).run?.id, 'accepted-turn');
+  });
+
+  async function checkReconciliation(disable: 'manifest corruption' | 'workflow disable') {
+    const { deps, inputs, conversations, nativeId, plan, prepared, saveNative, creationCount } =
+      await installIntakeSchedule();
     {
       await checkCodexActivationIsolation(
         codexHome,
@@ -755,7 +822,7 @@ describe('agent/codex-intake', () => {
       await acknowledgeCodexAutomation(pluginData, update.digest, undefined, deps);
       assert.equal((await inspectCodexIntake(pluginData, deps)).status, 'ready');
       assert.equal((await selected.store.read())!.baselineAt, before!.baselineAt);
-      assert.equal(creates, 1);
+      assert.equal(creationCount(), 1);
     }
     assert.deepEqual(await inspectCodexDispatchActivation(pluginData, deps), {
       sourceThreadId: 'intake-thread',
@@ -802,7 +869,7 @@ describe('agent/codex-intake', () => {
     assert.deepEqual(await inspectCodexDispatchActivation(pluginData, deps), {
       sourceThreadId: 'intake-thread',
     });
-    assert.equal(creates, 1);
+    assert.equal(creationCount(), 1);
     assert.equal(conversations.get('intake-thread')!.name, 'ISSUE ASSIGNMENTS');
     assert.equal(conversations.get('intake-thread')!.model, 'gpt-6-luna');
     assert.equal(conversations.get('intake-thread')!.effort, 'medium');
@@ -876,7 +943,7 @@ describe('agent/codex-intake', () => {
     await saveNative(pause.request);
     await acknowledgeCodexAutomation(pluginData, cleanup.digest, undefined, deps);
     assert.equal((await plan()).actions.length, 0);
-    assert.equal(creates, 1);
+    assert.equal(creationCount(), 1);
     if (disable === 'workflow disable') {
       assert.deepEqual(await inspectCodexDispatchActivation(pluginData, deps, false, true), {
         sourceThreadId: 'intake-thread',
@@ -900,7 +967,7 @@ describe('agent/codex-intake', () => {
     await acknowledgeCodexAutomation(pluginData, reenable.digest, undefined, deps);
     assert.equal((await plan()).actions.length, 0);
     assert.equal((await inspectCodexIntake(pluginData, deps)).baselineAt, baseline);
-    assert.equal(creates, 1);
+    assert.equal(creationCount(), 1);
     // preserve cleanup after a native write whose policy disappeared before acknowledgment.
     await writeFile(join(workspace, 'agent.yaml'), JSON.stringify(disabled));
     const disableAgain = await plan();
@@ -924,7 +991,7 @@ describe('agent/codex-intake', () => {
     await writeFile(join(workspace, 'agent.yaml'), JSON.stringify(disabled));
     await acknowledgeCodexAutomation(pluginData, resumeAgain.digest, undefined, deps);
     assert.equal((await plan()).actions[0]!.expected.status, 'PAUSED');
-    assert.equal(creates, 1);
+    assert.equal(creationCount(), 1);
   }
   for (const disable of ['manifest corruption', 'workflow disable'] as const)
     it(`should retain and resume the owned schedule and chat after ${disable}`, () =>

@@ -1,3 +1,4 @@
+import withRecoveryJournal from '../dispatch/dispatch-recovery-journal.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import assignmentRetirement from './assignment-retirement.ts';
@@ -37,11 +38,17 @@ export default async function retireOpenClawTask(options: {
     manualTarget?.sourceThreadId ?? (await service.dependencies.coordinator(manifest, workspace));
   if (!manualTarget && caller.sessionKey === owner)
     throw new Error('dispatch-operator-caller-required');
-  const selected = await current.journal.exclusive(async (state, save) => {
+  const preview = !input.apply && !input.digest;
+  const previewId = preview
+    ? (input.id ?? snapshot.records.find((record) => record.threadId === caller.sessionKey)?.id)
+    : undefined;
+  if (preview && !previewId) throw new Error('dispatch-retire-selection-required');
+  const selected = await withRecoveryJournal(current.journal, previewId, async (state, save) => {
     const managedCaller = state.records.find((record) => record.threadId === caller.sessionKey);
     if (managedCaller && managedCaller.sessionCreation?.sessionId !== caller.sessionId)
       throw new Error('dispatch-retire-context-mismatch');
     const id = input.id ?? managedCaller?.id;
+    if (previewId && id !== previewId) throw new Error('dispatch-recovery-stale');
     if (!id) throw new Error('dispatch-retire-selection-required');
     const record = state.records.find((entry) => entry.id === id);
     const intake = record && dispatchAdmission(record, current.admitted.records ?? []);

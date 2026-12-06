@@ -3,6 +3,7 @@ import gatewayErrorDiagnostic from '../../utils/gateway-error-diagnostic.ts';
 import { nativeObject } from '../../utils/native-object.ts';
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
 
+import { isAutomationSetupWrite, type AutomationGateway } from './automation-gateway.ts';
 import { AutomationError } from './automation-errors.ts';
 import {
   assertPrivateStateLocksHeld,
@@ -63,13 +64,14 @@ export default async function waitForAutomationGateway(dependencies?: Dependenci
   assertPrivateStateLocksHeld();
 }
 
-/** A reachable scheduler can still be using the revision from before Install's config writes. */
-export async function waitForSchedulerConfig(
-  method: 'cron.add' | 'cron.update',
+/** A reachable gateway can still be using the revision from before Install's config writes. */
+export async function waitForAppliedSetupConfig(
+  method: Parameters<AutomationGateway>[0],
   read: (timeoutMs: number, signal?: AbortSignal) => Promise<unknown>,
   now = () => performance.now(),
   sleep = (ms: number, signal?: AbortSignal) => setTimeout(ms, undefined, { signal }),
 ) {
+  if (!isAutomationSetupWrite(method)) return;
   const deadline = now() + sessionDispatchReadinessTimeoutMs;
   const signal = privateStateLockSignal();
   const guard = () => {
@@ -94,7 +96,7 @@ export async function waitForSchedulerConfig(
     throw new AutomationError('automation-gateway-config-revision-deadline');
   } catch (error) {
     guard();
-    // A failed read never dispatched the scheduler write or consumed its create receipt.
+    // A failed read never dispatched the setup write or consumed its create receipt.
     throw new AutomationError(
       error instanceof AutomationError ? error.code : 'automation-gateway-config-read-failed',
       { ...gatewayErrorDiagnostic(error), method, requestDispatched: false },

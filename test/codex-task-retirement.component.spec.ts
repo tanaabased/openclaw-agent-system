@@ -10,6 +10,69 @@ import codexDispatchFixture from './codex-dispatch-fixture.ts';
 
 describe('agent/codex task-retirement', () => {
   const fixtureState = codexDispatchFixture();
+  for (const action of ['retire', 'reset'] as const) {
+    it(`should allow an unrelated checkpoint during the ${action} preview`, async () => {
+      const prepared = await fixtureState.prepare();
+      fixtureState.created();
+      await fixtureState.request('reconcile', {
+        id: prepared.id,
+        receipt: { threadId: 'issue-thread' },
+      });
+      Object.assign(fixtureState.native!, {
+        status: 'idle',
+        turnStatus: 'completed',
+        turnEnded: true,
+      });
+      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+      const native = fixtureState.deps.native!;
+      const result = await fixtureState.request(
+        action,
+        { id: prepared.id },
+        {
+          threadId: 'operator',
+          native: {
+            ...native,
+            async find(input) {
+              const found = await native.find(input);
+              await journal.exclusive(async (state, save) => {
+                state.discoveryCheckedAt = 123;
+                await save();
+              }, false);
+              return found;
+            },
+          },
+        },
+      );
+      assert.equal(result.status, action + '-available');
+      const state = await journal.read();
+      assert.equal(state.discoveryCheckedAt, 123);
+      assert.equal(state.records[0]?.retirement, undefined);
+      assert.equal(state.records[0]?.reset, undefined);
+    });
+  }
+
+  it('should discard a native lifecycle observation when the journal resets during the lookup', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: fixtureState.native!.id },
+    });
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const find = fixtureState.deps.native!.find;
+    fixtureState.deps.native!.find = async (input) => {
+      const found = await find(input);
+      await journal.reset('while-observing');
+      return found;
+    };
+    fixtureState.now += 60_001;
+    await assert.rejects(
+      reconcileCodexLifecycle(fixtureState.pluginData, fixtureState.deps),
+      /notification-reset-stale-operation/,
+    );
+    assert.deepEqual((await journal.read()).records, []);
+  });
+
   it('should retire old coordinator tasks through the current coordinator and retain native provenance', async () => {
     await fixtureState.writeCleanup(0);
     const prepared = await fixtureState.prepare();

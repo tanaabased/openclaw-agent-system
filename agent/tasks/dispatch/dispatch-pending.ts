@@ -1,3 +1,6 @@
+import { assignmentClaimKey } from './assignment-claim.ts';
+import assignmentClaimSource from './assignment-claim-source.ts';
+import type { AssignmentClaimState } from './assignment-claim-store.ts';
 import type {
   IntakeObservation,
   IntakeRecord,
@@ -84,4 +87,19 @@ export default function pendingDispatchAssignments<R extends SharedDispatchRecor
     }
     return previous?.handoff || previous?.effective ? [] : [{ intake: item, record: previous }];
   });
+}
+
+export function countOwnedElsewhere(
+  waiting: Array<{ intake: IntakeRecord; record?: SharedDispatchRecord }>,
+  claims?: AssignmentClaimState,
+) {
+  return waiting.filter(({ intake: item, record }) => {
+    if (!claims || record?.blocker) return false;
+    const claim = claims.claims[assignmentClaimKey(assignmentClaimSource(item))];
+    return (
+      claim?.instanceId === claims.instanceId &&
+      claim.winnerId &&
+      (!claim.attempted || claim.cleaned || claim.cleanupPending)
+    );
+  }).length;
 }

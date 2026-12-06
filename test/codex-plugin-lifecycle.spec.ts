@@ -127,6 +127,7 @@ describe('agent/codex-plugin-lifecycle', () => {
         (await f.contribution().reconcile!(context)).outcomes[0]?.code,
         'codex-plugin-unchanged',
       );
+      assert.equal(f.locks(), 0);
       assert.deepEqual(f.mutations(), []);
     });
 
