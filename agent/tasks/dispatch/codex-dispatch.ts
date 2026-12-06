@@ -270,7 +270,7 @@ async function runCodexDispatchScoped(
       },
       deps,
     );
-  if (action === 'retire' && input.preview !== true)
+  if (action === 'retire' && (input.apply || input.digest !== undefined))
     await reconcileCodexRetirementEffects(pluginData, deps, true);
   deps = {
     ...deps,
@@ -394,10 +394,7 @@ async function executeCodexDispatch(
   const now = (deps.now ?? Date.now)();
   const waitForLock = childAction || action === 'report';
   const preview =
-    action === 'recover' &&
-    !input.apply &&
-    input.digest === undefined &&
-    typeof input.id === 'string'
+    operatorAction && !input.apply && input.digest === undefined && typeof input.id === 'string'
       ? input.id
       : undefined;
   const readOccurrence = async () => {
@@ -758,8 +755,11 @@ function denialCandidate(record: DispatchRecord) {
 }
 
 function denialInputs(state: DispatchState) {
+  // Native history can associate a refusal with a different retained preparation.
+  // Compare those anchors as well as each observed creation's own inputs.
   return state.records.map((record) => [
     record.id,
+    record.createdAt,
     denialCandidate(record),
     record.sourceThreadId,
     record.preparationObservation,

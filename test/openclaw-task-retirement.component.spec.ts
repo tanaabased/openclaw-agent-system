@@ -10,6 +10,45 @@ import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 
 describe('agent/openclaw task-retirement', () => {
   const fixtureState = openclawDispatchFixture();
+  it('should invalidate a manual retirement preview when the target changes during native inspection', async () => {
+    const first = await fixtureState.next();
+    await fixtureState.prepare(first);
+    await fixtureState.assess(first.id);
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const credential = fixtureState.service.dependencies.credential;
+    const use = credential.use.bind(credential);
+    credential.use = (authority, callback) =>
+      use(authority, (request) =>
+        callback(async (...args) => {
+          if (args[0] === 'sessions.describe') {
+            await journal.exclusive(async (state, save) => {
+              state.records[0]!.blocker = 'changed-during-retirement-preview';
+              await save();
+            }, false);
+          }
+          return request(...args);
+        }),
+      );
+    const caller = {
+      ...fixtureState.coordinator,
+      sessionKey: 'agent:receiver:operator',
+      sessionId: 'operator-id',
+    };
+    await assert.rejects(
+      fixtureState.service.run(
+        fixtureState.manifest,
+        fixtureState.root,
+        caller,
+        { action: 'retire', id: first.id },
+        true,
+      ),
+      /dispatch-recovery-stale/u,
+    );
+    const [record] = (await journal.read()).records;
+    assert.equal(record?.blocker, 'changed-during-retirement-preview');
+    assert.equal(record?.retirement, undefined);
+  });
+
   it('should preserve a newer owner while polling github and withhold archival', async () => {
     const { items } = await fixtureState.assignments(1, 1);
     const selected = await fixtureState.next();

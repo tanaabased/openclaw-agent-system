@@ -62,7 +62,6 @@ import routingInstructions, {
   routingInstructionsGuidance,
   routingInstructionsReference,
 } from '../../models/routing-instructions.ts';
-import workflowFailure from '../workflow-failure.ts';
 import deliverTaskInput from '../context/task-input-delivery.ts';
 import { codexNativeHandoff } from './codex-dispatch-handoff.ts';
 async function verifySelectedPullRequest(
