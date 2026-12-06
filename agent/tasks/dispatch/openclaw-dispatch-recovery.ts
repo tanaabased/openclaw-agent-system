@@ -1,4 +1,3 @@
-import withRecoveryJournal from './dispatch-recovery-journal.ts';
 import IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
@@ -34,8 +33,7 @@ export default async function recoverOpenClawTask(options: {
     },
     async (entry) => {
       const current = await service.scope(manifest, workspace);
-      const preview = !input.apply && input.digest === undefined ? input.id : undefined;
-      return withRecoveryJournal(current.journal, preview, async (state, save) => {
+      return current.journal.exclusive(async (state, save) => {
         const record = state.records.find((record) => record.id === input.id);
         if (!record) throw new Error('dispatch-recovery-owner-missing');
         if (
@@ -133,7 +131,7 @@ export default async function recoverOpenClawTask(options: {
             return adopted;
           },
         });
-      });
+      }, true);
     },
   );
 }

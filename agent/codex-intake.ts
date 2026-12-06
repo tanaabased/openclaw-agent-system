@@ -2,6 +2,7 @@ import { codexPickupStore } from './storage/codex-storage.ts';
 import { withDispatchTask } from './tasks/dispatch/dispatch-task-scope.ts';
 import IssuePickupFailure from './issue-pickup-failure.ts';
 import { omit } from 'lodash-es';
+import reconcileIssuePickup from './issue-pickup-reconcile.ts';
 import workflowFailure from './tasks/workflow-failure.ts';
 import type { GitHubNotificationPolicy } from '../channels/github/workflow-policy.ts';
 import issuePickupReport from './issue-pickup-report.ts';
@@ -12,7 +13,6 @@ import {
   issuePickupConfigurationCode,
 } from './automations/issue-pickup-jobs.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
-import withPickupJournal from './issue-pickup-journal.ts';
 import type { IssuePickupClient } from '../channels/github/provider/issue-pickup-client.ts';
 import { assertDispatchStorage } from './tasks/dispatch/dispatch-storage.ts';
 import type { IssuePickupAuthority } from './issue-pickup-authority.ts';
@@ -91,7 +91,7 @@ async function assertCodexIntakeActive(
   try {
     if (deps.assertActive) await deps.assertActive();
     else
-      return await inspectCodexDispatchActivation(
+      await inspectCodexDispatchActivation(
         pluginData,
         current.automationBinding,
         false,
@@ -133,27 +133,18 @@ export async function runCodexIntake(
           ? undefined
           : await connectCodexThreads(current.workspace, current.codexHome);
         try {
-          await current.journal.observeIntake(async (state, save) => {
-            const occurrence = await (
-              deps.intakeNative ?? codexDispatchNative(connection!.request)
-            ).occurrence(caller, 'nativeId' in activation ? activation.nativeId : undefined);
-            if ('nativeId' in activation && activation.nativeId !== occurrence.automationId)
-              throw new IntakeError('dispatch-occurrence-mismatch');
-            await acceptCodexIntakeOccurrence(
+          const occurrence = await (
+            deps.intakeNative ?? codexDispatchNative(connection!.request)
+          ).occurrence(caller, 'nativeId' in activation ? activation.nativeId : undefined);
+          const journal = current.journal;
+          await journal.observeIntake(async (state, save) =>
+            acceptCodexIntakeOccurrence(
               state,
               occurrence,
-              async () => {
-                const active = await assertCodexIntakeActive(pluginData, current, deps);
-                if (
-                  active?.sourceThreadId !== caller ||
-                  !('nativeId' in active) ||
-                  active.nativeId !== occurrence.automationId
-                )
-                  throw new IntakeError('dispatch-occurrence-mismatch');
-              },
+              () => assertCodexIntakeActive(pluginData, current, deps),
               save,
-            );
-          });
+            ),
+          );
         } finally {
           await connection?.close();
         }
@@ -373,7 +364,7 @@ export async function runCodexIssuePickup(
       authority = { enrollment: retained.enrollment, receipts: [] };
     }
     return await withDispatchTask('codex', undefined, () =>
-      withPickupJournal(journal, input, codexItemOccupied, async (state, save, signal) => {
+      journal.exclusive(async (state, save, signal) => {
         const readPolicy = async () => {
           const live = await selectCodexTaskContext(pluginData, deps);
           if (live.store.location.scope !== current.store.location.scope || !live.policy)
@@ -467,18 +458,23 @@ export async function prepareCodexPickupEnrollment(
   const code = issuePickupConfigurationCode(policy);
   if (code) throw new IntakeError(code);
   const store = await codexPickupStore(pluginData, current.manifest);
-  return store.prepare(
-    {
+  await store.owner();
+  const client = (await connectSelected(
+    current,
+    deps,
+    AbortSignal.timeout(30_000),
+  )) as IssuePickupClient;
+  return current.journal.exclusive(async (state, save) =>
+    store.prepare({
       policy,
       runtime: 'codex',
       scope: current.store.location.scope,
       workspaceDir: current.workspace,
       agentId: current.agentId,
-      client: () =>
-        connectSelected(current, deps, AbortSignal.timeout(30_000)) as Promise<IssuePickupClient>,
+      client,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       now: (deps.now ?? Date.now)(),
-    },
-    current.journal,
+      reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
+    }),
   );
 }

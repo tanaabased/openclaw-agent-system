@@ -3,10 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import {
-  reportAutomationFailure,
-  scheduledStatusRead,
-} from '../../scripts/wait-for-automation-run.mjs';
+import { reportAutomationFailure } from '../../scripts/wait-for-automation-run.mjs';
 
 /** observe the exact due-time condition; retain redacted evidence before cleanup on failure. */
 export async function waitForQuietCondition(
@@ -26,21 +23,16 @@ export async function waitForQuietCondition(
   assert.ok(nativeId && Number.isSafeInteger(due) && due > 0);
   const deadline = due + 120_000;
   let observation;
-  let lastReadFailure;
   try {
     while (now() < deadline) {
-      const readBudget = Math.min(30_000, deadline - now());
+      const readBudget = Math.min(10_000, deadline - now());
       if (readBudget <= 0) break;
       const result = run('openclaw', ['cron', 'get', nativeId, '--json'], {
         encoding: 'utf8',
         timeout: readBudget,
       });
-      const { page: job, retry } = scheduledStatusRead(result, 'cron.get');
-      lastReadFailure = retry;
-      if (retry) {
-        await sleep(Math.min(2000, Math.max(0, deadline - now())));
-        continue;
-      }
+      assert.equal(result.status, 0, 'native condition observation failed');
+      const job = JSON.parse(result.stdout);
       assert.equal(job.id, nativeId);
       const state = job.state;
       assert.ok(state && typeof state === 'object', 'native condition state is invalid');
@@ -68,8 +60,7 @@ export async function waitForQuietCondition(
   } catch (error) {
     const throughMs = now();
     const evidence = [
-      'scheduled condition observation: ' +
-        JSON.stringify({ due, state: observation, lastReadFailure }),
+      'scheduled condition observation: ' + JSON.stringify({ due, state: observation }),
     ];
     try {
       const diagnostics = await fetchDiagnostics();

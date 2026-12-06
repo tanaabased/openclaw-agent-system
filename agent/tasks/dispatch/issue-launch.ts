@@ -1,5 +1,4 @@
 import dispatchCreationStatus from './dispatch-creation-status.ts';
-import withoutDispatchObservationTimes from './dispatch-observation-times.ts';
 import { Value } from 'typebox/value';
 import type IntakeRecordStore from '../../../channels/github/intake/record-store.ts';
 import type { IntakeObservation } from '../../../channels/github/intake/record-store.ts';
@@ -160,7 +159,7 @@ export default async function issueLaunch<
     for (const branch of [adopted.branch, adopted.base])
       await context.git(context.binding.workspace, ['check-ref-format', `refs/heads/${branch}`]);
   await context.assertCurrent();
-  const admission = await journal.exclusive(async (state, save) => {
+  return journal.exclusive(async (state, save) => {
     const manual: OperatorIssue = {
       version: 1,
       id: automationHash([
@@ -210,10 +209,13 @@ export default async function issueLaunch<
       requiresRevalidation: true,
     };
     const key = issueKey(manual);
-    const matchesTarget = (record: R) =>
-      record.issueKey === key ||
-      Boolean(pullRequest && record.delivery?.pullRequest?.pullRequestNodeId === item.nodeId);
-    const ownership = managedOwner(state.records, context.binding.session, matchesTarget);
+    const ownership = managedOwner(
+      state.records,
+      context.binding.session,
+      (record) =>
+        record.issueKey === key ||
+        Boolean(pullRequest && record.delivery?.pullRequest?.pullRequestNodeId === item.nodeId),
+    );
     const exact =
       state.records.find((entry) => entry.id === manual.id) ??
       state.records.find(
@@ -267,27 +269,17 @@ export default async function issueLaunch<
       if ('project' in record) delete record.project;
     }
     if (record?.threadId) {
-      const existing = record;
-      const owners = (snapshot: typeof state) =>
-        automationHash(snapshot.records.filter(matchesTarget).map(withoutDispatchObservationTimes));
-      const before = owners(state);
-      const destination = record.threadId;
-      return async () => {
-        await input.verifyExisting(existing);
-        await context.assertCurrent();
-        const current = await journal.read();
-        if (state.resetGeneration !== current.resetGeneration || before !== owners(current))
-          throw new Error('launch-owner-changed');
-        return {
-          status: 'existing' as const,
-          id: existing.id,
-          destination,
-          sameConversation: destination === context.binding.session,
-          phase: dispatchCreationStatus(existing),
-          pending: launchPending(existing),
-          instruction:
-            'Reuse this managed issue destination and its current stage. Do not create another session or repeat completed setup. If creation or assessment dispatch is pending, call launch reconcile with this target from the original launching conversation.',
-        };
+      await input.verifyExisting(record);
+      await context.assertCurrent();
+      return {
+        status: 'existing' as const,
+        id: record.id,
+        destination: record.threadId,
+        sameConversation: record.threadId === context.binding.session,
+        phase: dispatchCreationStatus(record),
+        pending: launchPending(record),
+        instruction:
+          'Reuse this managed issue destination and its current stage. Do not create another session or repeat completed setup. If creation or assessment dispatch is pending, call launch reconcile with this target from the original launching conversation.',
       };
     }
     if (
@@ -393,5 +385,4 @@ export default async function issueLaunch<
         issueChatTitleGuidance,
     };
   }, true);
-  return typeof admission === 'function' ? admission() : admission;
 }

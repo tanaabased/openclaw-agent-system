@@ -230,7 +230,7 @@ export async function waitForAutomationRun(
 }
 
 // A failed gateway CLI read can put its structured error on stdout and leave stderr empty.
-export function scheduledStatusRead(result, method) {
+function scheduledHistoryRead(result) {
   if (result.error?.code === 'ETIMEDOUT') return { retry: 'CLI watchdog timeout' };
   if (result.status === 0) return { page: JSON.parse(result.stdout) };
   let response;
@@ -249,7 +249,7 @@ export function scheduledStatusRead(result, method) {
   ) {
     return { retry: detail };
   }
-  throw new Error(`${method} read failed: ${detail}`);
+  throw new Error(`cron.runs read failed: ${detail}`);
 }
 
 /** observe a due-time occurrence without submitting an on-demand replacement. */
@@ -284,7 +284,7 @@ export async function waitForScheduledAutomationRun(
         undefined,
         Math.min(30_000, deadline - now()),
       );
-      const { page, retry } = scheduledStatusRead(result, 'cron.runs');
+      const { page, retry } = scheduledHistoryRead(result);
       lastReadFailure = retry;
       if (!retry) {
         assert.ok(Array.isArray(page.entries), 'native run history is invalid');

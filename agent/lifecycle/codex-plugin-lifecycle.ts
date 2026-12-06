@@ -306,17 +306,6 @@ export default function createCodexPluginLifecycleContribution(
           `${preflight.finding.message} ${preflight.finding.remediation}`,
         );
       }
-      const unchanged = (spec: string) => ({
-        outcomes: [
-          {
-            code: 'codex-plugin-unchanged',
-            message: `${spec} shared prerequisite`,
-            status: 'unchanged' as const,
-          },
-        ],
-      });
-      if (preflight.finding.code === 'codex-plugin-ready')
-        return unchanged(preflight.requirement.spec);
       // serialize agent system installs per profile; never write a parallel plugin ledger.
       return dependencies.withLock(async () => {
         const current = await inspect(context);
@@ -327,7 +316,16 @@ export default function createCodexPluginLifecycleContribution(
             state.code,
             `${state.message} ${state.remediation}`,
           );
-        if (state.code === 'codex-plugin-ready') return unchanged(requirement.spec);
+        if (state.code === 'codex-plugin-ready')
+          return {
+            outcomes: [
+              {
+                code: 'codex-plugin-unchanged',
+                message: `${requirement.spec} shared prerequisite`,
+                status: 'unchanged' as const,
+              },
+            ],
+          };
         if (state.code === 'codex-plugin-missing') {
           // trusted official npm source needs no force flag; an existing install remains protected.
           await command(context, 'install', [

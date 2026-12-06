@@ -5,7 +5,6 @@ import {
   type ClaimSource,
 } from './assignment-claim.ts';
 import type AssignmentClaimStore from './assignment-claim-store.ts';
-import type { AssignmentClaimState } from './assignment-claim-store.ts';
 import {
   claimBody,
   parseAssignmentClaim,
@@ -21,15 +20,17 @@ export default async function recoverAssignmentClaim(input: {
   operation: 'preview' | 'reserve' | 'accept';
   successorReceipt?: string;
 }) {
-  await input.client.verify(input.source);
-  const claims = (await readAssignmentClaims(input.client, input.source)).map(
-    ({ comment }) => comment,
-  );
-  const verify = (state: AssignmentClaimState | undefined) => {
-    if (!state) {
-      if (claims.length) throw new Error('claim-recovery-owner-unresolved');
-      return undefined;
-    }
+  if (!(await input.store.inspect())) {
+    await input.client.verify(input.source);
+    if ((await readAssignmentClaims(input.client, input.source)).length)
+      throw new Error('claim-recovery-owner-unresolved');
+    return undefined;
+  }
+  return input.store.exclusive(async (state, save) => {
+    await input.client.verify(input.source);
+    const claims = (await readAssignmentClaims(input.client, input.source)).map(
+      ({ comment }) => comment,
+    );
     const record = state.claims[assignmentClaimKey(input.source)];
     if (!record && !claims.length) return undefined;
     const winner = claims[0];
@@ -62,34 +63,25 @@ export default async function recoverAssignmentClaim(input: {
       throw new Error('claim-native-receipt-conflict');
     if (input.operation === 'accept' && !record.recovery)
       throw new Error('claim-recovery-reservation-required');
-    return {
-      record,
-      receipt: {
-        commentId: record.commentId,
-        instanceId: record.instanceId,
-        predecessorReceipt: input.predecessorReceipt,
-        body: winner.body,
-      },
-    };
-  };
-  const snapshot = await input.store.read();
-  if (input.operation === 'preview' || !snapshot) return verify(snapshot)?.receipt;
-  return input.store.exclusive(async (state, save) => {
-    const verified = verify(state);
-    if (!verified) return undefined;
-    const { record, receipt } = verified;
-    record.recovery ??= { id: input.recoveryId, predecessorReceipt: input.predecessorReceipt };
-    if (input.operation === 'accept') {
-      if (!input.successorReceipt) throw new Error('claim-native-creation-unverified');
-      if (
-        record.recovery.successorReceipt &&
-        record.recovery.successorReceipt !== input.successorReceipt
-      )
-        throw new Error('claim-native-receipt-conflict');
-      record.recovery.successorReceipt = input.successorReceipt;
-      record.nativeReceipt = input.successorReceipt;
+    if (input.operation !== 'preview') {
+      record.recovery ??= { id: input.recoveryId, predecessorReceipt: input.predecessorReceipt };
+      if (input.operation === 'accept') {
+        if (!input.successorReceipt) throw new Error('claim-native-creation-unverified');
+        if (
+          record.recovery.successorReceipt &&
+          record.recovery.successorReceipt !== input.successorReceipt
+        )
+          throw new Error('claim-native-receipt-conflict');
+        record.recovery.successorReceipt = input.successorReceipt;
+        record.nativeReceipt = input.successorReceipt;
+      }
+      await save();
     }
-    await save();
-    return receipt;
+    return {
+      commentId: record.commentId,
+      instanceId: record.instanceId,
+      predecessorReceipt: input.predecessorReceipt,
+      body: winner.body,
+    };
   }, false);
 }

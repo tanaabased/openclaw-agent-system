@@ -1,4 +1,3 @@
-import type { LifecycleJournal } from './assignment-lifecycle-journal.ts';
 import type { GitHubNotificationIntakeClient } from '../../../channels/github/provider/work-event-types.ts';
 import { githubIdentityMatches } from '../../../channels/github/provider/work-item.ts';
 import type assignmentIntakePolicy from '../../automations/assignment-intake-policy.ts';
@@ -37,7 +36,6 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
   policy: NonNullable<ReturnType<typeof assignmentIntakePolicy>>;
   client: GitHubNotificationIntakeClient;
   targetId?: string;
-  journal?: LifecycleJournal;
   budget?: DiscoveryBudget;
   now: number;
   configuration: CleanupConfiguration;
@@ -84,8 +82,6 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
     .slice(0, 12);
   for (const record of selected) {
     if (input.budget?.exhausted) break;
-    if (!input.records.includes(record) || record.reset || record.supersededBy) continue;
-    input.journal?.watch(record.id);
     record.lifecycleCheckedAt = now;
     delete record.lifecyclePending;
     const admitted = taskAdmission(record, input.admitted);
@@ -365,71 +361,65 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
         continue;
       }
       if (now < record.retirement.eligibleAt) continue;
-      const retire = async () => {
-        if (!record.retirement) throw new Error('retirement-observation-changed');
-        if (record.retirement.retiredAt === undefined || !record.cleanupPending)
-          await input.prepare?.(record, admitted);
-        if (record.request && !native?.idle && !native?.unavailableSession) {
-          record.retirement.code = 'retirement-native-work-unresolved';
-          return;
+      if (record.retirement.retiredAt === undefined || !record.cleanupPending)
+        await input.prepare?.(record, admitted);
+      if (record.request && !native?.idle && !native?.unavailableSession) {
+        record.retirement.code = 'retirement-native-work-unresolved';
+        continue;
+      }
+      const shared = input.records.filter(
+        (other) => other.id !== record.id && record.worktree && other.worktree === record.worktree,
+      );
+      if (shared.length) throw new Error('retirement-worktree-shared');
+      const fresh = async () => {
+        await input.fresh();
+        const current = await input.readConfiguration();
+        if (current.status === 'blocked' && !record.retirement!.operatorRequest) {
+          record.retirement!.diagnostic = configurationDiagnostic;
+          throw new Error(current.code);
         }
-        const shared = input.records.filter(
-          (other) =>
-            other.id !== record.id && record.worktree && other.worktree === record.worktree,
-        );
-        if (shared.length) throw new Error('retirement-worktree-shared');
-        const fresh = async () => {
-          await input.fresh();
-          const current = await input.readConfiguration();
-          if (current.status === 'blocked' && !record.retirement!.operatorRequest) {
-            record.retirement!.diagnostic = configurationDiagnostic;
-            throw new Error(current.code);
-          }
-          if (
-            !record.retirement!.operatorRequest &&
-            current.status === 'ready' &&
-            configuration.status === 'ready' &&
-            current.digest !== configuration.digest
-          )
-            throw new Error('retirement-configuration-changed');
-          if (await reactivate()) throw new Error('retirement-reactivated');
-          const eventId = record.retirement?.removalEventId;
-          const currentReason = await provider();
-          const currentNative = await input.observe(record, currentReason === 'issue-closed');
-          if (
-            (reason === 'issue-closed' && currentReason !== 'issue-closed') ||
-            (record.retirement?.reason === 'assignment-removed' &&
-              (currentReason !== 'assignment-removed' ||
-                eventId !== record.assignmentObservation?.event?.nodeId)) ||
-            (!currentReason && !currentNative?.archived && !record.retirement?.operatorRequest) ||
-            (record.request && !currentNative?.idle && !currentNative?.unavailableSession) ||
-            currentNative?.unavailableSession !== native?.unavailableSession ||
-            (currentReason !== 'issue-closed' && currentNative?.activityId !== native?.activityId)
-          )
-            throw new Error('retirement-observation-changed');
-        };
-        await fresh();
-        const result = await input.cleanup(
-          record,
-          admitted,
-          fresh,
-          shared,
-          native,
-          reason === 'issue-closed',
-        );
-        if (result.archived) record.retirement.archivedAt ??= now;
-        if (result.worktreeRemoved) record.retirement.worktreeRemovedAt ??= now;
-        if (result.code) record.retirement.code = result.code;
         if (
-          (result.archived || result.unavailableSession === 'not-found') &&
-          result.worktreeRemoved &&
-          !result.code
-        ) {
-          await input.dispose(record, admitted);
-        }
+          !record.retirement!.operatorRequest &&
+          current.status === 'ready' &&
+          configuration.status === 'ready' &&
+          current.digest !== configuration.digest
+        )
+          throw new Error('retirement-configuration-changed');
+        if (await reactivate()) throw new Error('retirement-reactivated');
+        const eventId = record.retirement?.removalEventId;
+        const currentReason = await provider();
+        const currentNative = await input.observe(record, currentReason === 'issue-closed');
+        if (
+          (reason === 'issue-closed' && currentReason !== 'issue-closed') ||
+          (record.retirement?.reason === 'assignment-removed' &&
+            (currentReason !== 'assignment-removed' ||
+              eventId !== record.assignmentObservation?.event?.nodeId)) ||
+          (!currentReason && !currentNative?.archived && !record.retirement?.operatorRequest) ||
+          (record.request && !currentNative?.idle && !currentNative?.unavailableSession) ||
+          currentNative?.unavailableSession !== native?.unavailableSession ||
+          (currentReason !== 'issue-closed' && currentNative?.activityId !== native?.activityId)
+        )
+          throw new Error('retirement-observation-changed');
       };
-      if (input.journal) await input.journal.protect(retire);
-      else await retire();
+      await fresh();
+      const result = await input.cleanup(
+        record,
+        admitted,
+        fresh,
+        shared,
+        native,
+        reason === 'issue-closed',
+      );
+      if (result.archived) record.retirement.archivedAt ??= now;
+      if (result.worktreeRemoved) record.retirement.worktreeRemovedAt ??= now;
+      if (result.code) record.retirement.code = result.code;
+      if (
+        (result.archived || result.unavailableSession === 'not-found') &&
+        result.worktreeRemoved &&
+        !result.code
+      ) {
+        await input.dispose(record, admitted);
+      }
     } catch (error) {
       if (input.budget?.exhausted) {
         record.lifecyclePending = true;

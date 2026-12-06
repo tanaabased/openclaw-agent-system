@@ -16,10 +16,10 @@ import {
   issuePickupConfigurationCode,
   issuePickupErrorCode,
 } from './automations/issue-pickup-jobs.ts';
+import reconcileIssuePickup from './issue-pickup-reconcile.ts';
 import workflowNotice from './workflow-notice.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
-import withPickupJournal from './issue-pickup-journal.ts';
 import openClawCapacity, { openClawItemOccupied } from './tasks/dispatch/openclaw-capacity.ts';
 
 import { IntakeError } from '../channels/github/intake/record-store.ts';
@@ -112,8 +112,7 @@ export default class OpenClawIntake {
         authority = { enrollment: retained.enrollment, receipts: [] };
       }
       const journal = dispatch(store.location.root);
-      const occupied = openClawItemOccupied;
-      return await withPickupJournal(journal, input, occupied, async (state, save, signal) => {
+      return await journal.exclusive(async (state, save, signal) => {
         const readPolicy = async () => {
           const loaded = await this.dependencies.manifestService.loadForAgentId(
             manifest.agent.id,
@@ -164,7 +163,7 @@ export default class OpenClawIntake {
             inspect: async () => pickupStore?.instance.inspect(),
           },
           runId: occurrence?.runId ?? authority.enrollment.id,
-          occupied,
+          occupied: openClawItemOccupied,
           input,
         });
         if (['material', 'selection-required', 'discovering'].includes(result.status))
@@ -209,27 +208,26 @@ export default class OpenClawIntake {
     if (!selected || !pickupStore) throw new IntakeError('issue-pickup-activation-required');
     const code = issuePickupConfigurationCode(selected.policy);
     if (code) throw new IntakeError(code);
-    return pickupStore.prepare(
-      {
+    await pickupStore.owner();
+    const client = (await this.dependencies.connect(
+      { manifest, workspaceDir: workspace },
+      AbortSignal.timeout(30_000),
+    )) as IssuePickupClient;
+    if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
+      throw new IntakeError('intake-github-identity-mismatch');
+    await store.identities.resolve(selected.policy, client, 'assignment');
+    return dispatch(store.location.root).exclusive(async (state, save) =>
+      pickupStore.prepare({
         policy: selected.policy,
         runtime: 'openclaw',
         scope: store.location.scope,
         workspaceDir: workspace,
         agentId: manifest.agent.id,
-        client: async () => {
-          const client = (await this.dependencies.connect(
-            { manifest, workspaceDir: workspace },
-            AbortSignal.timeout(30_000),
-          )) as IssuePickupClient;
-          if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
-            throw new IntakeError('intake-github-identity-mismatch');
-          await store.identities.resolve(selected.policy, client, 'assignment');
-          return client;
-        },
+        client,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         now: (this.dependencies.now ?? Date.now)(),
-      },
-      dispatch(store.location.root),
+        reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
+      }),
     );
   }
   async inspectPickup(manifest: AgentManifest, workspaceDir: string) {

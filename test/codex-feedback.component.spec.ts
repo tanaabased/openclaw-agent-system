@@ -911,60 +911,6 @@ describe('agent/codex-feedback', () => {
     assert.equal(creates, 0);
   });
 
-  it('should allow other writers while the feedback child verifies its source', async () => {
-    const ref = await prepare();
-    sent = true;
-    turn = 'feedback';
-    const connect = deps.feedbackConnect!;
-    let calls = 0;
-    deps.feedbackConnect = async (...args) => {
-      const provider = await connect(...args);
-      const orig = provider.comments.getIssueComment.bind(provider.comments);
-      provider.comments.getIssueComment = async (...input) => {
-        calls++;
-        await store.exclusive(async () => {}, false);
-        return orig(...input);
-      };
-      return provider;
-    };
-    const result = await call('context', ref, true);
-    assert.equal(result.status, 'verified');
-    assert.ok(calls > 0);
-  });
-
-  it('should retain a verified feedback receipt when lifecycle and reporting timestamps advance', async () => {
-    const ref = await prepare();
-    sent = true;
-    turn = 'feedback';
-    const read = deps.continuationNative!;
-    deps.continuationNative = async (...args) => {
-      const receipt = await read(...args);
-      await store.exclusive(async (state, save) => {
-        state.records[0]!.lifecycleCheckedAt = 12345;
-        state.records[0]!.intakeReportedAt = 12346;
-        await save();
-      }, false);
-      return receipt;
-    };
-    await call('reconcile', ref);
-    const owner = (await store.read()).records[0]!;
-    assert.equal(owner.lifecycleCheckedAt, 12345);
-    assert.equal(owner.intakeReportedAt, 12346);
-    assert.equal(owner.feedback!.events[0]!.phase, 'delivered');
-  });
-
-  it('should discard native feedback receipt evidence when its owner resets during lookup', async () => {
-    const ref = await prepare();
-    const read = deps.continuationNative!;
-    deps.continuationNative = async (...args) => {
-      const receipt = await read(...args);
-      await store.reset('during-feedback-history');
-      return receipt;
-    };
-    await assert.rejects(call('reconcile', ref), /notification-reset-stale-operation/);
-    assert.deepEqual((await store.read()).records, []);
-  });
-
   it('should never mark a mismatched native send as delivered', async () => {
     const ref = await prepare();
     const attempt = (await store.read()).records[0]!.feedback!.events[0]!.attempt!;

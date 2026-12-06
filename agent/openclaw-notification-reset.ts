@@ -28,12 +28,7 @@ import resetNotifications, {
   type NotificationResetAdapter,
   type NotificationResetPreview,
 } from './notification-reset.ts';
-import {
-  notificationResetResources,
-  resetInventoryRevision,
-  encodeResetInventory,
-  type ResetInventory,
-} from './notification-reset-inventory.ts';
+import { notificationResetResources, type ResetInventory } from './notification-reset-inventory.ts';
 
 interface Dependencies {
   root: string;
@@ -227,7 +222,6 @@ export default class OpenClawNotificationReset {
       });
     };
     const participant = (jobId: string): NotificationResetAdapter => ({
-      inventoryRevision: () => resetInventoryRevision(journal),
       fence: (run) => intake.exclusive(() => journal.exclusive(() => run(), true)),
       snapshot: async () => {
         const records = (await journal.read()).records;
@@ -300,7 +294,7 @@ export default class OpenClawNotificationReset {
           workspace,
           scope,
           automation: JSON.stringify(automation),
-          inventory: encodeResetInventory(contents),
+          inventory: JSON.stringify(contents),
           resources,
         };
       },

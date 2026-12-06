@@ -36,7 +36,6 @@ export default function openclawIntakeReport(input: {
   state: OpenClawDispatchState;
   intake?: IntakeState;
   claims?: AssignmentClaimState;
-  claimCountsUnavailable?: boolean;
   observation: IntakeObservation;
   slots: number;
   debug?: boolean;
@@ -151,7 +150,8 @@ export default function openclawIntakeReport(input: {
   const fingerprintFacts = {
     problems,
     managing: managing.length,
-    pending: waiting?.length ?? null,
+    pending: pending ?? null,
+    ...(ownedElsewhere ? { ownedElsewhere } : {}),
     capacity,
   };
   const fingerprint = automationHash(fingerprintFacts);
@@ -343,7 +343,7 @@ export default function openclawIntakeReport(input: {
           : 'Intake resumed'
         : undefined,
       retiring: Boolean(retirementNotices.length),
-      pending: input.claimCountsUnavailable ? undefined : pending,
+      pending,
       ownedElsewhere,
       active: managing.length,
       retirementPending,

@@ -776,26 +776,6 @@ describe('agent/openclaw dispatch', () => {
     assert.equal(comments.length, 0);
   });
 
-  it('should keep assignments actionable when claim counts for the report are unavailable', async () => {
-    await fixtureState.assignments(1, 1);
-    fixtureState.enableClaims('local');
-    const store = fixtureState.service.dependencies.claimStore!;
-    store.read = async () => {
-      throw new Error('claim-count-read-failed');
-    };
-    const check = await fixtureState.service.check(fixtureState.manifest, fixtureState.root);
-    assert.equal(check.outcome, 'actionable');
-    const report = await fixtureState.service.run(
-      fixtureState.manifest,
-      fixtureState.root,
-      fixtureState.coordinator,
-      { action: 'report' },
-    );
-    assert.equal(report.status, 'reported');
-    assert.ok('response' in report && report.response);
-    assert.doesNotMatch(report.response, /pending locally|owned elsewhere/iu);
-  });
-
   it('should report a verified remote winner separately from locally pending work', async () => {
     const comments = fixtureState.enableClaims();
     comments.push({

@@ -1,7 +1,3 @@
-import { assertNotificationManagement } from './notification-reset-state.ts';
-import reconcileIssuePickup from './issue-pickup-reconcile.ts';
-import type DispatchStore from './tasks/dispatch/dispatch-state.ts';
-import type { SharedDispatchRecord } from './tasks/dispatch/dispatch-state.ts';
 import { pickupValue } from './storage/local-operation-rows.ts';
 import { IntakeError } from '../channels/github/intake/record-store.ts';
 import { randomUUID } from 'node:crypto';
@@ -34,61 +30,6 @@ const schema = Type.Object(
   { additionalProperties: false },
 );
 export type PickupEnrollment = Static<typeof recordSchema>;
-
-interface EnrollmentInput {
-  policy: GitHubNotificationPolicy;
-  runtime: 'codex' | 'openclaw';
-  scope: string;
-  workspaceDir: string;
-  agentId: string;
-  client: IssuePickupClient | (() => Promise<IssuePickupClient>);
-  timezone: string;
-  now: number;
-  reconcile?: (record: PickupEnrollment, commit: () => Promise<void>) => Promise<void>;
-}
-
-async function resolvePickupTarget(policy: GitHubNotificationPolicy, client: IssuePickupClient) {
-  const pickup = policy.issuePickup!;
-  const targets = new Map<string, string | undefined>();
-  for (const project of pickup.projects) {
-    const [owner, name] = project.repository.split('/') as [string, string];
-    const repository = name === '*' ? undefined : await client.getRepository(owner, name);
-    if (
-      repository &&
-      `${repository.owner.login}/${repository.name}`.toLowerCase() !==
-        project.repository.toLowerCase()
-    )
-      throw new IntakeError('issue-pickup-repository-changed');
-    let milestoneNodeId: string | undefined;
-    for (const reference of pickupMilestones(project)) {
-      const [milestoneOwner, repo] = reference.repository.split('/') as [string, string];
-      if (reference.repository !== project.repository.toLowerCase()) {
-        const target = await client.getRepository(milestoneOwner, repo);
-        if (`${target.owner.login}/${target.name}`.toLowerCase() !== reference.repository)
-          throw new IntakeError('issue-pickup-milestone-invalid');
-      }
-      const milestone = await client.getMilestone?.(milestoneOwner, repo, reference.number);
-      if (!milestone || milestone.number !== reference.number)
-        throw new IntakeError('issue-pickup-milestone-invalid');
-      milestoneNodeId ??= milestone.nodeId;
-    }
-    if (!repository) continue;
-    if (targets.has(repository.nodeId)) throw new IntakeError('issue-pickup-repository-duplicate');
-    targets.set(repository.nodeId, milestoneNodeId);
-  }
-  // keep the original enrollment shape readable by existing intake receipts.
-  // namespace enrollment has no repository identity; selected effects always bind a real one.
-  const [repositoryNodeId, milestoneNodeId] = [...targets][0] ?? [
-    `selection:${pickup.projects[0]!.repository.toLowerCase()}`,
-    undefined,
-  ];
-  return { repositoryNodeId, milestoneNodeId, account: client.identity };
-}
-
-// Activation owns nativeId and may finish independently of an enrollment lookup.
-function sameEnrollment(a: PickupEnrollment | undefined, b: PickupEnrollment | undefined) {
-  return isDeepStrictEqual(a && { ...a, nativeId: undefined }, b && { ...b, nativeId: undefined });
-}
 
 function assertEnrollmentCapacity(records: PickupEnrollment[]) {
   // Reserve the full native ID before admission so activation and replacement still fit.
@@ -137,7 +78,12 @@ export default class IssuePickupEnrollmentStore {
             throw new IntakeError('issue-pickup-enrollment-changed');
           return { ...current, nativeId: record.nativeId };
         }
-        if (!sameEnrollment(current, previous))
+        if (
+          !isDeepStrictEqual(
+            { ...current, nativeId: undefined },
+            { ...previous, nativeId: undefined },
+          )
+        )
           throw new IntakeError('issue-pickup-enrollment-changed');
         return { ...record, ...(current.nativeId && { nativeId: current.nativeId }) };
       },
@@ -165,38 +111,55 @@ export default class IssuePickupEnrollmentStore {
     return record;
   }
 
-  async prepare(
-    input: EnrollmentInput,
-    journal?: Pick<DispatchStore<SharedDispatchRecord>, 'readEnvelope' | 'exclusive'>,
-  ) {
-    if (journal) await assertNotificationManagement(input.scope, this.sqlite.agent);
-    const generation = (await journal?.readEnvelope())?.resetGeneration;
+  async prepare(input: {
+    policy: GitHubNotificationPolicy;
+    runtime: 'codex' | 'openclaw';
+    scope: string;
+    workspaceDir: string;
+    agentId: string;
+    client: IssuePickupClient;
+    timezone: string;
+    now: number;
+    reconcile?: (record: PickupEnrollment, commit: () => Promise<void>) => Promise<void>;
+  }) {
     const identity = await this.owner();
-    const key = { runtime: input.runtime, scope: input.scope };
-    const {
-      records: [expected],
-    } = await this.read(key);
-    const client = typeof input.client === 'function' ? await input.client() : input.client;
-    const target = await resolvePickupTarget(input.policy, client);
-    const apply = (reconcile = input.reconcile) =>
-      this.apply(input, target, identity.instanceId, expected, reconcile);
-    if (!journal) return apply();
-    return journal.exclusive(async (state, save) => {
-      if (state.resetGeneration !== generation)
-        throw new Error('notification-reset-stale-operation');
-      return apply((record, commit) => reconcileIssuePickup(state, save, record, commit));
-    });
-  }
-
-  private async apply(
-    input: EnrollmentInput,
-    { repositoryNodeId, milestoneNodeId, account }: Awaited<ReturnType<typeof resolvePickupTarget>>,
-    instanceId: string,
-    expected: PickupEnrollment | undefined,
-    reconcile: EnrollmentInput['reconcile'],
-  ) {
+    const pickup = input.policy.issuePickup!;
+    const targets = new Map<string, string | undefined>();
+    for (const project of pickup.projects) {
+      const [owner, name] = project.repository.split('/') as [string, string];
+      const repository = name === '*' ? undefined : await input.client.getRepository(owner, name);
+      if (
+        repository &&
+        `${repository.owner.login}/${repository.name}`.toLowerCase() !==
+          project.repository.toLowerCase()
+      )
+        throw new IntakeError('issue-pickup-repository-changed');
+      let milestoneNodeId: string | undefined;
+      for (const reference of pickupMilestones(project)) {
+        const [milestoneOwner, repo] = reference.repository.split('/') as [string, string];
+        if (reference.repository !== project.repository.toLowerCase()) {
+          const target = await input.client.getRepository(milestoneOwner, repo);
+          if (`${target.owner.login}/${target.name}`.toLowerCase() !== reference.repository)
+            throw new IntakeError('issue-pickup-milestone-invalid');
+        }
+        const milestone = await input.client.getMilestone?.(milestoneOwner, repo, reference.number);
+        if (!milestone || milestone.number !== reference.number)
+          throw new IntakeError('issue-pickup-milestone-invalid');
+        milestoneNodeId ??= milestone.nodeId;
+      }
+      if (!repository) continue;
+      if (targets.has(repository.nodeId))
+        throw new IntakeError('issue-pickup-repository-duplicate');
+      targets.set(repository.nodeId, milestoneNodeId);
+    }
+    // keep the original enrollment shape readable by existing intake receipts.
+    // namespace enrollment has no repository identity; selected effects always bind a real one.
+    const [repositoryNodeId, milestoneNodeId] = [...targets][0] ?? [
+      `selection:${pickup.projects[0]!.repository.toLowerCase()}`,
+      undefined,
+    ];
     const currentIdentity = await this.owner();
-    if (currentIdentity.instanceId !== instanceId)
+    if (currentIdentity.instanceId !== identity.instanceId)
       throw new IntakeError('issue-pickup-enrollment-changed');
     const state = await this.read();
     const matches = state.records.filter(
@@ -205,8 +168,6 @@ export default class IssuePickupEnrollmentStore {
     );
     if (matches.length > 1) throw new IntakeError('issue-pickup-enrollment-conflict');
     const existing = matches[0];
-    if (!sameEnrollment(expected, existing))
-      throw new IntakeError('issue-pickup-enrollment-changed');
     if (existing) {
       if (
         existing.enrollment.workspaceDir !== input.workspaceDir ||
@@ -214,8 +175,8 @@ export default class IssuePickupEnrollmentStore {
       )
         throw new IntakeError('issue-pickup-enrollment-conflict');
       if (
-        existing.enrollment.account.nodeId !== account.nodeId ||
-        existing.instanceId !== instanceId
+        existing.enrollment.account.nodeId !== input.client.identity.nodeId ||
+        existing.instanceId !== identity.instanceId
       )
         throw new IntakeError('issue-pickup-enrollment-changed');
       const changed =
@@ -223,7 +184,7 @@ export default class IssuePickupEnrollmentStore {
         existing.enrollment.milestoneNodeId !== milestoneNodeId ||
         existing.enrollment.policyDigest !== issuePickupPolicyDigest(input.policy) ||
         existing.timezone !== input.timezone;
-      if (changed && !reconcile) throw new IntakeError('issue-pickup-enrollment-changed');
+      if (changed && !input.reconcile) throw new IntakeError('issue-pickup-enrollment-changed');
       let updated: PickupEnrollment = changed
         ? {
             ...existing,
@@ -242,12 +203,12 @@ export default class IssuePickupEnrollmentStore {
         state.records[state.records.indexOf(existing)] = updated;
         updated = await this.save(state, updated, existing, true);
       };
-      if (reconcile) await reconcile(updated, commit);
+      if (input.reconcile) await input.reconcile(updated, commit);
       else await commit();
       return updated;
     }
     const record: PickupEnrollment = {
-      instanceId,
+      instanceId: identity.instanceId,
       timezone: input.timezone,
       enrollment: {
         id: randomUUID(),
@@ -255,7 +216,7 @@ export default class IssuePickupEnrollmentStore {
         scope: input.scope,
         workspaceDir: input.workspaceDir,
         agentId: input.agentId,
-        account: { login: account.login, nodeId: account.nodeId },
+        account: { login: input.client.identity.login, nodeId: input.client.identity.nodeId },
         repositoryNodeId,
         milestoneNodeId,
         policyDigest: issuePickupPolicyDigest(input.policy),

@@ -324,69 +324,50 @@ describe('agent/retirement disposal', () => {
     assert.ok(!JSON.stringify(effects).includes('task context'));
   });
 
-  for (const Store of [CodexDispatchStore, OpenClawDispatchStore]) {
-    it(`should reconcile exact remaining effects while unrelated receipts change in ${Store.name.toLowerCase()}`, async () => {
-      const scope = 'b'.repeat(64);
-      const store: DispatchStore<SharedDispatchRecord> = new Store(
-        scope,
-        sqliteDispatchPersistence(storage.agent, scope),
-      );
-      const fixture = intakeFixture();
-      await store.exclusive(async (state, save) => {
-        state.retirementEffects = [structuredClone(pending)];
-        await save();
-      });
-      let visible = false,
-        reads = 0;
-      const comments = async () => ({
-        identity: account,
-        getRepository: fixture.client.getRepository,
-        findOwnIssueComment: async (
-          _owner: string,
-          _name: string,
-          _number: number,
-          marker: string,
-        ) => {
-          reads++;
-          if (visible)
-            await store.exclusive(async (state, save) => {
-              state.retirementEffects!.push({ ...pending, id: 'f'.repeat(64) });
-              await save();
-            }, false);
-          return visible
-            ? {
-                nodeId: 'IC_reply',
-                databaseId: 8,
-                body: githubNotificationPublicationComment('already attempted', marker),
-              }
-            : undefined;
+  it('should reconcile remaining effects through reads without reposting or restoring a task', async () => {
+    const fixture = intakeFixture();
+    const effects = [structuredClone(pending)];
+    let visible = false,
+      reads = 0;
+    const comments = async () => ({
+      identity: account,
+      getRepository: fixture.client.getRepository,
+      findOwnIssueComment: async (
+        _owner: string,
+        _name: string,
+        _number: number,
+        marker: string,
+      ) => {
+        reads++;
+        return visible
+          ? {
+              nodeId: 'IC_reply',
+              databaseId: 8,
+              body: githubNotificationPublicationComment('already attempted', marker),
+            }
+          : undefined;
+      },
+      replies: {
+        find: async () => undefined,
+        create: async () => {
+          throw new Error('no writes');
         },
-        replies: {
-          find: async () => undefined,
-          create: async () => {
-            throw new Error('no writes');
-          },
-        },
-      });
-      const reconcile = async () =>
-        reconcileRetirementEffects(store, await store.read(), {
-          comments,
-          delivery: async () => {
-            throw new Error('no delivery');
-          },
-        });
-      await reconcile();
-      assert.equal(
-        (await store.read()).retirementEffects![0]!.code,
-        'retirement-effect-unconfirmed',
-      );
-      visible = true;
-      await reconcile();
-      assert.deepEqual(
-        (await store.read()).retirementEffects?.map((e) => e.id),
-        ['f'.repeat(64)],
-      );
-      assert.equal(reads, 2);
+      },
     });
-  }
+    const reconcile = () =>
+      reconcileRetirementEffects({
+        effects,
+        comments,
+        delivery: async () => {
+          throw new Error('no delivery');
+        },
+        save: async () => {},
+      });
+    await reconcile();
+    assert.equal(effects[0]!.code, 'retirement-effect-unconfirmed');
+    visible = true;
+    await reconcile();
+    assert.deepEqual(effects, []);
+    assert.equal(reads, 2);
+  });
 });
