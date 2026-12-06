@@ -13,7 +13,9 @@ import type {
 import reconcileOpenClawLifecycle from '../dispatch/openclaw-assignment-lifecycle.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
 import { operatorInputEvent } from '../../openclaw-session-input.ts';
-import workflowFailure from '../workflow-failure.ts';
+import DiscoveryBudget from '../../discovery-budget.ts';
+import reviewRouteAvailable from './openclaw-review-route.ts';
+import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
 import GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
@@ -33,7 +35,7 @@ import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
 import authorizeFeedback from '../feedback/feedback-source-context.ts';
 import feedbackPresentation from '../feedback/feedback-presentation.ts';
 import publishOwnedReview from './publish-owned-review.ts';
-import discoverReviews from './discover-reviews.ts';
+import discoverReviews, { reviewDiscoveryFailure } from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
 import observeReview from './review-observation.ts';
 import reviewCandidates from './review-polling.ts';
@@ -207,14 +209,27 @@ export default async function openClawReview(
     if (!coordinator) throw new Error('review-native-caller-required');
     if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
     const signal = authority.signal ?? new AbortController().signal;
-    const { client, manifestDigest, fresh } = await connect(signal);
     const owners = new Map(active.map((r) => [r.issueKey, r.id]));
+    const budget = new DiscoveryBudget(20_000, signal);
+    let connection: Awaited<ReturnType<typeof connect>>;
+    let baseline: number;
+    try {
+      connection = await budget.read('review-connection', () => connect(budget.signal));
+      baseline = await budget.read('review-baseline', () =>
+        deps.reviewBaseline!(manifest, workspace, connection.client.identity.login),
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      const obstacles = [reviewDiscoveryFailure(error, 'review-discovery-failed', budget)];
+      return { status: 'failed', obstacles, presentation: reviewIntake('failed', obstacles) };
+    }
+    const { client, manifestDigest, fresh } = connection;
     const scan = await discoverReviews(
       client,
       policy,
       binding,
       Date.now(),
-      await deps.reviewBaseline(manifest, workspace, client.identity.login),
+      baseline,
       signal,
       async (admission) => {
         await journal.exclusive(
@@ -230,6 +245,8 @@ export default async function openClawReview(
           signal,
         );
       },
+      budget,
+      reviewReadOrder(deps, binding.scope, 'scan'),
     );
     return {
       ...scan,
@@ -243,6 +260,7 @@ export default async function openClawReview(
         : {}),
     };
   }
+  const notices: ReviewNoticeItem[] = [];
   const step = await journal.exclusive(async (state, save, signal) => {
     const active = state.records.filter(activeReview);
     const owned = active.find(callerOwns);
@@ -309,9 +327,16 @@ export default async function openClawReview(
         ))
     )
       throw new Error('review-coordinator-required');
-    const obstacles: Array<{ target: string; code: string }> = [];
+    const obstacles: ReviewNoticeItem[] = [];
     const waiting: ReviewNoticeItem[] = [];
-    return reviewCandidates(journal, { state, save, signal }, candidates, {
+    const scheduledNext = coordinator && input.operation === 'next';
+    const budget =
+      scheduledNext && !target ? new DiscoveryBudget(20_000, authority.signal) : undefined;
+    const order = budget ? reviewReadOrder(deps, binding.scope, 'next') : undefined;
+    const queue = rotateReviewReads(candidates, budget, order, 'ci');
+    let visited = 0;
+    let sawWaiting = false;
+    return reviewCandidates(journal, { state, save, signal }, queue, {
       operation: input.operation,
       async fresh(signal, live) {
         signal.throwIfAborted();
@@ -321,19 +346,55 @@ export default async function openClawReview(
         await fresh();
       },
       async visit({ record }, poll) {
+        visited++;
+        const slice = budget?.fork(budget.remaining / 2);
         const admission = record.reviewAdmission!;
         const url = reviewTarget(record);
         return poll(
-          () => observeReview(admission, client, policy, !!record.sessionCreation?.verified),
+          async () => {
+            const observed = await observeReview(
+              admission,
+              client,
+              policy,
+              !!record.sessionCreation?.verified,
+              slice,
+            );
+            if (
+              observed.status === 'waiting-ci' &&
+              coordinator &&
+              !record.request &&
+              !record.reviewWaitingNotice &&
+              !(await reviewRouteAvailable(
+                deps.claims,
+                client,
+                admission,
+                repositoryScope(policy, observed.repository, 'review-request'),
+                slice ?? new DiscoveryBudget(20_000, authority.signal),
+              ))
+            )
+              return;
+            return observed;
+          },
           async ({ state, record, save, signal: commitSignal }, observed) => {
+            if (!observed) return target ? { status: 'unchanged', target: url } : undefined;
             const assertCurrent = async () => {
               commitSignal.throwIfAborted();
               await fresh();
             };
             const admission = record.reviewAdmission!;
             if (observed.status !== 'ready') {
-              if (observed.status === 'waiting-ci')
-                waiting.push({ target: url, code: observed.status });
+              if (observed.status === 'waiting-ci') {
+                if (!scheduledNext) waiting.push({ target: url, code: observed.status });
+                else {
+                  sawWaiting = true;
+                  if (!record.request && !record.reviewWaitingNotice) {
+                    await assertCurrent();
+                    record.reviewWaitingNotice = true;
+                    await save();
+                    notices.push({ target: url, code: observed.status });
+                  }
+                }
+              }
               if (target)
                 return {
                   status: observed.status,
@@ -595,18 +656,36 @@ export default async function openClawReview(
         if (target) throw error;
         obstacles.push({
           target: reviewTarget(record),
-          code: workflowFailure(error, 'review-operation-failed').code,
+          code: reviewDiscoveryFailure(error, 'review-operation-failed', budget).code,
         });
       },
-      finish: () => ({
-        status: obstacles.length ? 'obstacles' : 'unchanged',
-        ...(obstacles.length ? { obstacles } : {}),
-        presentation: reviewIntake(
-          obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
-          [...obstacles, ...waiting],
-        ),
-      }),
+      finish() {
+        if (visited < candidates.length && budget && budget.remaining <= 500)
+          obstacles.push({ code: 'review-observation-budget-exhausted' });
+        return {
+          status: obstacles.length ? 'obstacles' : 'unchanged',
+          ...(obstacles.length ? { obstacles } : {}),
+          ...(sawWaiting && !obstacles.length && !waiting.length
+            ? {}
+            : {
+                presentation: reviewIntake(
+                  obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
+                  [...obstacles, ...waiting],
+                ),
+              }),
+        };
+      },
     });
   });
-  return typeof step === 'function' ? step() : step;
+  const result = typeof step === 'function' ? await step() : step;
+  if (!notices.length) return result;
+  return {
+    ...result,
+    presentation: [
+      reviewIntake('waiting', notices),
+      'presentation' in result && result.presentation,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+  };
 }

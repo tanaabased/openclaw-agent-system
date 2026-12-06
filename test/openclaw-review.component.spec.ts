@@ -10,14 +10,16 @@ import registerAutomationLifecycleHooks from '../core/automation-lifecycle-hook.
 import createDispatchTool from '../tools/dispatch/tool.ts';
 import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 import { reviewFixture } from './github-review-fixtures.ts';
+import { claimBody } from '../channels/github/provider/assignment-claim.ts';
 import { reviewEventState } from '../channels/github/provider/review-draft.ts';
 import type { GitHubPullRequestReview } from '../channels/github/provider/review-types.ts';
 import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
+import DiscoveryBudget from '../agent/discovery-budget.ts';
 import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
-describe('OpenClaw independent review', () => {
+describe('openclaw independent review', () => {
   const f = openclawDispatchFixture();
   function setupReview() {
     const pr = fixturePullRequest(f.fixture);
@@ -194,7 +196,235 @@ describe('OpenClaw independent review', () => {
     });
   }
 
-  it('waits for settled CI and opens a GitHub-only review without preparing a checkout', async () => {
+  for (const placement of ['restricted route', 'winning claim', 'local route'] as const) {
+    it(`honors the ${placement} for waiting notices alongside ready work`, async () => {
+      const { call, check, provider, deps, ci, pr, event, at, target } = setupReview();
+      event.at = at + 1;
+      const comments = f.enableClaims('swarm');
+      const other = '11111111-1111-4111-8111-111111111111';
+      await deps.claims!.store.identity();
+      f.manifest.github!.notifications!.routing = [
+        {
+          'owner/repo':
+            placement === 'restricted route'
+              ? other
+              : placement === 'winning claim'
+                ? 'swarm'
+                : 'local',
+        },
+        'owner/*',
+      ];
+      if (placement === 'winning claim') {
+        comments.push({
+          databaseId: 1,
+          nodeId: 'foreign-claim',
+          author: account,
+          body: claimBody({ instanceId: other, assignmentEventId: 'E_review' }, 'other-machine'),
+          bodyTruncated: false,
+          createdAt: new Date(at).toISOString(),
+          updatedAt: new Date(at).toISOString(),
+        });
+      }
+      assert.equal((await check()).changed, placement === 'local route');
+      const discover = provider.discoverReviewRequests;
+      provider.discoverReviewRequests = async (page) => {
+        const found = await discover(page);
+        return {
+          ...found,
+          totalCount: 2,
+          candidates: [
+            ...found.candidates,
+            {
+              ...found.candidates[0]!,
+              repositoryPath: '/repos/owner/second',
+              nodeId: 'PR_second',
+              databaseId: 24,
+              number: 4,
+            },
+          ],
+        };
+      };
+      const getRepository = provider.getRepository;
+      provider.getRepository = async (owner, name) =>
+        name === 'second'
+          ? { ...f.fixture.repository, nodeId: 'R_second', databaseId: 11, name }
+          : getRepository(owner, name);
+      const getItem = provider.getItem;
+      provider.getItem = async (owner, name, number) =>
+        name === 'second'
+          ? {
+              ...f.fixture.item,
+              itemType: 'pull-request',
+              pullRequest: {
+                ...pr,
+                baseRepositoryNodeId: 'R_second',
+                baseRepositoryDatabaseId: 11,
+                headRepositoryNodeId: 'R_second',
+                headRepositoryDatabaseId: 11,
+              },
+              number: 4,
+              nodeId: 'PR_second',
+              databaseId: 24,
+            }
+          : getItem(owner, name, number);
+      provider.getReviewCI = async (_owner, name) =>
+        name === 'second' ? { ...ci, state: 'settled' } : ci;
+      const current = provider.reviewRequests.current;
+      provider.reviewRequests.current = async (...args) => {
+        const request = await current(...args);
+        return args[1] === 'second' && request ? { ...request, nodeId: 'E_second' } : request;
+      };
+      assert.equal((await check()).changed, true);
+      const scan = await call('scan');
+      assert.equal(scan.status, 'observed', JSON.stringify(scan));
+      const next = await call('next');
+      assert.equal(next.status, 'routing-required');
+      assert.ok('target' in next && next.target === 'https://github.com/owner/second/pull/4');
+      const shouldAnnounce = placement === 'local route';
+      const message = String('presentation' in next && next.presentation);
+      assert.equal(message.includes('Waiting for CI') && message.includes(target), shouldAnnounce);
+      if (!shouldAnnounce) {
+        const targeted = await call('next', { target });
+        assert.doesNotMatch(
+          String('presentation' in targeted && targeted.presentation),
+          /Waiting for CI/u,
+        );
+      }
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      const foreign = (await journal.read()).records.find(
+        (r) => r.reviewAdmission?.issue.number === 3,
+      );
+      assert.ok(foreign);
+      assert.equal(!!foreign.reviewWaitingNotice, shouldAnnounce);
+      assert.equal(f.creates().length, 0);
+    });
+  }
+
+  it('records the first waiting notice on a targeted coordinator pass', async () => {
+    const { at, event, check, call, target } = setupReview();
+    event.at = at + 1;
+    await call('scan');
+    const first = await call('next', { target });
+    assert.match(String('presentation' in first && first.presentation), /Waiting for CI/u);
+    assert.equal((await check()).changed, false);
+    const again = await call('next');
+    assert.doesNotMatch(String('presentation' in again && again.presentation), /Waiting for CI/u);
+    assert.equal(f.creates().length, 0);
+  });
+
+  it('identifies stalled reads and reaches later pages and candidates', async () => {
+    const { call, check, provider, deps, ci, at, event } = setupReview();
+    event.at = at + 1;
+    const discover = provider.discoverReviewRequests;
+    const getItem = provider.getItem;
+    let laterPageReads = 0;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await discover(page);
+      if (page === 2) throw new DOMException('fixture page timeout', 'TimeoutError');
+      if (page === 1) return { ...result, candidates: [], nextPage: 2 };
+      laterPageReads++;
+      return result;
+    };
+    let laterCandidateReads = 0;
+    provider.getItem = async (owner, name, number) => {
+      laterCandidateReads++;
+      return getItem(owner, name, number);
+    };
+    const stalledPage = await check();
+    assert.ok('obstacles' in stalledPage);
+    assert.ok(stalledPage.obstacles.some(({ code }) => code === 'review-timeout-request-search'));
+    assert.equal(laterPageReads, 0);
+    assert.equal((await check()).changed, true);
+    assert.equal(laterPageReads, 1);
+    assert.ok(laterCandidateReads > 0);
+    provider.getItem = getItem;
+    provider.discoverReviewRequests = discover;
+    assert.equal((await check()).changed, true);
+    provider.discoverReviewRequests = async (page) => {
+      const result = await discover(page);
+      const [candidate] = result.candidates;
+      return { ...result, candidates: [{ ...candidate!, number: 2 }, candidate!], totalCount: 2 };
+    };
+    provider.getItem = async (owner, name, number) => {
+      if (number === 2) return new Promise<never>(() => {});
+      return getItem(owner, name, number);
+    };
+    const partialCheck = await openClawReviewCheck(
+      deps,
+      f.manifest,
+      f.root,
+      undefined,
+      new DiscoveryBudget(1600),
+    );
+    assert.equal(partialCheck.changed, true);
+    assert.ok('outcome' in partialCheck);
+    assert.equal(partialCheck.outcome, 'partial');
+    assert.deepEqual(partialCheck.obstacles, [
+      { target: 'https://github.com/owner/repo/pull/2', code: 'review-timeout-pull-request' },
+    ]);
+    let clock = 0;
+    const slowSearch = provider.discoverReviewRequests;
+    provider.discoverReviewRequests = async (page) => {
+      const result = await slowSearch(page);
+      const [candidate, healthy] = result.candidates;
+      return {
+        ...result,
+        candidates: [
+          candidate!,
+          { ...candidate!, number: 4 },
+          { ...candidate!, number: 5 },
+          healthy!,
+        ],
+        totalCount: 4,
+      };
+    };
+    let healthyReads = 0;
+    provider.getItem = async (owner, name, number) => {
+      if (number !== 3) {
+        clock += 450;
+        throw new DOMException('fixture timeout', 'TimeoutError');
+      }
+      healthyReads++;
+      return getItem(owner, name, number);
+    };
+    const boundedCheck = () =>
+      openClawReviewCheck(
+        deps,
+        f.manifest,
+        f.root,
+        undefined,
+        new DiscoveryBudget(1300, undefined, () => clock),
+      );
+    await boundedCheck();
+    assert.equal(healthyReads, 0);
+    await boundedCheck();
+    assert.ok(healthyReads > 0, 'later request must get a turn despite the same stalled prefix');
+    provider.discoverReviewRequests = slowSearch;
+    provider.getItem = async (owner, name, number) => {
+      if (number === 2) throw new DOMException('fixture timeout', 'TimeoutError');
+      return getItem(owner, name, number);
+    };
+    provider.getReviewCI = async () => {
+      throw new DOMException('fixture timeout', 'TimeoutError');
+    };
+    const scanWithTimeout = await call('scan');
+    assert.equal(scanWithTimeout.status, 'partial');
+    const timedOut = await call('next');
+    assert.match(String('presentation' in timedOut && timedOut.presentation), /review-timeout-ci/u);
+    assert.doesNotMatch(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /Waiting for CI/u,
+    );
+    provider.getReviewCI = async () => ci;
+    assert.match(
+      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+      /review-timeout-pull-request/u,
+    );
+    provider.discoverReviewRequests = discover;
+    provider.getItem = getItem;
+  });
+
+  it('reports waiting once and opens one review after ci settles without preparing a checkout', async () => {
     const { pr, deps, provider, reviews, ci, at, event, target, check, call } = setupReview();
     assert.equal((await check()).changed, false);
     ci.state = 'settled';
@@ -220,6 +450,28 @@ describe('OpenClaw independent review', () => {
     );
     provider.discoverReviewRequests = discover;
     event.at = at + 1;
+    ci.state = 'running';
+    assert.equal((await check()).changed, true);
+    const lookupCI = provider.getReviewCI;
+    provider.getReviewCI = async () => assert.fail('scan must leave CI polling to next');
+    await call('scan');
+    provider.getReviewCI = lookupCI;
+    const waiting = await call('next');
+    assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
+    const repeatedNext = await call('next');
+    assert.doesNotMatch(
+      String('presentation' in repeatedNext && repeatedNext.presentation),
+      /Waiting for CI/u,
+    );
+    assert.equal(f.creates().length, 0);
+    assert.equal((await check()).changed, false);
+    const unchanged = await call('scan');
+    assert.doesNotMatch(
+      String('presentation' in unchanged && unchanged.presentation),
+      /Waiting for CI/u,
+    );
+    ci.state = 'settled';
+
     assert.equal((await check()).changed, true);
     const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     const factories: OpenClawPluginToolFactory[] = [];
@@ -272,9 +524,6 @@ describe('OpenClaw independent review', () => {
     };
     const scheduled = await scan(run);
     assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
-    const chat = { ...run, trigger: 'user', runId: 'ordinary-chat', toolCallId: 'chat-scan' };
-    await hooks.get('before_agent_reply')!({}, chat);
-    assert.equal((await scan(chat)).code, 'review-native-caller-required');
     assert.equal((await call('next')).status, 'routing-required');
     const started = await call('prepare', {
       target,

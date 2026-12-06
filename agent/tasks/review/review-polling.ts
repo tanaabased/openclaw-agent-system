@@ -1,16 +1,14 @@
 import { automationHash } from '../../automation-hash.ts';
 import type DispatchStore from '../dispatch/dispatch-state.ts';
 import type { DispatchState, SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
-import type observeReview from './review-observation.ts';
 
-type Observation = Awaited<ReturnType<typeof observeReview>>;
 type Locked<R extends SharedDispatchRecord> = {
   state: DispatchState<R>;
   record: R;
   save(): Promise<void>;
   signal: AbortSignal;
 };
-type Poll<R extends SharedDispatchRecord> = <T>(
+type Poll<R extends SharedDispatchRecord> = <T, Observation>(
   read: () => Promise<Observation>,
   apply: (locked: Locked<R>, observed: Observation) => Promise<T>,
 ) => Promise<T | (() => Promise<T>)>;
@@ -19,7 +17,7 @@ type Poll<R extends SharedDispatchRecord> = <T>(
 export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
   journal: DispatchStore<R>,
   scope: Omit<Locked<R>, 'record'>,
-  candidates: R[],
+  candidates: Iterable<R>,
   options: {
     operation: string;
     fresh(signal: AbortSignal, state: DispatchState<R>): Promise<void>;
