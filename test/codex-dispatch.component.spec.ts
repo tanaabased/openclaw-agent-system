@@ -1220,6 +1220,56 @@ describe('agent/codex dispatch', () => {
     );
   });
 
+  for (const replaceOwner of [false, true]) {
+    it(`should ${replaceOwner ? 'discard stale denial evidence' : 'keep a concurrent checkpoint'} during scheduled denial lookup`, async () => {
+      const prepared = await fixtureState.prepare();
+      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+      fixtureState.deps.native!.intakeDenial = async () => {
+        await journal.exclusive(async (state, save) => {
+          if (replaceOwner) state.records[0]!.preparationTurnId = 'replacement-turn';
+          else state.discoveryCheckedAt = 123;
+          await save();
+        }, false);
+        return undefined;
+      };
+      const observing = fixtureState.request('observe-denials');
+      if (replaceOwner) await assert.rejects(observing, /private-state-snapshot-conflict/u);
+      else assert.equal((await observing).status, 'ready');
+      const state = await journal.read();
+      assert.equal(state.records[0]?.id, prepared.id);
+      if (replaceOwner) assert.equal(state.records[0]?.preparationTurnId, 'replacement-turn');
+      else assert.equal(state.discoveryCheckedAt, 123);
+    });
+  }
+
+  it('should allow assignment progress during a scheduled capacity lookup', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: 'issue-thread' },
+    });
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const find = fixtureState.deps.native!.find;
+    let checkpoints = 0;
+    fixtureState.deps.native!.find = async (input) => {
+      if (input.observationOnly && input.threadId === 'issue-thread') {
+        const actions = (await journal.read()).run?.actions;
+        await journal.exclusive(async (state, save) => {
+          assert.equal(state.run?.actions, actions);
+          state.discoveryTimings = { assignmentMs: ++checkpoints, lifecycleMs: 0, feedbackMs: 0 };
+          await save();
+        }, false);
+      }
+      return find(input);
+    };
+    await fixtureState.next();
+    const state = await journal.read();
+    assert.ok(checkpoints > 0);
+    assert.equal(state.discoveryTimings?.assignmentMs, checkpoints);
+    assert.equal(state.records[0]?.capacityObservation?.threadId, 'issue-thread');
+  });
+
   it('should retry a verified denial only through a fresh operator recovery preview', async () => {
     const first = await fixtureState.prepare();
     const operator = {
@@ -2647,7 +2697,7 @@ describe('agent/codex dispatch', () => {
     assert.deepEqual(await fixtureState.readDispatchState(), before);
   });
 
-  it('should defer pre-transaction continuation contention without consuming work or action counters', async () => {
+  it('should defer initial continuation checkpoint contention without consuming work or action counters', async () => {
     const work = await fixtureState.workIssue();
     const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
     const store = current.journal;
