@@ -148,9 +148,10 @@ export default async function publishOwnedReview<R extends SharedDispatchRecord>
       const receipt = record.reviewPublication?.receipt;
       if (
         receipt &&
-        (!result ||
-          receipt.nodeId !== result.receipt.nodeId ||
-          receipt.databaseId !== result.receipt.databaseId)
+        (result
+          ? receipt.nodeId !== result.receipt.nodeId ||
+            receipt.databaseId !== result.receipt.databaseId
+          : !isDeepStrictEqual(receipt, publication.receipt))
       )
         throw new Error('review-reconciliation-conflict');
       await fresh();

@@ -701,6 +701,9 @@ describe('openclaw independent review', () => {
       return listReviews(...args);
     };
     const reconciled = await publish('reconcile');
+    provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
+    assert.equal((await publish('reconcile')).status, 'publication-uncertain');
+    assert.ok((await f.record()).reviewPublication?.receipt);
     provider.reviews.listReviews = listReviews;
     assert.equal(reconciled.status, 'reconciled');
     assert.ok('presentation' in reconciled && reconciled.presentation === published.presentation);
