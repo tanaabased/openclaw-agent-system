@@ -25,7 +25,7 @@ export const dispatchGit: DispatchGit = async (cwd, argv, signal) => {
   const result = await runCodexSetupProcess([executable, ...argv], {
     cwd,
     baseEnv: { ...process.env, PATH: childPath },
-    env: { GIT_TERMINAL_PROMPT: '0' },
+    env: { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
     input: '',
     ...(signal ? { signal } : {}),
     timeoutMs: gitCommandTimeout(argv),
@@ -34,6 +34,16 @@ export const dispatchGit: DispatchGit = async (cwd, argv, signal) => {
   });
   const complete = cliOutputComplete(result);
   if (result.code !== 0 || !complete) {
+    if (
+      complete &&
+      result.code === 128 &&
+      argv.length === 1 &&
+      argv[0] === 'remote' &&
+      /^fatal: not a git repository (?:\(or any of the parent directories\)|\(or any parent up to mount point )/u.test(
+        result.stderr,
+      )
+    )
+      throw new RepositoryPreparationError('dispatch-project-workspace-required', cwd);
     const authentication =
       complete &&
       /authentication failed|could not read (?:Username|Password)|terminal prompts disabled|Permission denied \(publickey\)/iu.test(
@@ -150,6 +160,12 @@ export async function findDispatchProject(
       origin = await git(path, ['remote', 'get-url', 'origin']);
     } catch (error) {
       if (isFilesystemAccessError(error)) throw error;
+      if (
+        input.skipIneligiblePaths &&
+        error instanceof RepositoryPreparationError &&
+        error.code === 'dispatch-project-workspace-required'
+      )
+        continue;
       throw new Error('dispatch-project-inventory-unavailable', { cause: error });
     }
     if (githubOrigin(origin) !== input.repository.toLowerCase()) continue;
