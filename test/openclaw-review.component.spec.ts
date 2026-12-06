@@ -118,9 +118,10 @@ describe('openclaw independent review', () => {
       const empty = await call('next');
       assert.equal(empty.status, 'unchanged');
       assert.ok(
-        'presentation' in empty &&
-          String(empty.presentation).includes('NO ELIGIBLE REVIEW REQUESTS'),
+        'presentation' in empty && String(empty.presentation).includes('REVIEW REQUESTS CHECKED'),
       );
+      assert.match(String(empty.presentation), /Active:\*\* 0 review chats/);
+      assert.match(String(empty.presentation), /Slots:\*\* 0\/\d+ occupied/);
     }
     const discover = provider.discoverReviewRequests;
     provider.discoverReviewRequests = async () => {
@@ -179,7 +180,7 @@ describe('openclaw independent review', () => {
         const partial = await call('scan');
         assert.equal(partial.status, 'partial');
         assert.ok('presentation' in partial);
-        assert.match(String(partial.presentation), /review scan partial/i);
+        assert.match(String(partial.presentation), /review requests checked — partial scan/i);
         assert.equal(String(partial.presentation).includes('request-timeline'), debug);
         assert.doesNotMatch(String(partial.presentation), /⚠️|❌/u);
       }

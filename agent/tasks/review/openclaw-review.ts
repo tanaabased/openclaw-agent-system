@@ -1,6 +1,7 @@
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
   reviewIntake,
+  reviewScanStatus,
   type ReviewNoticeItem,
 } from '../../../channels/github/presentation/review.ts';
 import OpenClawDispatchContext, {
@@ -286,7 +287,15 @@ export default async function openClawReview(
           : deferred.length
             ? 'partial'
             : 'empty';
-      return reviewIntake(outcome, [...obstacles, ...waiting], { deferred, debug: manifest.debug });
+      return reviewIntake(outcome, [...obstacles, ...waiting], {
+        deferred,
+        debug: manifest.debug,
+        status: reviewScanStatus(
+          state.records,
+          policy.maxConcurrentItems,
+          openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+        ),
+      });
     };
     if (input.operation === 'scan') {
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
@@ -403,7 +412,6 @@ export default async function openClawReview(
           .join('\n\n'),
       };
     };
-    let alreadyWaiting = false;
     let attempted = 0;
     for (const record of rotateReviewReads(candidates, observationBudget, order, 'ci')) {
       attempted++;
@@ -423,7 +431,6 @@ export default async function openClawReview(
             if (target || !coordinator) waiting.push({ target: url, code: observed.status });
             else {
               await noteWaiting(record, observed.repository, slice!);
-              alreadyWaiting = true;
             }
           }
           if (target)
@@ -703,7 +710,7 @@ export default async function openClawReview(
     return finish({
       status: obstacles.length ? 'obstacles' : deferred.length ? 'partial' : 'unchanged',
       ...(obstacles.length ? { obstacles } : {}),
-      ...(alreadyWaiting && !obstacles.length && !waiting.length && !deferred.length
+      ...(pendingNotices.size && !obstacles.length && !waiting.length && !deferred.length
         ? {}
         : { presentation: scanCard(obstacles, waiting) }),
     });
