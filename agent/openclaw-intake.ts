@@ -18,6 +18,7 @@ import {
 } from './automations/issue-pickup-jobs.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
+import withPickupJournal from './issue-pickup-journal.ts';
 import openClawCapacity, { openClawItemOccupied } from './tasks/dispatch/openclaw-capacity.ts';
 
 import { IntakeError } from '../channels/github/intake/record-store.ts';
@@ -110,7 +111,8 @@ export default class OpenClawIntake {
         authority = { enrollment: retained.enrollment, receipts: [] };
       }
       const journal = dispatch(store.location.root);
-      return await journal.exclusive(async (state, save, signal) => {
+      const occupied = openClawItemOccupied;
+      return await withPickupJournal(journal, input, occupied, async (state, save, signal) => {
         const readPolicy = async () => {
           const loaded = await this.dependencies.manifestService.loadForAgentId(
             manifest.agent.id,
@@ -161,7 +163,7 @@ export default class OpenClawIntake {
             inspect: async () => pickupStore?.instance.inspect(),
           },
           runId: occurrence?.runId ?? authority.enrollment.id,
-          occupied: openClawItemOccupied,
+          occupied,
           input,
         });
         if (['material', 'selection-required', 'discovering'].includes(result.status))

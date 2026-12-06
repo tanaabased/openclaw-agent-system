@@ -12,6 +12,7 @@ import {
   issuePickupConfigurationCode,
 } from './automations/issue-pickup-jobs.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
+import withPickupJournal from './issue-pickup-journal.ts';
 import type { IssuePickupClient } from '../channels/github/provider/issue-pickup-client.ts';
 import { assertDispatchStorage } from './tasks/dispatch/dispatch-storage.ts';
 import type { IssuePickupAuthority } from './issue-pickup-authority.ts';
@@ -366,7 +367,7 @@ export async function runCodexIssuePickup(
       authority = { enrollment: retained.enrollment, receipts: [] };
     }
     return await withDispatchTask('codex', undefined, () =>
-      journal.exclusive(async (state, save, signal) => {
+      withPickupJournal(journal, input, codexItemOccupied, async (state, save, signal) => {
         const readPolicy = async () => {
           const live = await selectCodexTaskContext(pluginData, deps);
           if (live.store.location.scope !== current.store.location.scope || !live.policy)
