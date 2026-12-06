@@ -727,7 +727,11 @@ describe('openclaw independent review', () => {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    provider.listIssueComments = async () => ({ comments: [comment], truncated: false });
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    provider.listIssueComments = async () => {
+      await journal.exclusive(async () => true, false);
+      return { comments: [comment], truncated: false };
+    };
     provider.getIssueComment = async () => comment;
     const before = f.sends().length;
     assert.equal((await check()).changed, true);

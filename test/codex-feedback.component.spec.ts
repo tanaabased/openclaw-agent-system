@@ -911,6 +911,27 @@ describe('agent/codex-feedback', () => {
     assert.equal(creates, 0);
   });
 
+  it('should allow other writers while the feedback child verifies its source', async () => {
+    const ref = await prepare();
+    sent = true;
+    turn = 'feedback';
+    const connect = deps.feedbackConnect!;
+    let calls = 0;
+    deps.feedbackConnect = async (...args) => {
+      const provider = await connect(...args);
+      const orig = provider.comments.getIssueComment.bind(provider.comments);
+      provider.comments.getIssueComment = async (...input) => {
+        calls++;
+        await store.exclusive(async () => {}, false);
+        return orig(...input);
+      };
+      return provider;
+    };
+    const result = await call('context', ref, true);
+    assert.equal(result.status, 'verified');
+    assert.ok(calls > 0);
+  });
+
   it('should retain a verified receipt across a lifecycle timestamp refresh', async () => {
     const ref = await prepare();
     sent = true;

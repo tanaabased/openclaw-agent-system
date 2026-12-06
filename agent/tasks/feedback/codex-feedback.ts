@@ -484,7 +484,7 @@ async function runCodexFeedbackScoped(
               });
             };
             await authorize();
-            delete event.policyHeld;
+            if (!input.material) delete event.policyHeld;
             const found = await native.find({
               sourceThreadId: record.sourceThreadId,
               prompt: record.request!.prompt,
@@ -547,7 +547,7 @@ async function runCodexFeedbackScoped(
               };
             }
             {
-              return {
+              const response = {
                 ...feedbackInputContext({
                   runtime: 'codex',
                   event,
@@ -568,6 +568,8 @@ async function runCodexFeedbackScoped(
                 continuationRequest: { action: 'context' as const, id: record.id },
                 ...(record.worktree ? { project: { path: record.worktree } } : {}),
               };
+              await save();
+              return response;
             }
           } catch (error) {
             // A failed context read cannot undo confirmed native delivery.
@@ -626,18 +628,15 @@ async function runCodexFeedbackScoped(
       }
       return { status: 'idle' };
     };
-    const response =
-      input.action === 'context'
-        ? await store.exclusive(processFeedback)
-        : await store.transaction(processFeedback, {
-            reconcile(before, _proposed, current) {
-              if (
-                !isDeepStrictEqual(ownerSnapshot(before), ownerSnapshot(current)) ||
-                peerChecks.some((check) => check(before.records) !== check(current.records))
-              )
-                throw new Error(stateSnapshotConflictCode);
-            },
-          });
+    const response = await store.transaction(processFeedback, {
+      reconcile(before, _proposed, current) {
+        if (
+          !isDeepStrictEqual(ownerSnapshot(before), ownerSnapshot(current)) ||
+          peerChecks.some((check) => check(before.records) !== check(current.records))
+        )
+          throw new Error(stateSnapshotConflictCode);
+      },
+    });
     if (input.action === 'context' && response.status === 'verified')
       return feedbackContextMaterial(
         response,

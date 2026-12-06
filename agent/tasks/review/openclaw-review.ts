@@ -398,10 +398,23 @@ export default async function openClawReview(
               ))
             )
               return;
-            return observed;
+            if (observed.status === 'ready' && record.sessionCreation?.verified) {
+              const copy = structuredClone(record);
+              await current.store.identities.resolve(policy, client, 'review-feedback', true);
+              const event = await scanReviewFeedback(
+                copy,
+                deps,
+                client,
+                policy,
+                current.sessionStorage,
+              );
+              return { observed, feedback: copy.feedback, eventId: event?.id };
+            }
+            return { observed };
           },
-          async ({ state, record, save, signal: commitSignal }, observed, pollRouting) => {
-            if (!observed) return target ? { status: 'unchanged', target: url } : undefined;
+          async ({ state, record, save, signal: commitSignal }, observation, pollRouting) => {
+            if (!observation) return target ? { status: 'unchanged', target: url } : undefined;
+            const { observed } = observation;
             const assertCurrent = async () => {
               commitSignal.throwIfAborted();
               await fresh();
@@ -429,15 +442,11 @@ export default async function openClawReview(
               return;
             }
             if (record.sessionCreation?.verified) {
-              await current.store.identities.resolve(policy, client, 'review-feedback', true);
-              const event = await scanReviewFeedback(
-                record,
-                deps,
-                client,
-                policy,
-                current.sessionStorage,
-              );
-              if (record.feedback) await save();
+              if (observation.feedback) {
+                record.feedback = observation.feedback;
+                await save();
+              }
+              const event = record.feedback?.events.find((e) => e.id === observation.eventId);
               if (event && record.reviewObservation === observed.fingerprint) {
                 const authorizeInput = async () => {
                   await authorizeFeedback({
