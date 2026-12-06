@@ -101,6 +101,88 @@ describe('agent/codex task-handoff', () => {
     assert.equal(retire.status, 'retire-available');
   });
 
+  it('should preview and replay a handoff while a different writer holds its lease', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: 'issue-thread' },
+    });
+    Object.assign(fixtureState.native!, {
+      status: 'idle',
+      turnStatus: 'completed',
+      turnEnded: true,
+      turnId: 'authorized-follow-up',
+      followUpUserTurn: true,
+    });
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const input = { id: prepared.id };
+    const operator = { threadId: 'operator' };
+    const requestWithWriter = async () => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const held = journal.exclusive(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+      try {
+        await entered.promise;
+        const before = await journal.read();
+        const response = await fixtureState.request('handoff', input, operator);
+        assert.deepEqual(await journal.read(), before);
+        return response;
+      } finally {
+        release.resolve();
+        await held;
+      }
+    };
+    const preview = await requestWithWriter();
+    assert.equal(preview.status, 'handoff-available');
+    const find = fixtureState.deps.native!.find;
+    fixtureState.deps.native!.find = async (input) => {
+      const result = await find(input);
+      await journal.exclusive(async (state, save) => {
+        state.records[0]!.intakeReportedAt = 12345;
+        await save();
+      }, false);
+      return result;
+    };
+    assert.equal(
+      (await fixtureState.request('handoff', input, operator)).status,
+      'handoff-available',
+    );
+    assert.equal((await journal.read()).records[0]!.intakeReportedAt, 12345);
+    fixtureState.deps.native!.find = async (input) => {
+      const result = await find(input);
+      await journal.exclusive(async (state, save) => {
+        state.records[0]!.blocker = 'changed-during-handoff-preview';
+        await save();
+      }, false);
+      return result;
+    };
+    await assert.rejects(
+      fixtureState.request('handoff', input, operator),
+      /dispatch-recovery-stale/u,
+    );
+    fixtureState.deps.native!.find = find;
+    await journal.exclusive(async (state, save) => {
+      delete state.records[0]!.blocker;
+      const record = state.records[0]!;
+      record.issueBranch = { attemptId: record.id, name: 'existing-work', phase: 'ready' };
+      await save();
+    });
+    const git = fixtureState.deps.git!;
+    fixtureState.deps.git = async (cwd, argv) =>
+      argv[0] === 'branch' ? 'existing-work' : git(cwd, argv);
+    assert.equal(
+      (await fixtureState.request('handoff', { ...input, apply: true }, operator)).status,
+      'handed-off',
+    );
+    const replay = await requestWithWriter();
+    assert.equal(replay.status, 'handed-off');
+    assert.equal(replay.changed, false);
+  });
+
   it('should preserve issue state when native access needs host approval', async () => {
     const prepared = await fixtureState.prepare();
     const before = await fixtureState.readDispatchState();

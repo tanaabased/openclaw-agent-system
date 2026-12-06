@@ -36,6 +36,7 @@ import { dispatchAdmission, managedIssueState } from './tasks/managed-issue.ts';
 import {
   notificationResetResources,
   resetInventoryRevision,
+  encodeResetInventory,
   type ResetInventory,
 } from './notification-reset-inventory.ts';
 import notificationResetPickup from './notification-reset-pickup.ts';
@@ -245,7 +246,7 @@ export default async function runCodexNotificationReset(
         workspace: current.workspace,
         scope: current.store.location.scope,
         automation: JSON.stringify(saved),
-        inventory: JSON.stringify(contents),
+        inventory: encodeResetInventory(contents),
         resources: [
           {
             id: `coordinator:${saved.definition.targetThreadId}`,

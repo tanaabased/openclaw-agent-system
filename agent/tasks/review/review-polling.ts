@@ -25,6 +25,7 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
   scope: Omit<Locked<R>, 'record'>,
   candidates: Iterable<R>,
   options: {
+    retainLease?: boolean;
     fresh(signal: AbortSignal, state: DispatchState<R>): Promise<void>;
     visit(locked: Locked<R>, poll: Poll<R>): Promise<Step<T> | undefined>;
     onError(record: R, error: unknown): void;
@@ -56,11 +57,22 @@ export default function reviewCandidates<R extends SharedDispatchRecord, T, F>(
         );
       };
     };
+  const pollUnderLease =
+    (locked: Locked<R>): Poll<R> =>
+    async (read, apply) =>
+      apply(locked, await read(), pollUnderLease(locked));
   return async () => {
     for (const record of candidates) {
       try {
         const visitCurrent = (locked: Locked<R>) => visit(locked, pollFrom(locked));
-        let result = await withCurrent(record.id, reviewVersion(record), visitCurrent);
+        let result: Step<T> | undefined;
+        if (options.retainLease) {
+          const locked = { ...scope, record };
+          await fresh(scope.signal, scope.state);
+          result = await visit(locked, pollUnderLease(locked));
+        } else {
+          result = await withCurrent(record.id, reviewVersion(record), visitCurrent);
+        }
         while (typeof result === 'function') result = await (result as () => Promise<Step<T>>)();
         if (result !== undefined) return result;
       } catch (error) {

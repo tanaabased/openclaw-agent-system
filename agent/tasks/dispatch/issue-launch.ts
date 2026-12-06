@@ -1,4 +1,5 @@
 import dispatchCreationStatus from './dispatch-creation-status.ts';
+import withoutDispatchObservationTimes from './dispatch-observation-times.ts';
 import { Value } from 'typebox/value';
 import type IntakeRecordStore from '../../../channels/github/intake/record-store.ts';
 import type { IntakeObservation } from '../../../channels/github/intake/record-store.ts';
@@ -267,16 +268,15 @@ export default async function issueLaunch<
     }
     if (record?.threadId) {
       const existing = record;
-      const owners = automationHash(state.records.filter(matchesTarget));
+      const owners = (snapshot: typeof state) =>
+        automationHash(snapshot.records.filter(matchesTarget).map(withoutDispatchObservationTimes));
+      const before = owners(state);
       const destination = record.threadId;
       return async () => {
         await input.verifyExisting(existing);
         await context.assertCurrent();
         const current = await journal.read();
-        if (
-          state.resetGeneration !== current.resetGeneration ||
-          owners !== automationHash(current.records.filter(matchesTarget))
-        )
+        if (state.resetGeneration !== current.resetGeneration || before !== owners(current))
           throw new Error('launch-owner-changed');
         return {
           status: 'existing' as const,

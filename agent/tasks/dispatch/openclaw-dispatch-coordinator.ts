@@ -179,12 +179,6 @@ export default class OpenClawDispatchCoordinator {
     const report = openclawIntakeReport({
       state,
       intake: scanState,
-      claims:
-        scanState && intake.status === 'ready' && pendingAssignments(state, scanState).length
-          ? await budget.read('assignment-claims', async () =>
-              this.context.dependencies.claimStore?.read(),
-            )
-          : undefined,
       slots: reporting.selected.policy.maxConcurrentItems,
       observation: intake,
       debug: manifest.debug,
@@ -366,11 +360,15 @@ export default class OpenClawDispatchCoordinator {
     }
     const observation = await this.context.observe(manifest, workspace);
     const intake = await current.store.read();
+    let claimCountsUnavailable = false;
     const claims =
       intake &&
       observation.status === 'ready' &&
       pendingAssignments(current.dispatchState, intake).length
-        ? await this.context.dependencies.claimStore?.read()
+        ? await this.context.dependencies.claimStore?.read().catch(() => {
+            claimCountsUnavailable = true;
+            return undefined;
+          })
         : undefined;
     return current.journal.exclusive(async (state, save) => {
       if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
@@ -379,6 +377,7 @@ export default class OpenClawDispatchCoordinator {
         intake,
         observation,
         claims,
+        claimCountsUnavailable,
         slots: current.selected.policy.maxConcurrentItems,
       });
       const response = report.changed ? report.response : '';

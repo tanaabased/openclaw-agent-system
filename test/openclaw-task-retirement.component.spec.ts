@@ -49,6 +49,75 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(record?.retirement, undefined);
   });
 
+  it('should keep a retirement preview valid when intake reporting advances during native inspection', async () => {
+    const first = await fixtureState.next();
+    await fixtureState.prepare(first);
+    await fixtureState.assess(first.id);
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const credential = fixtureState.service.dependencies.credential;
+    const use = credential.use.bind(credential);
+    credential.use = (authority, callback) =>
+      use(authority, (request) =>
+        callback(async (...args) => {
+          if (args[0] === 'sessions.describe') {
+            await journal.exclusive(async (state, save) => {
+              state.records[0]!.intakeReportedAt = baseline + 17;
+              await save();
+            }, false);
+          }
+          return request(...args);
+        }),
+      );
+    const caller = {
+      ...fixtureState.coordinator,
+      sessionKey: 'agent:receiver:operator',
+      sessionId: 'operator-id',
+    };
+    const preview = await fixtureState.service.run(
+      fixtureState.manifest,
+      fixtureState.root,
+      caller,
+      { action: 'retire', id: first.id },
+      true,
+    );
+    assert.equal(preview.status, 'retire-available');
+    const [record] = (await journal.read()).records;
+    assert.equal(record?.intakeReportedAt, baseline + 17);
+    assert.equal(record?.retirement, undefined);
+  });
+
+  it('should reach queued work when a report writes during another issue lifecycle lookup', async () => {
+    const { items } = await fixtureState.assignments(2, 2);
+    const first = await fixtureState.next();
+    await fixtureState.prepare(first);
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const client = fixtureState.fixture.client;
+    const read = client.getItem;
+    const now = baseline + 180_001;
+    fixtureState.service.dependencies.now = () => now;
+    let reported = false;
+    client.getItem = async (...args) => {
+      const item = await read(...args);
+      if (!reported) {
+        reported = true;
+        items.find((entry) => entry.nodeId === item.nodeId)!.state = 'closed';
+        await journal.exclusive(async (state, save) => {
+          state.records.find((record) => record.id === first.id)!.intakeReportedAt = now;
+          await save();
+        }, false);
+      }
+      return item;
+    };
+    const next = await fixtureState.next();
+    assert.notEqual(next.id, first.id);
+    assert.ok(reported);
+    const state = await journal.read();
+    const firstRecord = state.records.find((record) => record.id === first.id);
+    assert.equal(firstRecord?.intakeReportedAt, now);
+    assert.equal(firstRecord?.retirement?.reason, 'issue-closed');
+    assert.ok(state.records.some((record) => record.id === next.id));
+  });
+
   it('should preserve a newer owner while polling github and withhold archival', async () => {
     const { items } = await fixtureState.assignments(1, 1);
     const selected = await fixtureState.next();

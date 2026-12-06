@@ -3,6 +3,10 @@ import { bindIntakeStore } from '../agent/storage/backend.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import notificationResetPickup from '../agent/notification-reset-pickup.ts';
+import {
+  encodeResetInventory,
+  resetInventoryRevision,
+} from '../agent/notification-reset-inventory.ts';
 import selectionFixture from './issue-pickup-selection-fixture.ts';
 import { notificationResetDiagnostic } from '../agent/notification-reset-diagnostic.ts';
 import assert from 'node:assert/strict';
@@ -319,6 +323,49 @@ describe('agent/notification reset recovery', () => {
     );
     assert.equal(await store.read(), undefined);
     assert.deepEqual(events, []);
+  });
+
+  it('should keep reset confirmation through polling and report timestamp updates', async () => {
+    const journal = new CodexDispatchStore(scope, sqliteDispatchPersistence(sqlite.agent, scope));
+    await journal.exclusive(async (state, save) => {
+      state.records.push({
+        id: '1'.repeat(64),
+        issueKey: '2'.repeat(64),
+        intakeId: '3'.repeat(64),
+        sourceThreadId: 'source',
+        createdAt: 123,
+        manifestDigest: 'manifest',
+      });
+      await save();
+    });
+    adapter.inventoryRevision = () => resetInventoryRevision(journal);
+    adapter.fence = (run) => journal.exclusive(run);
+    const intake = {
+      version: 1 as const,
+      scope,
+      workspaceDir: snapshot.workspace,
+      agentId: snapshot.agentId,
+      account: { login: 'tester', nodeId: 'U_tester' },
+      policyDigest: 'manifest',
+      baselineAt: 0,
+      records: [],
+    };
+    const inventory = async () => ({
+      ...snapshot,
+      inventory: encodeResetInventory({ intake, records: (await journal.read()).records }),
+    });
+    adapter.snapshot = inventory;
+    const preview = await previewNotificationReset(store, adapter, false);
+    adapter.snapshot = async () => {
+      await journal.exclusive(async (state, save) => {
+        state.records[0]!.lifecycleCheckedAt = 222;
+        state.records[0]!.intakeReportedAt = 223;
+        await save();
+      }, false);
+      return inventory();
+    };
+    assert.equal((await resetNotifications({ store, adapter, preview })).status, 'complete');
+    assert.ok(events.includes('clear'));
   });
 
   it('should reject confirmation drift before writing a recovery record', async () => {

@@ -932,7 +932,7 @@ describe('agent/codex-feedback', () => {
     assert.ok(calls > 0);
   });
 
-  it('should retain a verified receipt across a lifecycle timestamp refresh', async () => {
+  it('should retain a verified feedback receipt when lifecycle and reporting timestamps advance', async () => {
     const ref = await prepare();
     sent = true;
     turn = 'feedback';
@@ -941,6 +941,7 @@ describe('agent/codex-feedback', () => {
       const receipt = await read(...args);
       await store.exclusive(async (state, save) => {
         state.records[0]!.lifecycleCheckedAt = 12345;
+        state.records[0]!.intakeReportedAt = 12346;
         await save();
       }, false);
       return receipt;
@@ -948,6 +949,7 @@ describe('agent/codex-feedback', () => {
     await call('reconcile', ref);
     const owner = (await store.read()).records[0]!;
     assert.equal(owner.lifecycleCheckedAt, 12345);
+    assert.equal(owner.intakeReportedAt, 12346);
     assert.equal(owner.feedback!.events[0]!.phase, 'delivered');
   });
 

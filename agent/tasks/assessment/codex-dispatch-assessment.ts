@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import withoutDispatchObservationTimes from '../dispatch/dispatch-observation-times.ts';
 import { realpath } from 'node:fs/promises';
 import assessmentMaterial from './assessment-material.ts';
 import { assessmentPresentationRequest } from './assessment-render.ts';
@@ -21,6 +22,7 @@ import { notice } from '../dispatch/codex-dispatch-reporting.ts';
 import {
   type default as CodexDispatchStore,
   type DispatchRecord,
+  type DispatchState,
 } from '../dispatch/codex-dispatch-state.ts';
 import codexIssueBranch from '../dispatch/codex-issue-branch.ts';
 import type { ImplementationMaterialRead } from '../implementation/implementation-material.ts';
@@ -45,6 +47,16 @@ export async function handoffDispatch(
     records.some(
       (entry) => entry.id !== input.id && [entry.threadId, entry.receiptThreadId].includes(caller),
     );
+  const assertCurrent = (before: DispatchState, current: DispatchState) => {
+    if (before.resetGeneration !== current.resetGeneration)
+      throw new Error('notification-reset-stale-operation');
+    const owner = (state: DispatchState) => {
+      const record = state.records.find((entry) => entry.id === input.id);
+      return record && withoutDispatchObservationTimes(record);
+    };
+    if (!isDeepStrictEqual(owner(before), owner(current)) || otherCaller(current.records))
+      throw new Error('dispatch-recovery-stale');
+  };
   return store.transaction(
     async (state, save, _signal, protect) => {
       const record = state.records.find((entry) => entry.id === input.id);
@@ -87,7 +99,7 @@ export async function handoffDispatch(
       );
       if (record.nativeWork?.cancelled) throw new Error('implementation-cancelled');
       if (record.handoff) {
-        await save();
+        assertCurrent(state, await store.readManaged());
         return {
           status: 'handed-off' as const,
           changed: false,
@@ -113,9 +125,8 @@ export async function handoffDispatch(
       // polling and presentation do not change the work being handed off; retain all authority and result fields.
       const digest = automationHash({
         record: {
-          ...record,
+          ...withoutDispatchObservationTimes(record),
           feedback: undefined,
-          intakeReportedAt: undefined,
           nativeInactive: undefined,
           capacityObservation: undefined,
         },
@@ -123,7 +134,7 @@ export async function handoffDispatch(
         inputId: operatorInput?.inputId,
       });
       if (!input.apply && input.digest === undefined) {
-        await save();
+        assertCurrent(state, await store.readManaged());
         return {
           status: 'handoff-available' as const,
           id: record.id,
@@ -160,12 +171,7 @@ export async function handoffDispatch(
     },
     {
       reconcile(before, _proposed, current) {
-        const owner = (records: DispatchRecord[]) => records.find((entry) => entry.id === input.id);
-        if (
-          !isDeepStrictEqual(owner(before.records), owner(current.records)) ||
-          otherCaller(current.records)
-        )
-          throw new Error('dispatch-recovery-stale');
+        assertCurrent(before, current);
       },
     },
   );

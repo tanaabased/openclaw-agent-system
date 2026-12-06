@@ -21,6 +21,11 @@ export default function withLifecycleJournal<R extends SharedDispatchRecord, T>(
   assertCurrent?: (state: DispatchState<R>) => void | Promise<void>,
 ) {
   let owner: string | undefined;
+  const watched = (state: DispatchState<R>) => {
+    const record = state.records.find((entry) => entry.id === owner);
+    // A report can acknowledge this task while the lifecycle owner is inspecting it.
+    return record && { ...record, intakeReportedAt: undefined };
+  };
   return store.transaction(
     (state, save, signal, protect) =>
       run(state, save, signal, {
@@ -33,13 +38,7 @@ export default function withLifecycleJournal<R extends SharedDispatchRecord, T>(
       signal,
       async reconcile(before, _proposed, current) {
         await assertCurrent?.(current);
-        if (
-          owner &&
-          !isDeepStrictEqual(
-            before.records.find((r) => r.id === owner),
-            current.records.find((r) => r.id === owner),
-          )
-        )
+        if (owner && !isDeepStrictEqual(watched(before), watched(current)))
           throw new Error(stateSnapshotConflictCode);
       },
     },

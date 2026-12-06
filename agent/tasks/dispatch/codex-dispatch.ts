@@ -1,9 +1,6 @@
 import withRecoveryJournal from './dispatch-recovery-journal.ts';
 import { taskResponse } from '../response/task-response.ts';
 import codexReview from '../review/codex-review.ts';
-import { isDeepStrictEqual } from 'node:util';
-import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
-import reconcileCodexCapacity from './codex-capacity-reconcile.ts';
 import { realpath } from 'node:fs/promises';
 import { Value } from 'typebox/value';
 import { responseRequestSchema } from '../../../tools/dispatch/response-schema.ts';
@@ -37,14 +34,11 @@ import {
   type CodexDispatchDependencies,
   type CodexDispatchTransaction,
 } from './codex-dispatch-context.ts';
-import reconcileIntakeDenial, {
-  observeIntakeDenial,
-  retainIntakeDenial,
-} from './codex-dispatch-denial.ts';
+import reconcileIntakeDenial from './codex-dispatch-denial.ts';
 import recoverDispatch from './codex-dispatch-recovery.ts';
 import reportDispatch, { failDispatch, notice } from './codex-dispatch-reporting.ts';
 import validateDispatchRequest from './codex-dispatch-request.ts';
-import type { DispatchRecord, DispatchState } from './codex-dispatch-state.ts';
+import { type DispatchRecord } from './codex-dispatch-state.ts';
 import runCodexFeedback from '../feedback/codex-feedback.ts';
 import codexImplementationEntry from '../implementation/codex-implementation-entry.ts';
 import acceptCodexIntakeOccurrence from '../../codex-intake-occurrence.ts';
@@ -397,62 +391,29 @@ async function executeCodexDispatch(
     operatorAction && !input.apply && input.digest === undefined && typeof input.id === 'string'
       ? input.id
       : undefined;
-  const readOccurrence = async () => {
-    const occurrence = await withNative(current, deps, (host) => host.occurrence(caller));
-    if (
-      'nativeId' in activation &&
-      activation.nativeId &&
-      activation.nativeId !== occurrence.automationId
-    )
-      throw new Error('dispatch-occurrence-mismatch');
-    return occurrence;
-  };
-  const assertActive = () =>
-    (deps.activation ?? inspectCodexDispatchActivation)(
-      pluginData,
-      current.automationBinding,
-      false,
-      false,
-      'intake',
-    );
-  const scheduled =
-    action === 'next' || action === 'observe-denials'
-      ? await (async () => {
-          const state = await store.readManaged();
-          const occurrence = await readOccurrence();
-          if (state.run?.id !== occurrence.id) await assertActive();
-          const denials =
-            action === 'observe-denials' ? await observeDenials(state, current, deps) : undefined;
-          const capacity =
-            action === 'next' && (state.run?.id !== occurrence.id || state.run.actions < 12)
-              ? await observeCapacity(state, current, deps, occurrence.id, now)
-              : [];
-          return { state, occurrence, denials, capacity };
-        })()
-      : undefined;
   return withRecoveryJournal(
     store,
     preview,
     async (state, save, signal) => {
       if (!operatorAction && !childAction) {
-        const occurrence = scheduled?.occurrence ?? (await readOccurrence());
-        if (scheduled) {
-          if (state.resetGeneration !== scheduled.state.resetGeneration)
-            throw new Error('notification-reset-stale-operation');
-          if (state.run?.id !== occurrence.id && state.run?.id !== scheduled.state.run?.id)
-            throw new Error('dispatch-occurrence-mismatch');
-          if (
-            scheduled.denials &&
-            !isDeepStrictEqual(denialInputs(scheduled.state), denialInputs(state))
-          )
-            throw Object.assign(new Error(stateSnapshotConflictCode), {
-              code: stateSnapshotConflictCode,
-            });
-        }
+        const occurrence = await withNative(current, deps, (host) => host.occurrence(caller));
+        if (
+          'nativeId' in activation &&
+          activation.nativeId &&
+          activation.nativeId !== occurrence.automationId
+        )
+          throw new Error('dispatch-occurrence-mismatch');
         await acceptCodexIntakeOccurrence(
           state,
           occurrence,
-          scheduled ? async () => {} : assertActive,
+          () =>
+            (deps.activation ?? inspectCodexDispatchActivation)(
+              pluginData,
+              current.automationBinding,
+              false,
+              false,
+              'intake',
+            ),
           save,
         );
         if (action !== 'report' && action !== 'observe-denials') {
@@ -507,15 +468,22 @@ async function executeCodexDispatch(
         });
       if (action === 'observe-denials') {
         // reconcile anchored refusals before selecting or reclassifying any pending operation.
-        for (const [id, result] of scheduled!.denials!) {
-          const record = state.records.find((entry) => entry.id === id)!;
+        for (const record of state.records.filter(
+          (entry) =>
+            !entry.reviewAdmission && !entry.supersededBy && !entry.reset && !entry.retirement,
+        )) {
           try {
-            if ('error' in result) throw result.error;
-            await retainIntakeDenial(record, tx, result.evidence);
+            await reconcileIntakeDenial(record, tx);
           } catch (error) {
             const result = await fail(record, error);
             // An exact task's missing or conflicting evidence does not establish a shared refusal.
-            if (deferredDenial(error)) continue;
+            if (
+              [
+                'dispatch-denial-history-unavailable',
+                'dispatch-denial-execution-unresolved',
+              ].includes(workflowFailure(error, 'dispatch-operation-failed').code)
+            )
+              continue;
             if (state.run) state.run.stopped = 'blocked';
             await save();
             return {
@@ -528,19 +496,7 @@ async function executeCodexDispatch(
         }
         return { status: 'ready', changed: false, nextAction: 'next' };
       }
-      if (action === 'next') {
-        let changed = false;
-        for (const { before, observed } of scheduled!.capacity) {
-          const record = state.records.find((entry) => entry.id === before.id);
-          if (!record || !isDeepStrictEqual(record, before)) continue;
-          record.capacityObservation = observed.capacityObservation;
-          if (observed.nativeInactive) record.nativeInactive = true;
-          else delete record.nativeInactive;
-          changed = true;
-        }
-        if (changed) await save();
-        return nextDispatch(input, tx);
-      }
+      if (action === 'next') return nextDispatch(input, tx);
       if (typeof input.id !== 'string') throw new Error('dispatch-request-invalid');
       const record = state.records.find((entry) => entry.id === input.id);
       const intake = record && dispatchAdmission(record, admitted.records ?? []);
@@ -748,106 +704,4 @@ async function executeCodexDispatch(
       }
       throw error;
     });
-}
-
-function denialCandidate(record: DispatchRecord) {
-  return !record.reviewAdmission && !record.supersededBy && !record.reset && !record.retirement;
-}
-
-function denialInputs(state: DispatchState) {
-  // Native history can associate a refusal with a different retained preparation.
-  // Compare those anchors as well as each observed creation's own inputs.
-  return state.records.map((record) => [
-    record.id,
-    record.createdAt,
-    denialCandidate(record),
-    record.sourceThreadId,
-    record.preparationObservation,
-    record.preparationTurnId,
-    record.creationAfterItemId,
-    record.request,
-    record.context,
-    record.project,
-    record.manualIssue?.id,
-    record.denial,
-    record.blocker,
-    record.retryAfter,
-    record.creationRecovery,
-    record.threadId,
-    record.receiptThreadId,
-    record.clientThreadId,
-    record.worktree,
-    record.handoff,
-  ]);
-}
-
-function deferredDenial(error: unknown) {
-  return ['dispatch-denial-history-unavailable', 'dispatch-denial-execution-unresolved'].includes(
-    workflowFailure(error, 'dispatch-operation-failed').code,
-  );
-}
-
-async function observeDenials(
-  state: DispatchState,
-  current: CodexDispatchTransaction['current'],
-  deps: CodexDispatchDependencies,
-) {
-  type Observation =
-    { evidence: Awaited<ReturnType<typeof observeIntakeDenial>> } | { error: unknown };
-  const observations = new Map<string, Observation>();
-  for (const record of state.records.filter(denialCandidate)) {
-    try {
-      observations.set(record.id, {
-        evidence: await observeIntakeDenial(record, { current, deps, state }),
-      });
-    } catch (error) {
-      observations.set(record.id, { error });
-      if (!deferredDenial(error)) break;
-    }
-  }
-  return observations;
-}
-
-async function observeCapacity(
-  state: DispatchState,
-  current: CodexDispatchTransaction['current'],
-  deps: CodexDispatchDependencies,
-  turnId: string,
-  now: number,
-) {
-  const records = state.records
-    .filter(
-      (entry) =>
-        entry.request &&
-        !entry.cleanupPending &&
-        !entry.supersededBy &&
-        !entry.denial &&
-        (entry.threadId || entry.receiptThreadId),
-    )
-    .sort((a, b) => (a.capacityObservation?.at ?? 0) - (b.capacityObservation?.at ?? 0))
-    .filter(
-      (entry) =>
-        !entry.retirement ||
-        !entry.capacityObservation ||
-        entry.capacityObservation.at + 300000 <= now,
-    )
-    .slice(0, 12);
-  const observations = [];
-  for (const before of records) {
-    const observed = structuredClone(before);
-    try {
-      await withNative(current, deps, (native) =>
-        reconcileCodexCapacity(observed, native, turnId, now),
-      );
-    } catch (error) {
-      delete observed.nativeInactive;
-      observed.capacityObservation = {
-        ...observed.capacityObservation,
-        at: now,
-        code: workflowFailure(error, 'dispatch-capacity-observation-unavailable').code,
-      };
-    }
-    observations.push({ before, observed });
-  }
-  return observations;
 }

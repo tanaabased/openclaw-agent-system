@@ -681,30 +681,54 @@ describe('agent/codex-intake', () => {
     };
   }
 
-  it('should discard a scheduled assignment scan reset during native lookup', async () => {
+  it('should retain an assignment occurrence during native lookup while another writer waits', async () => {
     const { deps, nativeId } = await installIntakeSchedule();
     const { journal } = await selectCodexTaskContext(pluginData, deps);
-    await assert.rejects(
-      runCodexIntake(pluginData, false, {
-        ...deps,
-        threadId: 'intake-thread',
-        intakeNative: {
-          async occurrence() {
-            await journal.reset('new-generation');
-            return {
-              id: 'old-turn',
-              automationId: nativeId,
-              currentTimeIso: new Date(baseline).toISOString(),
-            };
-          },
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const occurrence = {
+      id: 'accepted-turn',
+      automationId: nativeId,
+      currentTimeIso: new Date(baseline).toISOString(),
+    };
+    await journal.observeIntake(async (state, save) => {
+      state.run = { ...occurrence, actions: 3 };
+      await save();
+    });
+    const scan = runCodexIntake(pluginData, false, {
+      ...deps,
+      ...deps.intake,
+      threadId: 'intake-thread',
+      intakeNative: {
+        async occurrence() {
+          entered.resolve();
+          await release.promise;
+          return occurrence;
         },
-        connect: async () => assert.fail('a reset scan must stop before github discovery'),
-      }),
-      /notification-reset-stale-operation/u,
-    );
-    const after = await journal.read();
-    assert.equal(after.resetGeneration, 'new-generation');
-    assert.equal(after.run, undefined);
+      },
+    });
+    let concurrent: Promise<void> | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        scan.then(() => assert.fail('assignment native verification was skipped')),
+      ]);
+      await assert.rejects(
+        journal.exclusive(async () => {}, false),
+        /private state file lock is busy/iu,
+      );
+      concurrent = journal.exclusive(async (state, save) => {
+        assert.deepEqual(state.run, { ...occurrence, actions: 3 });
+        state.discoveryCheckedAt = 123;
+        await save();
+      });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([scan, concurrent]);
+    }
+    assert.equal((await scan).status, 'ready');
+    await concurrent;
+    assert.equal((await journal.read()).discoveryCheckedAt, 123);
   });
 
   it('should continue an accepted assignment scan after a pause and block a new turn', async () => {

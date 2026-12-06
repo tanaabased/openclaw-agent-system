@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import withoutDispatchObservationTimes from '../dispatch/dispatch-observation-times.ts';
 import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
 import { resolve } from 'node:path';
@@ -231,7 +232,14 @@ async function runCodexFeedbackScoped(
     let selectedOwner: string | undefined;
     const ownerSnapshot = (state: DispatchState) => {
       const owner = state.records.find((record) => record.id === selectedOwner);
-      return owner && { ...owner, lifecycleCheckedAt: undefined };
+      if (!owner) return;
+      return {
+        ...withoutDispatchObservationTimes(owner),
+        feedback: owner.feedback && {
+          ...owner.feedback,
+          events: owner.feedback.events.map((event) => ({ ...event, intakeReportedAt: undefined })),
+        },
+      };
     };
     const peerChecks: Array<(records: DispatchRecord[]) => boolean> = [];
     const processFeedback = async (

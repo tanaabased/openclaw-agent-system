@@ -10,6 +10,7 @@ import properLockfile from 'proper-lockfile';
 import composeResponseBlocks from '../channels/github/presentation/response-blocks.ts';
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import connectCodexGitHubAccount from '../agent/codex-github-client.ts';
+import { registerVerifiedScan } from '../agent/codex-intake-occurrence.ts';
 import { runCodexIntake } from '../agent/codex-intake.ts';
 import codexRuntimeRequest from '../agent/codex-runtime-request.ts';
 import { selectCodexTaskContext } from '../agent/tasks/context/codex-task-context.ts';
@@ -1220,54 +1221,57 @@ describe('agent/codex dispatch', () => {
     );
   });
 
-  for (const replaceOwner of [false, true]) {
-    it(`should ${replaceOwner ? 'discard stale denial evidence' : 'keep a concurrent checkpoint'} during scheduled denial lookup`, async () => {
-      const prepared = await fixtureState.prepare();
-      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
-      fixtureState.deps.native!.intakeDenial = async () => {
-        await journal.exclusive(async (state, save) => {
-          if (replaceOwner) state.records[0]!.preparationTurnId = 'replacement-turn';
-          else state.discoveryCheckedAt = 123;
-          await save();
-        }, false);
-        return undefined;
-      };
-      const observing = fixtureState.request('observe-denials');
-      if (replaceOwner) await assert.rejects(observing, /private-state-snapshot-conflict/u);
-      else assert.equal((await observing).status, 'ready');
-      const state = await journal.read();
-      assert.equal(state.records[0]?.id, prepared.id);
-      if (replaceOwner) assert.equal(state.records[0]?.preparationTurnId, 'replacement-turn');
-      else assert.equal(state.discoveryCheckedAt, 123);
-    });
-  }
-
-  it('should allow assignment progress during a scheduled capacity lookup', async () => {
-    const prepared = await fixtureState.prepare();
-    fixtureState.created();
-    await fixtureState.request('reconcile', {
-      id: prepared.id,
-      receipt: { threadId: 'issue-thread' },
-    });
+  it('should finish assignment denial observation before an overlapping review registers', async () => {
+    await fixtureState.prepare();
     const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
-    const find = fixtureState.deps.native!.find;
-    let checkpoints = 0;
-    fixtureState.deps.native!.find = async (input) => {
-      if (input.observationOnly && input.threadId === 'issue-thread') {
-        const actions = (await journal.read()).run?.actions;
-        await journal.exclusive(async (state, save) => {
-          assert.equal(state.run?.actions, actions);
-          state.discoveryTimings = { assignmentMs: ++checkpoints, lifecycleMs: 0, feedbackMs: 0 };
-          await save();
-        }, false);
-      }
-      return find(input);
+    const assignment = (await journal.read()).run!;
+    assert.ok(assignment.actions > 0);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    fixtureState.deps.native!.intakeDenial = async () => {
+      entered.resolve();
+      await release.promise;
+      return undefined;
     };
-    await fixtureState.next();
-    const state = await journal.read();
-    assert.ok(checkpoints > 0);
-    assert.equal(state.discoveryTimings?.assignmentMs, checkpoints);
-    assert.equal(state.records[0]?.capacityObservation?.threadId, 'issue-thread');
+    const observing = fixtureState.request('observe-denials');
+    await Promise.race([
+      entered.promise,
+      observing.then(() => assert.fail('assignment denial lookup did not start')),
+    ]);
+    const registering = Promise.withResolvers<void>();
+    const observe = journal.observeIntake.bind(journal);
+    let actionsBeforeReview: number | undefined;
+    journal.observeIntake = (run) => {
+      registering.resolve();
+      return observe(async (state, save) => {
+        actionsBeforeReview = state.run?.actions;
+        return run(state, save);
+      });
+    };
+    const reviewRun = {
+      id: 'overlapping-review',
+      automationId: 'review-job',
+      currentTimeIso: assignment.currentTimeIso,
+    };
+    const registered = registerVerifiedScan(journal, await journal.readEnvelope(), reviewRun);
+    try {
+      await registering.promise;
+      await assert.rejects(
+        journal.exclusive(
+          async () => assert.fail('assignment observation released its lease'),
+          false,
+        ),
+        /private state file lock is busy/iu,
+      );
+      assert.deepEqual((await journal.read()).run, assignment);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([observing, registered]);
+    }
+    assert.equal((await observing).status, 'ready');
+    await registered;
+    assert.equal(actionsBeforeReview, assignment.actions);
+    assert.deepEqual((await journal.read()).run, { ...reviewRun, actions: 0 });
   });
 
   it('should retry a verified denial only through a fresh operator recovery preview', async () => {

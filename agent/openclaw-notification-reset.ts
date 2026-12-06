@@ -31,6 +31,7 @@ import resetNotifications, {
 import {
   notificationResetResources,
   resetInventoryRevision,
+  encodeResetInventory,
   type ResetInventory,
 } from './notification-reset-inventory.ts';
 
@@ -299,7 +300,7 @@ export default class OpenClawNotificationReset {
           workspace,
           scope,
           automation: JSON.stringify(automation),
-          inventory: JSON.stringify(contents),
+          inventory: encodeResetInventory(contents),
           resources,
         };
       },

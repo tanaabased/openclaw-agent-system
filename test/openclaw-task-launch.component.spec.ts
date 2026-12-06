@@ -463,6 +463,24 @@ describe('agent/openclaw task-launch', () => {
         1,
       );
       assert.equal(fixtureState.calls.filter((call) => call.method === 'chat.send').length, 1);
+      const { journal } = await fixtureState.service.scope(
+        fixtureState.manifest,
+        fixtureState.root,
+      );
+      const credential = fixtureState.service.dependencies.credential;
+      const use = credential.use.bind(credential);
+      credential.use = (authority, callback) =>
+        use(authority, (request) =>
+          callback(async (...args) => {
+            if (args[0] === 'sessions.describe' && args[1].key === retained.threadId) {
+              await journal.exclusive(async (state, save) => {
+                state.records[0]!.lifecycleCheckedAt = 453;
+                await save();
+              }, false);
+            }
+            return request(...args);
+          }),
+        );
       const reused = await fixtureState.service.run(
         fixtureState.manifest,
         fixtureState.root,
@@ -471,6 +489,8 @@ describe('agent/openclaw task-launch', () => {
         true,
       );
       assert.equal(reused.status, 'existing');
+      assert.equal((await journal.read()).records[0]!.lifecycleCheckedAt, 453);
+      credential.use = use;
       assert.equal(
         fixtureState.calls.filter((call) => call.method === 'sessions.create').length,
         1,

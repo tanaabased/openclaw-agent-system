@@ -4,12 +4,12 @@ import type { DispatchRecord } from './codex-dispatch-state.ts';
 export const denialRecovery =
   'Ask an operator chat to retry this issue through `dispatch retry-denied`: select its issue target URL, using preview:true for inspection if needed. Explicitly renewed operator authorization uses renewAuthorization:true; the runtime resolves the exact denied call. Waiting, reassignment, or restarting does not clear this hold.';
 
-export async function observeIntakeDenial(
+export default async function reconcileIntakeDenial(
   record: DispatchRecord,
-  tx: Pick<CodexDispatchTransaction, 'current' | 'deps' | 'state'>,
+  tx: CodexDispatchTransaction,
   observingPreparation = false,
 ) {
-  if (record.denial) return;
+  if (record.denial) return true;
   if (
     !record.manualIssue &&
     !record.request &&
@@ -29,8 +29,8 @@ export async function observeIntakeDenial(
     record.worktree ||
     record.handoff
   )
-    return;
-  return anchored
+    return false;
+  const evidence = anchored
     ? await withNative(tx.current, tx.deps, async (native) => {
         const denial = await native.intakeDenial(
           record,
@@ -50,14 +50,6 @@ export async function observeIntakeDenial(
         return denial;
       })
     : undefined;
-}
-
-export async function retainIntakeDenial(
-  record: DispatchRecord,
-  tx: Pick<CodexDispatchTransaction, 'now' | 'save'>,
-  evidence: Awaited<ReturnType<typeof observeIntakeDenial>>,
-) {
-  if (record.denial) return true;
   if (!evidence) {
     if (record.blocker === 'dispatch-denial-history-unavailable') {
       delete record.blocker;
@@ -74,16 +66,4 @@ export async function retainIntakeDenial(
   record.blocker = 'native-approval-denied';
   await tx.save();
   return true;
-}
-
-export default async function reconcileIntakeDenial(
-  record: DispatchRecord,
-  tx: CodexDispatchTransaction,
-  observingPreparation = false,
-) {
-  return retainIntakeDenial(
-    record,
-    tx,
-    await observeIntakeDenial(record, tx, observingPreparation),
-  );
 }

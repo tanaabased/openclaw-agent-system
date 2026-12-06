@@ -338,6 +338,32 @@ describe('issue pickup selection through native journals', () => {
       assert.equal(f.effects.writes, 0);
     });
 
+    it(`should continue pickup when intake admits an unrelated issue without reserving capacity through ${runtime}`, async () => {
+      const f = await fixture(runtime);
+      const read = f.client.projectCandidate;
+      const unrelatedId = 'a'.repeat(64);
+      f.client.projectCandidate = async (...args) => {
+        const observation = await read(...args);
+        f.client.projectCandidate = read;
+        await f.journal.exclusive(async (state, save) => {
+          state.records.push({
+            id: unrelatedId,
+            intakeId: unrelatedId,
+            issueKey: pickupIssueKey(state.issuePickup!, 'other-issue-node', f.repository.nodeId),
+            sourceThreadId: 'assignment-thread',
+            createdAt: f.clock.now,
+            manifestDigest: 'manifest',
+          });
+          await save();
+        }, false);
+        return observation;
+      };
+      const selection = await f.select();
+      assert.ok((await f.journal.read()).records.some((record) => record.id === unrelatedId));
+      assert.equal((await f.pickup({ selection })).status, 'assigned');
+      assert.equal(f.effects.writes, 1);
+    });
+
     it(`should recheck a candidate claimed by intake during discovery through ${runtime}`, async () => {
       const f = await fixture(runtime);
       const read = f.client.projectCandidate;

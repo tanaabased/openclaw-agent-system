@@ -21,7 +21,7 @@ import {
   selectCodexTaskContext,
   type CodexTaskContextDependencies,
 } from './tasks/context/codex-task-context.ts';
-import { registerVerifiedScan } from './codex-intake-occurrence.ts';
+import acceptCodexIntakeOccurrence from './codex-intake-occurrence.ts';
 import type CodexDispatchStore from './tasks/dispatch/codex-dispatch-state.ts';
 import { codexDispatchNative } from './tasks/dispatch/codex-dispatch-native.ts';
 import { connectCodexThreads } from './codex-thread-client.ts';
@@ -120,7 +120,6 @@ export async function runCodexIntake(
       else if (!deps.threadId) await assertCodexIntakeActive(pluginData, current, deps);
       else {
         const caller = deps.threadId;
-        const before = await current.journal.readEnvelope();
         const activation = await inspectCodexDispatchActivation(
           pluginData,
           current.automationBinding,
@@ -134,21 +133,27 @@ export async function runCodexIntake(
           ? undefined
           : await connectCodexThreads(current.workspace, current.codexHome);
         try {
-          const occurrence = await (
-            deps.intakeNative ?? codexDispatchNative(connection!.request)
-          ).occurrence(caller, 'nativeId' in activation ? activation.nativeId : undefined);
-          if ('nativeId' in activation && activation.nativeId !== occurrence.automationId)
-            throw new IntakeError('dispatch-occurrence-mismatch');
-          if (before.run?.id !== occurrence.id) {
-            const active = await assertCodexIntakeActive(pluginData, current, deps);
-            if (
-              active?.sourceThreadId !== caller ||
-              !('nativeId' in active) ||
-              active.nativeId !== occurrence.automationId
-            )
+          await current.journal.observeIntake(async (state, save) => {
+            const occurrence = await (
+              deps.intakeNative ?? codexDispatchNative(connection!.request)
+            ).occurrence(caller, 'nativeId' in activation ? activation.nativeId : undefined);
+            if ('nativeId' in activation && activation.nativeId !== occurrence.automationId)
               throw new IntakeError('dispatch-occurrence-mismatch');
-          }
-          await registerVerifiedScan(current.journal, before, occurrence);
+            await acceptCodexIntakeOccurrence(
+              state,
+              occurrence,
+              async () => {
+                const active = await assertCodexIntakeActive(pluginData, current, deps);
+                if (
+                  active?.sourceThreadId !== caller ||
+                  !('nativeId' in active) ||
+                  active.nativeId !== occurrence.automationId
+                )
+                  throw new IntakeError('dispatch-occurrence-mismatch');
+              },
+              save,
+            );
+          });
         } finally {
           await connection?.close();
         }

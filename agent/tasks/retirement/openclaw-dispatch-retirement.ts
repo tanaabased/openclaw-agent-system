@@ -1,4 +1,5 @@
 import withRecoveryJournal from '../dispatch/dispatch-recovery-journal.ts';
+import withoutDispatchObservationTimes from '../dispatch/dispatch-observation-times.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import assignmentRetirement from './assignment-retirement.ts';
@@ -90,7 +91,7 @@ export default async function retireOpenClawTask(options: {
       throw new Error('dispatch-workspace-binding-changed');
     const configuration = await openClawCleanupConfiguration(service.dependencies.config);
     const digest = automationHash({
-      record,
+      record: withoutDispatchObservationTimes(record),
       configuration,
       manifest: loaded.manifest,
       caller: { sessionKey: caller.sessionKey, sessionId: caller.sessionId, runId: caller.runId },

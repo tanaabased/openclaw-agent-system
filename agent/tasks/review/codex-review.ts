@@ -200,10 +200,16 @@ export default async function codexReview(
   try {
     if (input.operation === 'scan') {
       const now = Date.now();
+      const { occurrence, activation, resetGeneration } = await journal.observeIntake(
+        async (state, save) => {
+          const { occurrence, activation } = await inspectOccurrence(state.run?.id);
+          await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
+          return { occurrence, activation, resetGeneration: state.resetGeneration };
+        },
+      );
       const before = await journal.read();
-      const { occurrence, activation } = await inspectOccurrence(before.run?.id);
-      await registerVerifiedScan(journal, before, occurrence);
-      const resetGeneration = before.resetGeneration;
+      if (before.resetGeneration !== resetGeneration)
+        throw new Error('notification-reset-stale-operation');
       const owners = new Map(
         before.records
           .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
@@ -250,7 +256,7 @@ export default async function codexReview(
             }
           : {}),
         instruction:
-          'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
+          'Continue review next to observe retained CI and eligible work. No waiting announcement is needed. Continue even if native project inventory is unavailable.',
       };
     }
     const verifyOwnerCheckout = (
@@ -404,6 +410,48 @@ export default async function codexReview(
       if (active.automationId !== reviewTurn.automationId || active.id !== reviewTurn.id)
         throw new Error('dispatch-occurrence-mismatch');
     };
+    const reviewPlacement = async () => {
+      if (input.operation !== 'prepare' || !input.target) return;
+      const state = await journal.readManaged();
+      const selected = selectTarget(state.records);
+      const repository = selected?.reviewAdmission?.repository;
+      if (!selected?.context || selected.request || selected.denial || !repository) return;
+      const projects = deps.readProjects
+        ? await deps.readProjects()
+        : connection &&
+          (await readCodexNativeInventory(connection.request, caller)).projects?.projects;
+      if (!Array.isArray(projects) || !projects.length) return;
+      if (operatorFor(selected)) await native.operatorInput(caller);
+      else await inspectOccurrence(state.run?.id);
+      const slug = `${repository.owner.login}/${repository.name}`;
+      const project = await findDispatchProject(
+        {
+          projects,
+          repository: slug,
+          workspace: current.workspace,
+          explicitPath: configuredDispatchProjectPath(
+            resolveGitWorktreeLayout(current.workspace, current.manifest.git?.worktrees ?? {}),
+            'github-' + repository.databaseId,
+            repository.name,
+          ),
+          skipIneligiblePaths: true,
+        },
+        deps.git,
+      ).catch((error: unknown) => {
+        if (
+          error instanceof Error &&
+          [
+            'dispatch-project-ambiguous',
+            'dispatch-project-inventory-invalid',
+            'dispatch-project-inventory-unavailable',
+          ].includes(error.message)
+        )
+          return undefined;
+        throw error;
+      });
+      if (project) return { slug, nodeId: repository.nodeId, project };
+    };
+    const placement = await reviewPlacement();
     const run = async (
       state: DispatchState,
       save: () => Promise<void>,
@@ -524,7 +572,9 @@ export default async function codexReview(
               entry.reviewAdmission && !entry.reset && !entry.supersededBy && !entry.retirement,
           );
       const waiting: ReviewNoticeItem[] = [];
-      return reviewCandidates(journal, { state, save, signal }, candidates, {
+      const retainLease = input.operation === 'prepare' && !operator;
+      const visit = reviewCandidates(journal, { state, save, signal }, candidates, {
+        retainLease,
         async fresh(signal, live) {
           await assertReviewTurn(live);
           await fresh(signal);
@@ -820,28 +870,11 @@ export default async function codexReview(
                 assertRoutingInstructions(instructions, pending.routingInstructions);
                 if (input.overrides && !operator)
                   throw new Error('review-operator-selection-required');
-                const projects = deps.readProjects
-                  ? await deps.readProjects()
-                  : (await readCodexNativeInventory(connection!.request, caller)).projects
-                      ?.projects;
-                if (projects === undefined) throw new Error('review-project-inventory-required');
-                const project = await findDispatchProject(
-                  {
-                    projects,
-                    repository: `${repository.owner.login}/${repository.name}`,
-                    workspace: current.workspace,
-                    explicitPath: configuredDispatchProjectPath(
-                      resolveGitWorktreeLayout(
-                        current.workspace,
-                        current.manifest.git?.worktrees ?? {},
-                      ),
-                      'github-' + repository.databaseId,
-                      repository.name,
-                    ),
-                    skipIneligiblePaths: true,
-                  },
-                  deps.git,
-                );
+                const project =
+                  placement?.nodeId === repository.nodeId &&
+                  placement.slug === `${repository.owner.login}/${repository.name}`
+                    ? placement.project
+                    : undefined;
                 let settings: { model: string; thinking: string };
                 if (pending.creationFailure) {
                   settings = pending.creationFailure;
@@ -925,7 +958,7 @@ export default async function codexReview(
                     status: 'routing-required',
                     target,
                     instruction:
-                      'Call native list_projects in this turn before review prepare. Do not copy the inventory.',
+                      'If native list_projects is available, call it in this turn before review prepare. Continue without it if unavailable. Do not copy the inventory.',
                     context,
                     guidance: reviewRoutingGuidance,
                     rubric: modelRoutingRubric,
@@ -966,6 +999,7 @@ export default async function codexReview(
           };
         },
       });
+      return retainLease ? visit() : visit;
     };
     const step =
       input.operation === 'next' || input.operation === 'retire'

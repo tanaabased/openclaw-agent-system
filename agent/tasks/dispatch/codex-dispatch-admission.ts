@@ -12,6 +12,7 @@ import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import { gitWorktreeRepositoryDirectoryName } from '../../../tools/git/worktree-names.ts';
 import { assignmentClaimRoute } from './assignment-claim-source.ts';
 import { automationHash } from '../../automation-hash.ts';
+import reconcileCodexCapacity from './codex-capacity-reconcile.ts';
 import codexCapacity from './codex-capacity.ts';
 import { adoptedCodexDelivery } from '../delivery/issue-delivery-state.ts';
 import { dispatchCheckDigest } from './codex-dispatch-check.ts';
@@ -62,6 +63,7 @@ import routingInstructions, {
   routingInstructionsGuidance,
   routingInstructionsReference,
 } from '../../models/routing-instructions.ts';
+import workflowFailure from '../workflow-failure.ts';
 import deliverTaskInput from '../context/task-input-delivery.ts';
 import { codexNativeHandoff } from './codex-dispatch-handoff.ts';
 async function verifySelectedPullRequest(
@@ -366,6 +368,40 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
     await save();
     return { status, changed: false };
   };
+  // historical custody is observed independently of provider authorization and checkout availability.
+  const observations = state.records
+    .filter(
+      (entry) =>
+        entry.request &&
+        !entry.cleanupPending &&
+        !entry.supersededBy &&
+        !entry.denial &&
+        (entry.threadId || entry.receiptThreadId),
+    )
+    .sort((a, b) => (a.capacityObservation?.at ?? 0) - (b.capacityObservation?.at ?? 0))
+    .filter(
+      (entry) =>
+        !entry.retirement ||
+        !entry.capacityObservation ||
+        entry.capacityObservation.at + 300000 <= now,
+    )
+    .slice(0, 12);
+  for (const record of observations) {
+    try {
+      await withNative(current, deps, (native) =>
+        reconcileCodexCapacity(record, native, tx.operatorInput?.turnId ?? state.run!.id, now),
+      );
+    } catch (error) {
+      // failure to open the native reader neither proves inactivity nor stops unrelated work.
+      delete record.nativeInactive;
+      record.capacityObservation = {
+        ...record.capacityObservation,
+        at: now,
+        code: workflowFailure(error, 'dispatch-capacity-observation-unavailable').code,
+      };
+    }
+  }
+  if (observations.length) await save();
   const assignments = pendingDispatchAssignments(state, admitted);
   const successors = new Map(
     assignments.flatMap(({ record, intake }) =>

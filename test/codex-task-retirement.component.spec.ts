@@ -51,6 +51,37 @@ describe('agent/codex task-retirement', () => {
     });
   }
 
+  it('should continue intake when report bookkeeping changes during native lifecycle lookup', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: 'issue-thread' },
+    });
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const native = fixtureState.deps.native!;
+    const find = native.find;
+    fixtureState.now += 60_001;
+    let reported = false;
+    native.find = async (input) => {
+      const item = await find(input);
+      if (!reported && input.observationOnly) {
+        await journal.exclusive(async (state, save) => {
+          state.records[0]!.intakeReportedAt = fixtureState.now;
+          await save();
+        }, false);
+        reported = true;
+      }
+      return item;
+    };
+    assert.equal((await fixtureState.next()).status, 'idle');
+    assert.ok(reported);
+    const state = await journal.read();
+    assert.equal(state.records[0]?.intakeReportedAt, fixtureState.now);
+    assert.equal(state.records[0]?.threadId, 'issue-thread');
+    assert.equal(state.records[0]?.retirement, undefined);
+  });
+
   it('should discard a native lifecycle observation when the journal resets during the lookup', async () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
