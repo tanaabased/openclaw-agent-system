@@ -138,7 +138,9 @@ describe('openclaw independent review', () => {
     const originalTimeline = provider.reviewRequests.current;
     let timelineReads = 0;
     let elapsed = 0;
+    let itemReads = 0;
     provider.getItem = async (...args) => {
+      itemReads++;
       elapsed += 800;
       return originalItem(...args);
     };
@@ -146,13 +148,15 @@ describe('openclaw independent review', () => {
       timelineReads++;
       return originalTimeline(...args);
     };
-    const quiet = await openClawReviewCheck(
-      deps,
-      f.manifest,
-      f.root,
-      undefined,
-      new DiscoveryBudget(2000, undefined, () => elapsed),
-    );
+    const boundedPoll = () =>
+      openClawReviewCheck(
+        deps,
+        f.manifest,
+        f.root,
+        undefined,
+        new DiscoveryBudget(2000, undefined, () => elapsed),
+      );
+    const quiet = await boundedPoll();
     assert.equal(quiet.changed, false);
     assert.ok('outcome' in quiet && quiet.outcome === 'partial');
     assert.deepEqual(quiet.obstacles, []);
@@ -160,9 +164,24 @@ describe('openclaw independent review', () => {
     assert.deepEqual(quiet.diagnostic?.deferred, [
       { target, operation: 'request-timeline', started: false, remainingMs: 200 },
     ]);
+    assert.equal((await boundedPoll()).changed, true);
+    assert.equal(itemReads, 1, 'the same slow PR read must not consume the second poll');
+    assert.equal(timelineReads, 1);
+
+    // A newer search revision invalidates unfinished details. The current request
+    // can also disappear while discovery is paused.
+    assert.equal((await boundedPoll()).changed, false);
+    const previousRevision = f.fixture.item.updatedAt;
+    f.fixture.item.updatedAt = new Date(Date.parse(previousRevision) + 1000).toISOString();
+    assert.equal((await boundedPoll()).changed, false);
+    assert.equal(itemReads, 3);
+    provider.reviewRequests.current = async () => undefined;
+    const removed = await boundedPoll();
+    assert.equal(removed.changed, false);
+    assert.ok('outcome' in removed && removed.outcome === 'observed');
+    assert.equal(itemReads, 3);
+    f.fixture.item.updatedAt = previousRevision;
     provider.getItem = originalItem;
-    assert.equal((await check()).changed, true);
-    assert.ok(timelineReads > 0);
     provider.reviewRequests.current = originalTimeline;
     // The coordinator's manual scan uses the wall clock. Spend its candidate slice
     // on the PR read and verify the operator sees partial coverage in either debug mode.
@@ -177,6 +196,9 @@ describe('openclaw independent review', () => {
       };
       for (const debug of [false, true]) {
         f.manifest.debug = debug;
+        f.fixture.item.updatedAt = new Date(
+          Date.parse(f.fixture.item.updatedAt) + 1000,
+        ).toISOString();
         const partial = await call('scan');
         assert.equal(partial.status, 'partial');
         assert.ok('presentation' in partial);
@@ -187,6 +209,7 @@ describe('openclaw independent review', () => {
     } finally {
       Date.now = now;
       f.manifest.debug = previousDebug;
+      f.fixture.item.updatedAt = previousRevision;
       provider.getItem = originalItem;
     }
     const getItem = provider.getItem;

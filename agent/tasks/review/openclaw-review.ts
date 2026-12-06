@@ -39,7 +39,7 @@ import discoverReviews, {
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
 import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
-import observeReview from './review-observation.ts';
+import observeReview, { type ReviewDiscoveryReads } from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import routingInstructions, {
   assertRoutingInstructions,
@@ -316,7 +316,12 @@ export default async function openClawReview(
           obstacles: [baseline],
           presentation: reviewIntake('failed', [baseline]),
         };
-      const order = reviewReadOrder(deps, binding.scope, 'scan');
+      const order = reviewReadOrder(deps, binding.scope, 'scan', {
+        credential: client.account.observationScope ?? client.account,
+        baseline,
+        generation: state.resetGeneration,
+      });
+      const discovered = new Map<string, ReviewDiscoveryReads>();
       const scan = await discoverReviews(
         client,
         policy,
@@ -324,7 +329,10 @@ export default async function openClawReview(
         now,
         baseline,
         signal,
-        retain,
+        async (admission, reads) => {
+          await retain(admission);
+          discovered.set(admission.id, reads);
+        },
         budget.fork(budget.remaining / 2),
         order,
         deferred,
@@ -344,6 +352,7 @@ export default async function openClawReview(
             policy,
             false,
             slice,
+            discovered.get(record.id),
           );
           if (observed.status === 'waiting-ci')
             await noteWaiting(record, observed.repository, slice);

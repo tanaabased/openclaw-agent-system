@@ -1,8 +1,13 @@
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
-import { githubRepositoryPath } from '../../../channels/github/provider/work-item.ts';
+import {
+  githubRepositoryPath,
+  type GitHubAssignedItemCandidate,
+  type GitHubCanonicalWorkItem,
+} from '../../../channels/github/provider/work-item.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
+import type { ReviewDiscoveryReads } from './review-observation.ts';
 import workflowFailure from '../workflow-failure.ts';
 import { admitReview, type ReviewAdmission } from './review-admission.ts';
 import { type default as DiscoveryBudget, DiscoveryPaused } from '../../discovery-budget.ts';
@@ -12,6 +17,16 @@ const maximumSearchPages = 10;
 
 function advanceSearchPage(page: number) {
   return page < maximumSearchPages ? page + 1 : 1;
+}
+
+function candidateKey(candidate: GitHubAssignedItemCandidate) {
+  return JSON.stringify([
+    candidate.repositoryPath,
+    candidate.number,
+    candidate.nodeId,
+    candidate.databaseId,
+    candidate.updatedAt,
+  ]);
 }
 
 export function reviewDiscoveryFailure(
@@ -71,7 +86,7 @@ export default async function discoverReviews(
   now: number,
   baselineAt: number,
   signal: AbortSignal,
-  retain: (admission: ReviewAdmission) => Promise<void>,
+  retain: (admission: ReviewAdmission, reads: ReviewDiscoveryReads) => Promise<void>,
   budget?: DiscoveryBudget,
   order?: ReturnType<typeof reviewReadOrder>,
   deferred: ReviewDeferral[] = [],
@@ -110,9 +125,20 @@ export default async function discoverReviews(
     }
     const nextPage = page < maximumSearchPages ? (result.nextPage ?? 1) : 1;
     if (order) order.page = nextPage;
+    // Each search page owns only its current candidates. A changed revision starts fresh.
+    const items = order?.partialItems.get(page) ?? new Map<string, GitHubCanonicalWorkItem>();
+    if (items.size) {
+      const current = new Set(result.candidates.map(candidateKey));
+      for (const key of items.keys()) if (!current.has(key)) items.delete(key);
+    }
+    order?.partialItems.set(page, items);
     let attempted = 0;
     for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
       attempted++;
+      const key = candidateKey(candidate);
+      const saved = items.get(key);
+      items.delete(key);
+      let item: GitHubCanonicalWorkItem | undefined;
       let target: string | undefined;
       // reserve time for later candidates rather than letting one stalled read consume it all.
       const slice = budget?.fork(budget.remaining / 2);
@@ -123,9 +149,10 @@ export default async function discoverReviews(
         target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
         const repository = await read('repository', () => client.getRepository(owner!, name!));
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
-        const item = await read('pull-request', () =>
-          client.getItem(owner!, name!, candidate.number),
-        );
+        item =
+          saved?.pullRequest?.baseRepositoryNodeId === repository.nodeId
+            ? saved
+            : await read('pull-request', () => client.getItem(owner!, name!, candidate.number));
         const request = await read('request-timeline', () =>
           client.reviewRequests.current(owner!, name!, candidate.number),
         );
@@ -148,9 +175,20 @@ export default async function discoverReviews(
           policy,
           now,
         });
-        await retain(admission);
+        await retain(admission, { repository, item, request });
       } catch (error) {
         signal.throwIfAborted();
+        if (
+          order &&
+          error instanceof DiscoveryPaused &&
+          error.read?.operation === 'request-timeline' &&
+          item?.itemType === 'pull-request' &&
+          item.number === candidate.number &&
+          item.nodeId === candidate.nodeId &&
+          item.databaseId === candidate.databaseId &&
+          item.updatedAt === candidate.updatedAt
+        )
+          items.set(key, structuredClone(item));
         recordReviewRead(
           obstacles,
           deferred,
