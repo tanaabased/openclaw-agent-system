@@ -25,12 +25,38 @@ export function reviewDiscoveryFailure(
     target,
     ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
     code:
-      budget &&
-      (error instanceof DiscoveryPaused ||
-        (error instanceof Error && error.name === 'TimeoutError'))
-        ? `review-timeout-${budget.operation}`
-        : failure.code,
+      budget && error instanceof DiscoveryPaused
+        ? `review-budget-${budget.operation}`
+        : budget && error instanceof Error && error.name === 'TimeoutError'
+          ? `review-timeout-${budget.operation}`
+          : failure.code,
   };
+}
+
+export type ReviewObstacle = {
+  code: string;
+  target?: string;
+  providerDiagnostic?: ProviderDiagnostic;
+};
+
+export type ReviewDeferral = {
+  operation: string;
+  started: boolean;
+  remainingMs: number;
+  target?: string;
+};
+
+export function recordReviewRead(
+  obstacles: ReviewObstacle[],
+  deferred: ReviewDeferral[],
+  error: unknown,
+  fallback: string,
+  budget?: DiscoveryBudget,
+  target?: string,
+) {
+  if (budget && error instanceof DiscoveryPaused && error.read)
+    deferred.push({ target, ...error.read });
+  else obstacles.push(reviewDiscoveryFailure(error, fallback, budget, target));
 }
 
 export default async function discoverReviews(
@@ -48,12 +74,9 @@ export default async function discoverReviews(
   retain: (admission: ReviewAdmission) => Promise<void>,
   budget?: DiscoveryBudget,
   order?: ReturnType<typeof reviewReadOrder>,
+  deferred: ReviewDeferral[] = [],
 ) {
-  const obstacles: Array<{
-    code: string;
-    target?: string;
-    providerDiagnostic?: ProviderDiagnostic;
-  }> = [];
+  const obstacles: ReviewObstacle[] = [];
   const firstPage = order?.page ?? 1;
   const visitedPages = new Set<number>();
   for (let page = firstPage; !visitedPages.has(page);) {
@@ -69,10 +92,15 @@ export default async function discoverReviews(
     } catch (error) {
       signal.throwIfAborted();
       const failure = reviewDiscoveryFailure(error, 'review-discovery-failed', budget);
-      obstacles.push(failure);
+      if (page !== firstPage && error instanceof DiscoveryPaused && error.read)
+        deferred.push(error.read);
+      else obstacles.push(failure);
       // if no read started, give this page its turn under a fresh budget.
       if (order && searchStarted)
-        order.page = failure.code === 'review-timeout-request-search' ? advanceSearchPage(page) : 1;
+        order.page =
+          error instanceof DiscoveryPaused || failure.code === 'review-timeout-request-search'
+            ? advanceSearchPage(page)
+            : 1;
       return { status: page === firstPage ? ('failed' as const) : ('partial' as const), obstacles };
     }
     if (result.incomplete) {
@@ -123,14 +151,19 @@ export default async function discoverReviews(
         await retain(admission);
       } catch (error) {
         signal.throwIfAborted();
-        obstacles.push(
-          reviewDiscoveryFailure(error, 'review-request-observation-failed', slice, target),
+        recordReviewRead(
+          obstacles,
+          deferred,
+          error,
+          'review-request-observation-failed',
+          slice,
+          target,
         );
         if (budget?.exhausted) return { status: 'partial' as const, obstacles };
       }
     }
     if (attempted < result.candidates.length) {
-      obstacles.push({ code: 'review-discovery-budget-exhausted' });
+      deferred.push({ operation: 'discovery', started: false, remainingMs: budget!.remaining });
       break;
     }
     if (page >= maximumSearchPages && result.nextPage && result.nextPage !== 1)
@@ -138,5 +171,8 @@ export default async function discoverReviews(
     if (nextPage === firstPage || (!order && nextPage === 1)) break;
     page = nextPage;
   }
-  return { status: obstacles.length ? ('partial' as const) : ('observed' as const), obstacles };
+  return {
+    status: obstacles.length || deferred.length ? ('partial' as const) : ('observed' as const),
+    obstacles,
+  };
 }

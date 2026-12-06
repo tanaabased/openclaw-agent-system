@@ -133,6 +133,61 @@ describe('openclaw independent review', () => {
     requestedAt = at + 1;
     ci.state = 'running';
     assert.equal((await check()).changed, true);
+    const originalItem = provider.getItem;
+    const originalTimeline = provider.reviewRequests.current;
+    let timelineReads = 0;
+    let elapsed = 0;
+    provider.getItem = async (...args) => {
+      elapsed += 800;
+      return originalItem(...args);
+    };
+    provider.reviewRequests.current = async (...args) => {
+      timelineReads++;
+      return originalTimeline(...args);
+    };
+    const quiet = await openClawReviewCheck(
+      deps,
+      f.manifest,
+      f.root,
+      undefined,
+      new DiscoveryBudget(2000, undefined, () => elapsed),
+    );
+    assert.equal(quiet.changed, false);
+    assert.ok('outcome' in quiet && quiet.outcome === 'partial');
+    assert.deepEqual(quiet.obstacles, []);
+    assert.equal(timelineReads, 0);
+    assert.deepEqual(quiet.diagnostic?.deferred, [
+      { target, operation: 'request-timeline', started: false, remainingMs: 200 },
+    ]);
+    provider.getItem = originalItem;
+    assert.equal((await check()).changed, true);
+    assert.ok(timelineReads > 0);
+    provider.reviewRequests.current = originalTimeline;
+    // The coordinator's manual scan uses the wall clock. Spend its candidate slice
+    // on the PR read and verify the operator sees partial coverage in either debug mode.
+    const now = Date.now;
+    const previousDebug = f.manifest.debug;
+    let offset = 0;
+    try {
+      Date.now = () => now() + offset;
+      provider.getItem = async (...args) => {
+        offset += 5000;
+        return originalItem(...args);
+      };
+      for (const debug of [false, true]) {
+        f.manifest.debug = debug;
+        const partial = await call('scan');
+        assert.equal(partial.status, 'partial');
+        assert.ok('presentation' in partial);
+        assert.match(String(partial.presentation), /review scan partial/i);
+        assert.equal(String(partial.presentation).includes('request-timeline'), debug);
+        assert.doesNotMatch(String(partial.presentation), /⚠️|❌/u);
+      }
+    } finally {
+      Date.now = now;
+      f.manifest.debug = previousDebug;
+      provider.getItem = originalItem;
+    }
     const getItem = provider.getItem;
     let laterPageReads = 0;
     provider.discoverReviewRequests = async (page) => {
@@ -176,9 +231,13 @@ describe('openclaw independent review', () => {
     assert.equal(partialCheck.changed, true);
     assert.ok('outcome' in partialCheck);
     assert.equal(partialCheck.outcome, 'partial');
-    assert.deepEqual(partialCheck.obstacles, [
-      { target: 'https://github.com/owner/repo/pull/2', code: 'review-timeout-pull-request' },
-    ]);
+    assert.deepEqual(partialCheck.obstacles, []);
+    assert.ok(
+      partialCheck.diagnostic?.deferred.some(
+        (read) =>
+          read.target?.endsWith('/pull/2') && read.operation === 'pull-request' && read.started,
+      ),
+    );
     let clock = 0;
     const slowSearch = provider.discoverReviewRequests;
     provider.discoverReviewRequests = async (page) => {
