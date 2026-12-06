@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BoundStorage } from '../../storage/storage-lifecycle.ts';
 import dispatchOwnershipSchema from './dispatch-ownership-schema.ts';
 import { reviewAdmissionSchema, reviewKey } from '../review/review-admission.ts';
@@ -654,7 +655,12 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   }
   /** external work runs unlocked; each save commits only checked changes to fresh state. */
   async transaction<T>(
-    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+    run: (
+      state: DispatchState<R>,
+      save: () => Promise<void>,
+      signal: AbortSignal,
+      protect: <V>(effect: () => Promise<V>) => Promise<V>,
+    ) => Promise<T>,
     options: {
       signal?: AbortSignal;
       operation?: 'delivery-checkpoint' | 'continuation-checkpoint';
@@ -666,7 +672,10 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       validate?: (before: DispatchState<R>, after: DispatchState<R>) => void;
     } = {},
   ): Promise<T> {
-    const signal = options.signal ?? new AbortController().signal;
+    const lifetime = new AbortController();
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, lifetime.signal])
+      : lifetime.signal;
     signal.throwIfAborted();
     await this.assertManagement();
     const state = await this.exclusive(
@@ -676,64 +685,83 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       signal,
     );
     let before = structuredClone(state);
-    return run(
-      state,
-      async () => {
-        signal.throwIfAborted();
-        await this.exclusive(
-          async (current, save) => {
-            signal.throwIfAborted();
-            if (before.resetGeneration !== current.resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            for (const record of state.records) {
-              const previous = before.records.find((entry) => entry.id === record.id);
-              const fresh = current.records.find((entry) => entry.id === record.id);
-              if (!previous || isDeepStrictEqual(previous, record)) continue;
-              if (
-                !fresh ||
-                [
-                  'reset',
-                  'retirement',
-                  'supersededBy',
-                  'feedbackReactivation',
-                  'intakeId',
-                  'manualIssue',
-                  'reviewAdmission',
-                  'reviewInput',
-                  'reviewObservation',
-                  'reviewWaitingNotice',
-                  'handoff',
-                  'manifestDigest',
-                  'request',
-                  'assessment',
-                  'threadId',
-                  'worktree',
-                  'effective',
-                ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
-              )
-                throw Object.assign(new Error(stateSnapshotConflictCode), {
-                  code: stateSnapshotConflictCode,
-                });
-            }
-            options.reconcile?.(before, state, current);
-            const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
-            options.validate?.(current, merged);
-            if (!isDeepStrictEqual(current, merged)) {
-              refreshStateSnapshot(current, merged);
-              await save();
-            }
-            // checkpoints compare durable json, not optional properties omitted by serialization.
-            const committed = JSON.parse(JSON.stringify(current)) as DispatchState<R>;
-            refreshStateSnapshot(state, committed);
-            before = structuredClone(committed);
-          },
-          true,
-          options.operation,
-          signal,
-        );
-      },
-      signal,
-    );
+    const commit = async (current: DispatchState<R>, save: () => Promise<void>) => {
+      signal.throwIfAborted();
+      if (before.resetGeneration !== current.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      for (const record of state.records) {
+        const previous = before.records.find((entry) => entry.id === record.id);
+        const fresh = current.records.find((entry) => entry.id === record.id);
+        if (!previous || isDeepStrictEqual(previous, record)) continue;
+        if (
+          !fresh ||
+          [
+            'reset',
+            'retirement',
+            'supersededBy',
+            'feedbackReactivation',
+            'intakeId',
+            'manualIssue',
+            'reviewAdmission',
+            'reviewInput',
+            'reviewObservation',
+            'reviewWaitingNotice',
+            'handoff',
+            'manifestDigest',
+            'request',
+            'assessment',
+            'threadId',
+            'worktree',
+            'effective',
+          ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
+        )
+          throw Object.assign(new Error(stateSnapshotConflictCode), {
+            code: stateSnapshotConflictCode,
+          });
+      }
+      options.reconcile?.(before, state, current);
+      const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
+      options.validate?.(current, merged);
+      if (!isDeepStrictEqual(current, merged)) {
+        refreshStateSnapshot(current, merged);
+        await save();
+      }
+      // checkpoints compare durable json, not optional properties omitted by serialization.
+      const committed = JSON.parse(JSON.stringify(current)) as DispatchState<R>;
+      refreshStateSnapshot(current, committed);
+      refreshStateSnapshot(state, committed);
+      before = structuredClone(committed);
+    };
+    // An effect and its existing checkpoints share one lease. Other transactions retain
+    // their own save function, even when they run concurrently in this process.
+    let protectedCheckpoint: AsyncLocalStorage<() => Promise<void>> | undefined;
+    const save = () => {
+      const checkpoint = protectedCheckpoint?.getStore();
+      return checkpoint ? checkpoint() : this.exclusive(commit, true, options.operation, signal);
+    };
+    const protect = <V>(effect: () => Promise<V>): Promise<V> =>
+      this.exclusive(
+        async (current, persist, lease) => {
+          const lost = () => lifetime.abort(lease.reason);
+          lease.addEventListener('abort', lost, { once: true });
+          try {
+            const checkpoint = () => commit(current, persist);
+            await checkpoint();
+            protectedCheckpoint ??= new AsyncLocalStorage();
+            return await protectedCheckpoint.run(checkpoint, async () => {
+              const value = await effect();
+              await checkpoint();
+              return value;
+            });
+          } finally {
+            lease.removeEventListener('abort', lost);
+          }
+        },
+        true,
+        options.operation,
+        signal,
+      );
+    return run(state, save, signal, protect);
   }
   async exclusive<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,

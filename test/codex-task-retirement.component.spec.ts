@@ -10,6 +10,28 @@ import codexDispatchFixture from './codex-dispatch-fixture.ts';
 
 describe('agent/codex task-retirement', () => {
   const fixtureState = codexDispatchFixture();
+  it('should discard a native lifecycle observation when the journal resets during the lookup', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: fixtureState.native!.id },
+    });
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const find = fixtureState.deps.native!.find;
+    fixtureState.deps.native!.find = async (input) => {
+      const found = await find(input);
+      await journal.reset('while-observing');
+      return found;
+    };
+    fixtureState.now += 60_001;
+    await assert.rejects(
+      reconcileCodexLifecycle(fixtureState.pluginData, fixtureState.deps),
+      /notification-reset-stale-operation/,
+    );
+    assert.deepEqual((await journal.read()).records, []);
+  });
+
   it('should retire old coordinator tasks through the current coordinator and retain native provenance', async () => {
     await fixtureState.writeCleanup(0);
     const prepared = await fixtureState.prepare();

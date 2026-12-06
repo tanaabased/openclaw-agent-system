@@ -1,3 +1,4 @@
+import reconcileOpenClawLifecycle from '../agent/tasks/dispatch/openclaw-assignment-lifecycle.ts';
 import { GatewayClientRequestError } from '@openclaw/gateway-client';
 import assert from 'node:assert/strict';
 import { mkdir, rm, stat } from 'node:fs/promises';
@@ -9,6 +10,41 @@ import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 
 describe('agent/openclaw task-retirement', () => {
   const fixtureState = openclawDispatchFixture();
+  it('should preserve a newer owner while polling github and withhold archival', async () => {
+    const { items } = await fixtureState.assignments(1, 1);
+    const selected = await fixtureState.next();
+    await fixtureState.prepare(selected);
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const client = fixtureState.fixture.client;
+    const read = client.getItem;
+    client.getItem = async (...args) => {
+      const item = await read(...args);
+      await journal.exclusive(async (state, save) => {
+        state.records[0]!.blocker = 'newer-owner-observation';
+        await save();
+      }, false);
+      return item;
+    };
+    items[0]!.state = 'closed';
+    fixtureState.service.dependencies.now = () => baseline + 180_001;
+    await assert.rejects(
+      reconcileOpenClawLifecycle({
+        service: fixtureState.service,
+        manifest: fixtureState.manifest,
+        workspace: fixtureState.root,
+        authority: {},
+      }),
+      /private-state-snapshot-conflict/,
+    );
+    const [owner] = (await journal.read()).records;
+    assert.equal(owner?.blocker, 'newer-owner-observation');
+    assert.equal(owner?.retirement, undefined);
+    assert.equal(
+      fixtureState.calls.some((call) => call.method === 'sessions.patch' && call.params.archived),
+      false,
+    );
+  });
+
   it('should consume native settings and hold invalid cleanup settings while retaining the original deadline', async () => {
     const { items } = await fixtureState.assignments(1, 1);
     const selected = await fixtureState.next();
