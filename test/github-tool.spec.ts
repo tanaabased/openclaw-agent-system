@@ -58,8 +58,12 @@ function loadedEnvironment(
   };
 }
 
-function createTool(reconciliations: string[] = []) {
+function createTool(
+  reconciliations: string[] = [],
+  fetchIdentity: typeof fetch = async () => Response.json({ login: 'tanaabot', node_id: 'SELF' }),
+) {
   return createGitHubTool({
+    fetchIdentity,
     configStore: {
       configDirectory: (agentId) => `/private/${agentId}/tools/gh`,
       async inspect(agentId) {
@@ -138,83 +142,34 @@ function createRuntime(
 }
 
 describe('tools/github/tool', () => {
-  it('should reuse identity proof across concurrent commands and refresh on credential rejection or rotation', async () => {
-    const requests: string[][] = [];
+  it('should verify each invocation with its bound token and skip local version lookup', async () => {
+    const tokens: (string | null)[] = [];
     const values = { GH_TOKEN_TANAABOT: 'private-token', GITHUB_USERNAME: 'tanaabot' };
-    let rejected = false;
-    const runtime = createRuntime({
-      environmentValues: values,
-      runCli: async ({ argv, environment }) => {
-        requests.push(argv);
-        return {
-          exitCode: rejected && argv[1] !== 'user' ? 1 : 0,
-          stderr: rejected ? 'gh: Bad credentials (HTTP 401)' : '',
-          stdout:
-            argv[1] === 'user'
-              ? JSON.stringify({
-                  login: environment.GH_TOKEN === 'wrong-account' ? 'other' : 'tanaabot',
-                  node_id: 'SELF',
-                })
-              : 'result',
-          timedOut: false,
-          truncated: false,
-        };
-      },
-    });
-    const tool = createTool();
-    const invoke = () =>
-      tool.invoke(runtime, ['repo', 'view', 'owner/repo'], { source: 'command', workspaceDir });
-    await Promise.all([invoke(), invoke()]);
-    assert.equal(requests.filter((argv) => argv[1] === 'user').length, 1);
-    assert.equal(requests.filter((argv) => argv[0] === 'repo').length, 2);
-    values.GH_TOKEN_TANAABOT = 'rotated-token';
-    await invoke();
-    assert.equal(requests.filter((argv) => argv[1] === 'user').length, 2);
-    rejected = true;
-    const denied = await invoke();
-    assert.equal(denied.kind, 'cli');
-    if (denied.kind !== 'cli') throw new Error('expected cli result');
-    assert.equal(denied.commandResult.exitCode, 1);
-    rejected = false;
-    await invoke();
-    assert.equal(requests.filter((argv) => argv[1] === 'user').length, 3);
-    values.GH_TOKEN_TANAABOT = 'wrong-account';
-    const before = requests.filter((argv) => argv[0] === 'repo').length;
-    await assert.rejects(
-      invoke(),
-      (error: unknown) =>
-        error instanceof AgentSystemToolError && error.code === 'tool_identity_mismatch',
-    );
-    assert.equal(requests.filter((argv) => argv[0] === 'repo').length, before);
-  });
-
-  it('should scope identity reuse to the bound workspace and agent', async () => {
-    let reads = 0;
-    const tool = createTool();
-    for (const [id, workspace] of [
-      ['data', workspaceDir],
-      ['data', '/other'],
-      ['another', workspaceDir],
-    ]) {
-      const inputManifest = structuredClone(manifest);
-      inputManifest.agent.id = id!;
-      const runtime = createRuntime({
-        boundWorkspaceDir: workspace,
-        inputManifest,
-        runCli: async ({ argv }) => {
-          if (argv[1] === 'user') reads++;
-          return {
-            exitCode: 0,
-            stderr: '',
-            stdout: '{"login":"tanaabot","node_id":"SELF"}',
-            timedOut: false,
-            truncated: false,
-          };
-        },
+    const tool = createTool([], async (url, init) => {
+      assert.equal(url, 'https://api.github.com/user');
+      assert.equal(init?.redirect, 'error');
+      const token = new Headers(init?.headers).get('authorization');
+      tokens.push(token);
+      return Response.json({
+        login: token === 'Bearer wrong-account' ? 'other' : 'tanaabot',
+        node_id: 'SELF',
       });
-      await tool.invoke(runtime, ['repo', 'view'], { source: 'command', workspaceDir: workspace });
-    }
-    assert.equal(reads, 3);
+    });
+    const runtime = createRuntime({ environmentValues: values });
+    const scope = { source: 'command' as const, workspaceDir };
+    await tool.invoke(runtime, ['--version'], scope);
+    assert.deepEqual(tokens, []);
+    await tool.invoke(runtime, ['repo', 'view'], scope);
+    await tool.invoke(runtime, ['repo', 'view'], scope);
+    values.GH_TOKEN_TANAABOT = 'wrong-account';
+    await assert.rejects(tool.invoke(runtime, ['repo', 'view'], scope), {
+      code: 'tool_identity_mismatch',
+    });
+    assert.deepEqual(tokens, [
+      'Bearer private-token',
+      'Bearer private-token',
+      'Bearer wrong-account',
+    ]);
   });
 
   it('should refresh assignment membership even when account identity was already verified', async () => {
@@ -223,14 +178,14 @@ describe('tools/github/tool', () => {
     let membershipReads = 0;
     let mutations = 0;
     let login = 'tanaabot';
-    const tool = createTool();
+    const tool = createTool([], async () => {
+      identityReads++;
+      return Response.json({ login, node_id: 'SELF' });
+    });
     const runtime = createRuntime({
       runCli: async ({ argv }) => {
         let value: unknown = {};
-        if (argv[1] === 'user') {
-          identityReads++;
-          value = { login, node_id: 'SELF' };
-        } else if (argv.includes('PATCH')) mutations++;
+        if (argv.includes('PATCH')) mutations++;
         else if (argv[1]?.replace(/^\//u, '').startsWith('repos/')) {
           membershipReads++;
           value = { assignees: assigned ? [{ login: 'tanaabot' }] : [] };
@@ -281,7 +236,6 @@ describe('tools/github/tool', () => {
       const runtime = createRuntime({
         runCli: async (request) => {
           requests.push(request);
-          if (request.argv[1] === 'user') await writeFile(path, '{"assignees":[]}');
           return {
             exitCode: 0,
             stderr: '',
@@ -291,14 +245,16 @@ describe('tools/github/tool', () => {
           };
         },
       });
-      await createTool().invoke(
-        runtime,
-        ['api', 'repos/owner/repo/issues/1', '-XPATCH', '--input', path],
-        { source: 'command', workspaceDir },
-      );
-      assert.equal(requests.length, 2);
-      assert.deepEqual(requests[1]?.argv.slice(-2), ['--input', '-']);
-      assert.equal(requests[1]?.stdin, inspected);
+      await createTool([], async () => {
+        await writeFile(path, '{"assignees":[]}');
+        return Response.json({ login: 'tanaabot', node_id: 'SELF' });
+      }).invoke(runtime, ['api', 'repos/owner/repo/issues/1', '-XPATCH', '--input', path], {
+        source: 'command',
+        workspaceDir,
+      });
+      assert.equal(requests.length, 1);
+      assert.deepEqual(requests[0]?.argv.slice(-2), ['--input', '-']);
+      assert.equal(requests[0]?.stdin, inspected);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -399,10 +355,7 @@ describe('tools/github/tool', () => {
       }
       assert.deepEqual(
         requests.map((request) => request.argv),
-        [
-          ['api', 'user'],
-          ['api', '/repos/owner/repo/issues/1'],
-        ],
+        [['api', '/repos/owner/repo/issues/1']],
       );
       assert.ok(
         requests.every(
@@ -505,17 +458,14 @@ describe('tools/github/tool', () => {
     });
     assert.deepEqual(
       requests.map(({ argv }) => argv),
-      [
-        ['api', 'user'],
-        ['repo', 'view', 'tanaabased/openclaw-agent-system', '--json', 'name'],
-      ],
+      [['repo', 'view', 'tanaabased/openclaw-agent-system', '--json', 'name']],
     );
-    assert.equal(requests[1]?.environment.GH_TOKEN, 'private-token');
-    assert.equal(requests[1]?.environment.GH_CONFIG_DIR, '/private/data/tools/gh');
-    assert.equal(requests[1]?.environment.GH_FORCE_TTY, '120');
-    assert.equal(requests[1]?.environment.NO_COLOR, '1');
-    assert.equal(requests[1]?.environment.SHOULD_NOT_INHERIT, undefined);
-    assert.deepEqual(requests[1]?.excludedExecutableDirectories, [
+    assert.equal(requests[0]?.environment.GH_TOKEN, 'private-token');
+    assert.equal(requests[0]?.environment.GH_CONFIG_DIR, '/private/data/tools/gh');
+    assert.equal(requests[0]?.environment.GH_FORCE_TTY, undefined);
+    assert.equal(requests[0]?.environment.NO_COLOR, '1');
+    assert.equal(requests[0]?.environment.SHOULD_NOT_INHERIT, undefined);
+    assert.deepEqual(requests[0]?.excludedExecutableDirectories, [
       `${workspaceDir}/bin`,
       `${workspaceDir}/commands`,
       '/package/bin',
@@ -671,7 +621,7 @@ describe('tools/github/tool', () => {
       undefined,
     );
 
-    assert.equal(requests[1]?.stdin, '{"query":"query Viewer { viewer { login } }"}');
+    assert.equal(requests[0]?.stdin, '{"query":"query Viewer { viewer { login } }"}');
   });
 
   it('should reject credential, config, extension, and interactive escape paths before credentials load', async () => {
@@ -733,10 +683,7 @@ describe('tools/github/tool', () => {
 
     assert.deepEqual(
       requests.map(({ argv }) => argv),
-      [
-        ['api', 'user'],
-        ['repo', 'vaporize', 'owner/repository'],
-      ],
+      [['repo', 'vaporize', 'owner/repository']],
     );
   });
 
@@ -782,7 +729,9 @@ describe('tools/github/tool', () => {
     });
 
     await assert.rejects(
-      new AgentSystemToolRegistry([createTool()]).invoke('gh', runtime, ['repo', 'view'], {
+      new AgentSystemToolRegistry([
+        createTool([], async () => Response.json({ login: 'someone-else', node_id: 'OTHER' })),
+      ]).invoke('gh', runtime, ['repo', 'view'], {
         source: 'command',
         workspaceDir,
       }),

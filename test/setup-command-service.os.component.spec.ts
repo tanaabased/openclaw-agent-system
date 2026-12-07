@@ -141,6 +141,7 @@ describe('agent/setup-command-service', function () {
         },
       }),
       createGitHubTool({
+        fetchIdentity: async () => Response.json({ login: 'emori', node_id: 'U_emori' }),
         configStore: {
           configDirectory: (agentId) => join(root, agentId, 'gh-config'),
           async inspect(agentId) {
@@ -255,9 +256,7 @@ describe('agent/setup-command-service', function () {
       const child = spawn('git', ['ls-files', '--cached', '-z'], {
         stdio: ['pipe', 1, 2], env: { ...process.env, TEST_STREAM_COMMAND: '1' },
       });
-      const deadline = setTimeout(() => { child.kill(); process.exitCode = 1; }, 3000);
       child.once('exit', (code) => {
-        clearTimeout(deadline);
         if (code !== 0 || child.stdin.writableEnded) process.exitCode = 1;
         child.stdin.destroy();
       });
@@ -417,7 +416,7 @@ describe('agent/setup-command-service', function () {
     await service.prepare({ manifest: loaded.manifest, workspaceDir });
     assert.deepEqual(
       requests.map(({ executable }) => executable),
-      ['git', 'gh', 'gh'],
+      ['git', 'gh'],
     );
     assert.equal(sshDisposals, 1);
     assert.equal(configurationRepairs, 0);

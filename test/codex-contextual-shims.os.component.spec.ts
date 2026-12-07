@@ -51,10 +51,24 @@ describe('standalone contextual commands', () => {
       PATH: [shims, bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
     };
     await writeFile(join(host, '.gitconfig'), '[user]\n name = Host\n email = host@example.test\n');
+    const identityFixture = join(root, 'github-identity.mjs');
+    await writeFile(
+      identityFixture,
+      `
+      import assert from 'node:assert/strict';
+      globalThis.fetch = async (url, init) => {
+        assert.equal(url, 'https://api.github.com/user');
+        assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-token');
+        return Response.json({ login: 'manager', node_id: 'M' });
+      };
+    `,
+    );
     await script(
       'agent-system',
       'exec "' +
         process.execPath +
+        '" --import "' +
+        identityFixture +
         '" "' +
         runtime +
         '" operator --plugin-data "' +
