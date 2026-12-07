@@ -323,7 +323,7 @@ job=github-review-request
 run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
 node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id"
 node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson number "$number" --slurpfile before "$TMPDIR/notification-reviewer-reply.json" '
-  $before[0][0] as $original |
+  $before[0] as $original |
   [.[].records[] | select(.reviewAdmission.issue.number == $number)] as $records |
   ($records | length) == 1 and $records[0].threadId == $original.threadId and
   ($records[0].feedback.events | map({id, phase, runId: .turn.runId})) ==
