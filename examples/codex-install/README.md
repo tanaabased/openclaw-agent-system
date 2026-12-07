@@ -500,13 +500,19 @@ jq -e 'any(.findings[]; .code == "declared-shims-ready" and .status == "healthy"
 node "$fixture/contextual-shell-fixture.mjs" "$workspace" "$tree" "$outside"
 
 # should list tracked files through installed codex git while caller stdin stays open
-cd "$workspace"
-git add agent.yaml
+root="$TMPDIR/agent-system-codex-install"
+binding=$("$root/user-bin/agent-system" binding inspect --json | jq -er .path)
+directory=$(dirname "$binding")/declared-bin
+cd "$root/managed-project"
+git add -- agent.yaml
 node "$GITHUB_WORKSPACE/scripts/assert-open-git-stdin.mjs" "$directory/git" agent.yaml
 
 # should build unchanged canon using the same installed git shim
+root="$TMPDIR/agent-system-codex-install"
+binding=$("$root/user-bin/agent-system" binding inspect --json | jq -er .path)
+directory=$(dirname "$binding")/declared-bin
 cd "$GITHUB_WORKSPACE/.temp/canon-stdio"
-export PATH="$directory:$PATH"
+export PATH="$directory:$root/user-bin:$PATH"
 test "$(command -v git)" = "$directory/git"
 env -u OP_SERVICE_ACCOUNT_TOKEN bun run build:plugin
 test -f skills/javascript-cli-author/references/coding-stack-preferences.md
