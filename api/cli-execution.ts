@@ -1,7 +1,6 @@
 import { redactCommandOutput } from './command-output.ts';
 import type { Static, TSchema } from 'typebox';
 import { resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 
 import cliOutputComplete from './cli-output-complete.ts';
 import type { AgentManifest } from '../manifest/types.ts';
@@ -196,6 +195,7 @@ export default async function executeAgentSystemCliTool<
     }) ?? {},
   );
   const secretValues: string[] = [];
+  const boundCredentials = new Map<string, string>();
   for (const [childName, binding] of Object.entries(
     options.definition.runner.credentialBindings?.(resolvedConfiguration) ?? {},
   )) {
@@ -209,6 +209,7 @@ export default async function executeAgentSystemCliTool<
       );
     }
     childEnvironment[childName] = value;
+    boundCredentials.set(childName, value);
     secretValues.push(value);
   }
 
@@ -320,9 +321,18 @@ export default async function executeAgentSystemCliTool<
         options.input,
         resolvedConfiguration,
         {
-          credentialScope: createHash('sha256')
-            .update(JSON.stringify([agentId, workspaceDir, secretValues]))
-            .digest('hex'),
+          credential: (name) => boundCredentials.get(name),
+          requestSignal() {
+            throwIfCancelled();
+            const remaining = Math.floor(deadline - now());
+            if (remaining <= 0)
+              throw new AgentSystemToolError(
+                'execution_timed_out',
+                'The managed command execution budget is exhausted.',
+              );
+            const budget = AbortSignal.timeout(Math.min(metadataCommandTimeoutMs, remaining));
+            return options.signal ? AbortSignal.any([budget, options.signal]) : budget;
+          },
           cwd: childWorkingDirectory,
           ...(options.scope.stdinStream ? { stdinStream: options.scope.stdinStream } : {}),
           async run(argv, stdin) {

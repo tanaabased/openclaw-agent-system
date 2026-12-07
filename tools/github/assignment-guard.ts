@@ -121,10 +121,7 @@ export default async function prepareGitHubAssignmentRequest(
     return request;
   }
   // Protected assignment changes need the current login, including provider-side renames.
-  const user =
-    !effects.length && scope.identity
-      ? await scope.identity()
-      : json(await scope.run(['api', 'user']));
+  const user = scope.identity ? await scope.identity() : json(await scope.run(['api', 'user']));
   if (
     typeof user.login !== 'string' ||
     !user.login ||

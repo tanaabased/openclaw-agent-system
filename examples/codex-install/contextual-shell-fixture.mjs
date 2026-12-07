@@ -5,6 +5,12 @@ import { dirname, join } from 'node:path';
 import { once } from 'node:events';
 
 const [workspace, tree, host] = process.argv.slice(2);
+const nodeOptions = [
+  process.env.NODE_OPTIONS,
+  `--import=${new URL('./contextual-github-identity.mjs', import.meta.url).href}`,
+]
+  .filter(Boolean)
+  .join(' ');
 const binding = JSON.parse(
   execFileSync('agent-system', ['binding', 'inspect', '--json'], { encoding: 'utf8' }),
 );
@@ -61,7 +67,7 @@ try {
       ['-c', script, 'sh', cwd === host ? workspace : host],
       {
         cwd,
-        env: { ...process.env, PATH: shims + ':' + process.env.PATH },
+        env: { ...process.env, NODE_OPTIONS: nodeOptions, PATH: shims + ':' + process.env.PATH },
         encoding: 'utf8',
       },
     );
@@ -69,7 +75,7 @@ try {
     const native = await request('command/exec', {
       cwd,
       command: ['/bin/sh', '-c', script, 'sh', cwd === host ? workspace : host],
-      env: { TMPDIR: dirname(workspace) },
+      env: { TMPDIR: dirname(workspace), NODE_OPTIONS: nodeOptions },
       sandboxPolicy: {
         type: 'workspaceWrite',
         writableRoots: [dirname(workspace), dirname(binding.path)],

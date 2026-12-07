@@ -185,8 +185,11 @@ secret isolation.
 | ---------------------------------- | ------------ | ------- |
 | string or `from-environment` value | for SSH keys | none    |
 
-When configured, Agent System verifies the authenticated login through `gh api user`
-in the same child environment before each requested operation and rejects a different login.
+With this setting, Agent System checks login through GitHub REST using its bound token
+before running managed commands. Local `--version` skips this lookup. Protected
+assignment changes use current account identity even without `github.username`.
+Managed commands bind `GH_TOKEN`, `GH_HOST`, and `GH_CONFIG_DIR`; Agent System
+keeps prompt and pager policy in generated config without forcing terminal formatting.
 
 <a id="native-tool"></a>
 
