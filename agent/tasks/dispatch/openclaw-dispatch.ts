@@ -19,6 +19,7 @@ import {
 } from '../../../tools/dispatch/tool-schema.ts';
 import assessmentMaterial from '../assessment/assessment-material.ts';
 import renderNativeAssessment, { renderBoundAssessment } from '../assessment/assessment-render.ts';
+import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
 import discoveryCheckpoint from '../../discovery-checkpoint.ts';
 import discoveryNotice from '../../discovery-notice.ts';
 import dispatchInspection, { dispatchInspectionSummary } from './dispatch-inspection.ts';
@@ -800,17 +801,22 @@ export default class OpenClawDispatch {
           startedAt,
         });
         if (!reuse) {
-          const checked = await this.check(manifest, workspace, authority.signal).catch(
-            (error: unknown) => {
-              this.dependencies.discoveryTrace?.({
-                runId: caller.runId,
-                phase: 'check',
-                outcome: 'threw',
-                code: openClawDispatchFailureCode(error),
-              });
-              throw error;
-            },
-          );
+          const checked = await this.check(
+            manifest,
+            workspace,
+            authority.signal,
+            undefined,
+            undefined,
+            new DiscoveryBudget(openClawCoordinatorDiscoveryMs, authority.signal),
+          ).catch((error: unknown) => {
+            this.dependencies.discoveryTrace?.({
+              runId: caller.runId,
+              phase: 'check',
+              outcome: 'threw',
+              code: openClawDispatchFailureCode(error),
+            });
+            throw error;
+          });
           this.dependencies.discoveryTrace?.({
             runId: caller.runId,
             phase: 'check',

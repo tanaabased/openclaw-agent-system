@@ -20,6 +20,210 @@ import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
 describe('openclaw independent review', () => {
   const f = openclawDispatchFixture();
+  it('retries deferred feedback and unchecked ci across polls without repeating either effect', async () => {
+    const firstRevision = fixturePullRequest(f.fixture);
+    firstRevision.draft = false;
+    const feedbackPR = {
+      ...f.fixture.item,
+      itemType: 'pull-request' as const,
+      pullRequest: firstRevision,
+      number: 6,
+    };
+    const ciPR = {
+      ...structuredClone(feedbackPR),
+      number: 7,
+      nodeId: 'PR_waiting',
+      databaseId: 21,
+    };
+    f.multiple = true;
+    f.consumeSend = true;
+    f.enableClaims('local');
+    const policy = f.manifest.github!.notifications!;
+    delete policy.issueAssignment;
+    policy.maxConcurrentItems = 2;
+    policy.reviewRequest = { allowed: [account] };
+    const provider = new GitHubWorkEventClient({
+      identity: account,
+      execute: async () => {
+        throw new Error('unexpected provider call');
+      },
+    });
+    const deps = f.service.dependencies;
+    deps.connect = async () => provider;
+    deps.reviewBaseline = async () => 1;
+    deps.reviewOccurrence = async () => 1;
+    provider.getRepository = f.fixture.client.getRepository;
+    provider.resolveIdentities = async (ids) => ids.map(() => account);
+    provider.resolveIdentity = async () => account;
+    provider.getItem = async (_owner, _name, number) =>
+      number === feedbackPR.number ? feedbackPR : ciPR;
+    provider.getReviewRoutingContext = async (_owner, _name, number) => ({
+      source: `https://github.com/owner/repo/pull/${number}`,
+      linkedIssueStatus: 'missing',
+    });
+    let searched = [feedbackPR];
+    provider.discoverReviewRequests = async () => ({
+      candidates: searched.map(({ nodeId, databaseId, number, updatedAt }) => ({
+        nodeId,
+        databaseId,
+        number,
+        updatedAt,
+        itemType: 'pull-request',
+        repositoryPath: '/repos/owner/repo',
+      })),
+      truncated: false,
+      incomplete: false,
+      totalCount: searched.length,
+      nextPage: 1,
+    });
+    let elapsed = 0;
+    let defer = false;
+    provider.reviewRequests.current = provider.reviewRequests.latest = async (
+      _owner,
+      _name,
+      number,
+    ) => {
+      if (defer && number === ciPR.number) elapsed += 700;
+      return {
+        nodeId: `E_review_${number}`,
+        databaseId: number,
+        event: 'review_requested',
+        createdAt: new Date(1000).toISOString(),
+        requester: account,
+        reviewer: account,
+      };
+    };
+    let revealFeedback = false;
+    let feedbackReads = 0;
+    const comment = {
+      nodeId: 'C_deferred_feedback',
+      databaseId: 82,
+      author: account,
+      body: '@receiver please check the revised assertion.',
+      bodyTruncated: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    provider.listIssueComments = async (_owner, _name, number) => {
+      if (number !== feedbackPR.number) return { comments: [], truncated: false };
+      feedbackReads++;
+      if (defer) return new Promise<never>(() => {});
+      return { comments: revealFeedback ? [comment] : [], truncated: false };
+    };
+    provider.getIssueComment = async () => comment;
+    provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
+    provider.reviews.listComments = async () => ({ values: [], nextPage: 1 });
+    const ciReads: string[] = [];
+    let firstRunning = false;
+    let secondRunning = true;
+    provider.getReviewCI = async (_owner, _name, number, head) => {
+      const first = number === feedbackPR.number;
+      if (!first) ciReads.push(head);
+      return {
+        head,
+        state: (first ? firstRunning : secondRunning) ? 'running' : 'settled',
+        passing: false,
+      };
+    };
+    const call = (operation: string, input: Record<string, unknown> = {}) =>
+      f.service.runModel(
+        f.manifest,
+        f.root,
+        { ...f.coordinator, jobId: 'review-job' },
+        { action: 'review', operation, ...input },
+      );
+    const prepare = (number: number) =>
+      call('prepare', {
+        target: `https://github.com/owner/repo/pull/${number}`,
+        assessment: { complexity: 'low', reason: 'Review the current failed checks.' },
+      });
+    await call('scan');
+    assert.equal((await call('next')).status, 'routing-required');
+    assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
+    const existing = await f.record();
+    const reviewer = existing.threadId!;
+    comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
+    searched = [ciPR];
+    await call('scan');
+    assert.equal(f.creates().length, 1, 'known running ci holds the new reviewer');
+    searched = [];
+    ciReads.length = 0;
+    feedbackReads = 0;
+    defer = true;
+    for (const wake of [false, true, false]) {
+      elapsed = 0;
+      const poll = await openClawReviewCheck(
+        deps,
+        f.manifest,
+        f.root,
+        undefined,
+        new DiscoveryBudget(1600, undefined, () => elapsed),
+      );
+      assert.equal(poll.changed, wake);
+      assert.ok('outcome' in poll && poll.outcome === 'partial');
+      const reads = poll.diagnostic?.deferred ?? [];
+      assert.ok(
+        reads.some(
+          ({ target, operation, started }) =>
+            target?.endsWith('/pull/6') && operation === 'review-feedback' && started,
+        ),
+      );
+      assert.ok(
+        reads.some(
+          ({ target, operation, started }) =>
+            target?.endsWith('/pull/7') && operation === 'ci' && !started,
+        ),
+      );
+    }
+    assert.equal(feedbackReads, 3);
+    assert.deepEqual(ciReads, [], 'deferred ci did not return a running result');
+    defer = false;
+    revealFeedback = true;
+    firstRunning = true;
+    secondRunning = false;
+    assert.equal((await call('scan')).status, 'observed');
+    assert.equal((await call('next')).status, 'feedback-completed');
+    assert.equal((await call('next')).status, 'routing-required');
+    assert.deepEqual(
+      ciReads,
+      [ciPR.pullRequest.headSha],
+      'reuse the fresh settled scan for routing',
+    );
+
+    const nextHead = '7'.repeat(40);
+    ciPR.pullRequest.headSha = nextHead;
+    secondRunning = true;
+    assert.equal((await call('next')).status, 'unchanged');
+    assert.equal(ciReads.at(-1), nextHead, 'a new head needs a live ci decision');
+    assert.equal((await prepare(ciPR.number)).status, 'waiting-ci');
+    assert.equal(f.creates().length, 1);
+
+    const now = Date.now;
+    secondRunning = false;
+    try {
+      Date.now = () => now() + 61_000;
+      assert.equal((await call('next')).status, 'routing-required');
+    } finally {
+      Date.now = now;
+    }
+    assert.equal((await prepare(ciPR.number)).status, 'delivered');
+    assert.equal((await call('next')).status, 'unchanged');
+    assert.equal(f.creates().length, 2);
+    assert.equal(f.sends().length, 3, 'two initial inputs and one feedback input');
+    const source = (await f.record(reviewer)).feedback!.events.filter(
+      (e) => e.sourceId === comment.nodeId,
+    );
+    assert.deepEqual(
+      source.map((e) => e.phase),
+      ['delivered'],
+    );
+
+    ciPR.state = 'closed';
+    ciReads.length = 0;
+    assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
+    assert.deepEqual(ciReads, [], 'closure wakes the coordinator without a ci read');
+  });
+
   it('finishes an overlapping assignment pass while preserving one waiting notice and review', async () => {
     const assignedIssue = structuredClone(f.fixture.item);
     const pr = fixturePullRequest(f.fixture);
@@ -191,7 +395,7 @@ describe('openclaw independent review', () => {
     try {
       Date.now = () => now() + offset;
       provider.getItem = async (...args) => {
-        offset += 5000;
+        offset += 15000;
         return originalItem(...args);
       };
       for (const debug of [false, true]) {
@@ -307,6 +511,7 @@ describe('openclaw independent review', () => {
     provider.getReviewCI = async () => {
       throw new DOMException('fixture timeout', 'TimeoutError');
     };
+    f.fixture.item.updatedAt = new Date(Date.parse(previousRevision) + 1000).toISOString();
     const scanWithTimeout = await call('scan');
     assert.equal(scanWithTimeout.status, 'partial');
     assert.match(

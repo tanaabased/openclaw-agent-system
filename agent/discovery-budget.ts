@@ -1,3 +1,5 @@
+export const openClawCoordinatorDiscoveryMs = 60_000;
+
 /** one occurrence owns its deadline; completed checkpoints outlive the request signal. */
 export default class DiscoveryBudget {
   get operation() {

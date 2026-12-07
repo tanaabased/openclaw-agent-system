@@ -29,7 +29,7 @@ import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
 import authorizeFeedback from '../feedback/feedback-source-context.ts';
 import feedbackPresentation from '../feedback/feedback-presentation.ts';
 import publishOwnedReview from './publish-owned-review.ts';
-import DiscoveryBudget from '../../discovery-budget.ts';
+import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
 import discoverReviews, {
   recordReviewRead,
   reviewDiscoveryFailure,
@@ -37,9 +37,13 @@ import discoverReviews, {
   type ReviewObstacle,
 } from './discover-reviews.ts';
 import { admitReview, reviewKey, type ReviewAdmission } from './review-admission.ts';
-import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
+import { reviewReadOrder, reviewWorkReads } from './review-read-order.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
-import observeReview, { type ReviewDiscoveryReads } from './review-observation.ts';
+import observeReview, {
+  observeReviewCI,
+  observeReviewTarget,
+  type ReviewDiscoveryReads,
+} from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
 import routingInstructions, {
   assertRoutingInstructions,
@@ -279,6 +283,8 @@ export default async function openClawReview(
       return [...pendingNotices.values()];
     };
     const deferred: ReviewDeferral[] = [];
+    const work = reviewWorkReads(deps, binding.scope, client.account, state.resetGeneration);
+    work.prune(new Set(active.map((record) => record.id)));
     const scanCard = (obstacles: ReviewObstacle[], waiting: ReviewNoticeItem[]) => {
       const outcome = obstacles.length
         ? 'obstacles'
@@ -301,7 +307,7 @@ export default async function openClawReview(
       if (!coordinator || !policy.reviewRequest || policy.reviewRequest.paused)
         throw new Error('review-coordinator-required');
       if (!deps.reviewBaseline) throw new Error('review-request-activation-required');
-      const budget = new DiscoveryBudget(20_000, signal);
+      const budget = new DiscoveryBudget(openClawCoordinatorDiscoveryMs, signal);
       const baseline = await budget
         .read('review-baseline', () =>
           deps.reviewBaseline!(manifest, workspace, client.identity.login),
@@ -318,6 +324,7 @@ export default async function openClawReview(
         };
       const order = reviewReadOrder(deps, binding.scope, 'scan', {
         credential: client.account.observationScope ?? client.account,
+        fingerprint: client.account.credentialFingerprint,
         baseline,
         generation: state.resetGeneration,
       });
@@ -341,7 +348,7 @@ export default async function openClawReview(
         (record) => !record.supersededBy && !record.request && !record.reviewWaitingNotice,
       );
       let attempted = 0;
-      for (const record of rotateReviewReads(unchecked, budget, order, 'ci')) {
+      for (const record of work.prioritize(unchecked, (record) => record.id, budget, order)) {
         attempted++;
         const slice = budget.fork(budget.remaining / 2);
         const target = reviewTarget(record);
@@ -353,9 +360,11 @@ export default async function openClawReview(
             false,
             slice,
             discovered.get(record.id),
+            work.readCI(record.id, true),
           );
           if (observed.status === 'waiting-ci')
             await noteWaiting(record, observed.repository, slice);
+          work.complete(record.id);
         } catch (error) {
           signal.throwIfAborted();
           recordReviewRead(
@@ -406,8 +415,21 @@ export default async function openClawReview(
     const obstacles: ReviewObstacle[] = [];
     const waiting: ReviewNoticeItem[] = [];
     const observationBudget =
-      !target && coordinator ? new DiscoveryBudget(20_000, signal) : undefined;
-    const order = observationBudget ? reviewReadOrder(deps, binding.scope, 'next') : undefined;
+      !target && coordinator
+        ? new DiscoveryBudget(openClawCoordinatorDiscoveryMs, signal)
+        : undefined;
+    const ordered = observationBudget
+      ? work.prioritize(
+          candidates,
+          (record) => record.id,
+          observationBudget,
+          reviewReadOrder(deps, binding.scope, 'next', {
+            credential: client.account.observationScope ?? client.account,
+            fingerprint: client.account.credentialFingerprint,
+            generation: state.resetGeneration,
+          }),
+        )
+      : candidates;
     const finish = async <T extends object>(result: T) => {
       const notices = await saveNotices();
       if (!notices.length) return result;
@@ -422,45 +444,44 @@ export default async function openClawReview(
       };
     };
     let attempted = 0;
-    for (const record of rotateReviewReads(candidates, observationBudget, order, 'ci')) {
+    for (const record of ordered) {
       attempted++;
       const slice = observationBudget?.fork(observationBudget.remaining / 2);
       try {
         const admission = record.reviewAdmission!;
         const url = reviewTarget(record);
-        const observed = await observeReview(
+        const subject = await observeReviewTarget(
           admission,
           client,
           policy,
           !!record.sessionCreation?.verified,
           slice,
         );
-        if (observed.status !== 'ready') {
-          if (observed.status === 'waiting-ci') {
-            if (target || !coordinator) waiting.push({ target: url, code: observed.status });
-            else {
-              await noteWaiting(record, observed.repository, slice!);
-            }
+        if (
+          (subject.status === 'open' || subject.status === 'draft') &&
+          record.sessionCreation?.verified
+        ) {
+          const scan = async () => {
+            await current.store.identities.resolve(policy, client, 'review-feedback', true);
+            // a sliced read must not mutate a record after it yields the journal back to its owner.
+            const reading = { ...record, feedback: structuredClone(record.feedback) };
+            const event = await scanReviewFeedback(
+              reading,
+              deps,
+              client,
+              policy,
+              current.sessionStorage,
+            );
+            return { event, feedback: reading.feedback };
+          };
+          const { event, feedback } = await (slice ? slice.read('review-feedback', scan) : scan());
+          if (feedback) {
+            record.feedback = feedback;
+            await save();
           }
-          if (target)
-            return {
-              status: observed.status,
-              target: url,
-              ...(waiting.length ? { presentation: reviewIntake('waiting', waiting) } : {}),
-            };
-          continue;
-        }
-        if (record.sessionCreation?.verified) {
-          await current.store.identities.resolve(policy, client, 'review-feedback', true);
-          const event = await scanReviewFeedback(
-            record,
-            deps,
-            client,
-            policy,
-            current.sessionStorage,
-          );
-          if (record.feedback) await save();
-          if (event && record.reviewObservation === observed.fingerprint) {
+          work.complete(record.id, 'review-feedback');
+          work.complete(record.id, 'review-feedback-identity');
+          if (event) {
             const authorizeInput = async () => {
               await authorizeFeedback({
                 conversation: true,
@@ -493,6 +514,33 @@ export default async function openClawReview(
             );
           }
         }
+        const observed =
+          subject.status === 'open'
+            ? await observeReviewCI(
+                admission,
+                client,
+                subject,
+                slice,
+                slice ? work.readCI(record.id, true) : undefined,
+              )
+            : subject;
+        if (observed.status !== 'ready') {
+          if (observed.status === 'waiting-ci') {
+            if (target || !coordinator) waiting.push({ target: url, code: observed.status });
+            else {
+              await noteWaiting(record, observed.repository, slice!);
+            }
+          }
+          work.complete(record.id);
+          if (target)
+            return {
+              status: observed.status,
+              target: url,
+              ...(waiting.length ? { presentation: reviewIntake('waiting', waiting) } : {}),
+            };
+          continue;
+        }
+        work.complete(record.id);
         const fingerprint = observed.fingerprint!;
         if (
           record.sessionCreation?.verified &&
