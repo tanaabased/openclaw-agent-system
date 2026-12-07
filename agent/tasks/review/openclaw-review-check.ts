@@ -9,8 +9,12 @@ import repositoryScope from '../../../channels/github/repository-scope.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
 import reviewPolicy from './review-policy.ts';
 import discoverReviews, { recordReviewRead, type ReviewDeferral } from './discover-reviews.ts';
-import { reviewReadOrder, rotateReviewReads } from './review-read-order.ts';
-import observeReview, { type ReviewDiscoveryReads } from './review-observation.ts';
+import { reviewReadOrder, reviewWorkReads } from './review-read-order.ts';
+import {
+  observeReviewCI,
+  observeReviewTarget,
+  type ReviewDiscoveryReads,
+} from './review-observation.ts';
 import { reviewKey, type ReviewAdmission } from './review-admission.ts';
 import { assertNotificationManagement } from '../../notification-reset-state.ts';
 
@@ -56,6 +60,7 @@ export default async function openClawReviewCheck(
   );
   const order = reviewReadOrder(deps, scope, 'check', {
     credential: client.account.observationScope ?? client.account,
+    fingerprint: client.account.credentialFingerprint,
     baseline,
     generation: state.resetGeneration,
   });
@@ -79,6 +84,9 @@ export default async function openClawReviewCheck(
     order,
     deferred,
   );
+  signal?.throwIfAborted();
+  const work = reviewWorkReads(deps, scope, client.account, state.resetGeneration);
+  work.prune(new Set([...pending.values()].map((admission) => admission.id)));
   const { obstacles } = scan;
   const result = (changed: boolean) => ({
     status: 'ready',
@@ -95,20 +103,51 @@ export default async function openClawReviewCheck(
     obstacles,
     ...(scan.status === 'failed' && { presentation: reviewIntake('failed', obstacles) }),
   });
-  let attempted = 0;
-  for (const [key, admission] of rotateReviewReads([...pending], budget, order, 'ci')) {
-    attempted++;
+  let wake = false;
+  const remaining = new Map(pending);
+  const prioritized = work.prioritize([...pending], ([, admission]) => admission.id, budget, order);
+  for (const [key, admission] of prioritized) {
+    if (budget.exhausted) break;
+    remaining.delete(key);
     const slice = budget.fork(budget.remaining / 2);
     const target = `https://github.com/${admission.repository.owner.login}/${admission.repository.name}/pull/${admission.issue.number}`;
     try {
       const r = records.find((record) => record.issueKey === key);
-      const observed = await observeReview(
+      const subject = await observeReviewTarget(
         admission,
         client,
         policy,
         !!r?.sessionCreation?.verified,
         slice,
         discovered.get(admission.id),
+      );
+      if (r?.retirement || (subject.status === 'closed' && r?.request)) {
+        work.complete(admission.id);
+        return result(true);
+      }
+      if (
+        (subject.status === 'open' || subject.status === 'draft') &&
+        r?.sessionCreation?.verified
+      ) {
+        await slice.read('review-feedback-identity', () =>
+          current.store.identities.resolve(policy, client, 'review-feedback', true),
+        );
+        const feedback = await slice.read('review-feedback', () =>
+          scanReviewFeedback(r, deps, client, policy, current.sessionStorage),
+        );
+        work.complete(admission.id, 'review-feedback');
+        if (feedback) return result(true);
+      }
+      if (subject.status !== 'open') {
+        work.complete(admission.id);
+        continue;
+      }
+      const observed = await observeReviewCI(
+        admission,
+        client,
+        subject,
+        slice,
+        work.readCI(admission.id, false, budget.clock),
       );
       const newWaitingNotice =
         observed.status === 'waiting-ci' &&
@@ -124,22 +163,13 @@ export default async function openClawReviewCheck(
           repositoryScope(policy, observed.repository, 'review-request'),
           slice,
         ))
-      )
+      ) {
+        work.complete(admission.id);
         continue;
-
-      if ((observed.status === 'closed' && r?.request) || r?.retirement || newWaitingNotice)
-        return result(true);
-      if (observed.status === 'ready' && r?.sessionCreation?.verified) {
-        await slice.read('review-feedback-identity', () =>
-          current.store.identities.resolve(policy, client, 'review-feedback', true),
-        );
-        if (
-          await slice.read('review-feedback', () =>
-            scanReviewFeedback(r, deps, client, policy, current.sessionStorage),
-          )
-        )
-          return result(true);
       }
+
+      work.complete(admission.id);
+      if (newWaitingNotice) return result(true);
       if (
         observed.status === 'ready' &&
         (!r?.sessionCreation?.verified ||
@@ -149,7 +179,7 @@ export default async function openClawReviewCheck(
         return result(true);
     } catch (error) {
       signal?.throwIfAborted();
-      recordReviewRead(
+      const deferredRead = recordReviewRead(
         obstacles,
         deferred,
         error,
@@ -157,10 +187,15 @@ export default async function openClawReviewCheck(
         slice,
         target,
       );
+      if (deferredRead && work.defer(admission.id, deferredRead.operation, true)) wake = true;
       if (budget.exhausted) break;
     }
   }
-  if (attempted < pending.size)
+  signal?.throwIfAborted();
+  if (remaining.size) {
     deferred.push({ operation: 'observation', started: false, remainingMs: budget.remaining });
-  return result(obstacles.length > 0);
+    for (const admission of remaining.values())
+      if (work.defer(admission.id, 'observation', false)) wake = true;
+  }
+  return result(wake || obstacles.length > 0);
 }

@@ -16,12 +16,16 @@ export interface ReviewDiscoveryReads {
   request: NonNullable<Awaited<ReturnType<GitHubWorkEventClient['reviewRequests']['current']>>>;
 }
 
-/** live provider facts decide readiness; a saved CI result never authorizes publication. */
-export default async function observeReview(
+type ReviewProvider = Pick<
+  GitHubWorkEventClient,
+  'identity' | 'getItem' | 'getRepository' | 'getReviewCI'
+> & {
+  reviewRequests: Pick<GitHubWorkEventClient['reviewRequests'], 'current' | 'latest'>;
+};
+
+export async function observeReviewTarget(
   admission: ReviewAdmission,
-  client: Pick<GitHubWorkEventClient, 'identity' | 'getItem' | 'getRepository' | 'getReviewCI'> & {
-    reviewRequests: Pick<GitHubWorkEventClient['reviewRequests'], 'current' | 'latest'>;
-  },
+  client: ReviewProvider,
   policy: GitHubNotificationPolicy,
   retained = false,
   budget?: DiscoveryBudget,
@@ -105,8 +109,35 @@ export default async function observeReview(
     }
   }
   if (item.pullRequest.draft) return { status: 'draft' as const, item, repository };
-  const head = item.pullRequest.headSha;
-  const ci = await read('ci', () => client.getReviewCI(owner.login, name, item.number, head));
+  return { status: 'open' as const, item, repository, requestId, requester };
+}
+
+type ReviewCIReader = (
+  key: string,
+  read: () => ReturnType<ReviewProvider['getReviewCI']>,
+) => ReturnType<ReviewProvider['getReviewCI']>;
+
+export async function observeReviewCI(
+  admission: ReviewAdmission,
+  client: ReviewProvider,
+  target: Extract<Awaited<ReturnType<typeof observeReviewTarget>>, { status: 'open' }>,
+  budget?: DiscoveryBudget,
+  readCI?: ReviewCIReader,
+) {
+  const { item, repository, requestId, requester } = target;
+  const { owner, name } = repository;
+  const { headSha: head, baseRef } = item.pullRequest;
+  const read = () => client.getReviewCI(owner.login, name, item.number, head);
+  const bounded = () => (budget ? budget.read('ci', read) : read());
+  const key = automationHash([
+    admission.id,
+    requestId,
+    repository.nodeId,
+    head,
+    baseRef,
+    item.updatedAt,
+  ]);
+  const ci = await (readCI ? readCI(key, bounded) : bounded());
   const { changeFingerprint, ...legacyCI } = ci;
   const evidence = [changeFingerprint ?? ci, requestId, item.pullRequest.baseRef];
   const sameRevision =
@@ -128,4 +159,26 @@ export default async function observeReview(
         ]
       : [],
   };
+}
+
+type ReviewObservation =
+  | Awaited<ReturnType<typeof observeReviewCI>>
+  | (Exclude<Awaited<ReturnType<typeof observeReviewTarget>>, { status: 'open' }> & {
+      fingerprint?: never;
+      legacyFingerprints?: never;
+    });
+
+/** live provider facts decide readiness; effect owners use this without a CI reuse window. */
+export default async function observeReview(
+  admission: ReviewAdmission,
+  client: ReviewProvider,
+  policy: GitHubNotificationPolicy,
+  retained = false,
+  budget?: DiscoveryBudget,
+  discovered?: ReviewDiscoveryReads,
+  readCI?: ReviewCIReader,
+): Promise<ReviewObservation> {
+  const target = await observeReviewTarget(admission, client, policy, retained, budget, discovered);
+  if (target.status !== 'open') return target;
+  return observeReviewCI(admission, client, target, budget, readCI);
 }

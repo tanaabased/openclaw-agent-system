@@ -6,7 +6,7 @@ publish a reply. Verify that another scan repeats none of the completed actions.
 
 ## What Belongs Here
 
-- Launch an independent review in the isolated Gateway, follow both inline findings and the threaded reply, and verify approval of the repaired revision in the original reviewer chat.
+- Launch an independent review in the isolated Gateway, follow both inline findings and the threaded reply, and verify approval of the repaired revision in the original reviewer chat. A second forced review pass preserves the original feedback receipt.
 - Preserve a real collaborator commit while pushing approved feedback to the same PR.
 
 - An initial question shown in chat and on GitHub, followed by an approved answer entering Work without rewriting the assessment or requiring another handoff.
@@ -313,6 +313,21 @@ openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$(jq -er .th
   any(.messages[]; .role == "assistant" and .stopReason == "stop" and .__openclaw.runId == $turn and
     (message | contains($answers[0].html_url) and contains($body)))'
 
+```
+
+```bash
+# should keep the reviewer feedback receipt on a repeated forced review pass
+cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
+number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
+job=github-review-request
+run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
+node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id"
+node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson number "$number" --slurpfile before "$TMPDIR/notification-reviewer-reply.json" '
+  $before[0][0] as $original |
+  [.[].records[] | select(.reviewAdmission.issue.number == $number)] as $records |
+  ($records | length) == 1 and $records[0].threadId == $original.threadId and
+  ($records[0].feedback.events | map({id, phase, runId: .turn.runId})) ==
+  ($original.events | map({id, phase, runId: .turn.runId}))'
 ```
 
 ## Cleanup

@@ -69,9 +69,12 @@ export function recordReviewRead(
   budget?: DiscoveryBudget,
   target?: string,
 ) {
-  if (budget && error instanceof DiscoveryPaused && error.read)
-    deferred.push({ target, ...error.read });
-  else obstacles.push(reviewDiscoveryFailure(error, fallback, budget, target));
+  if (budget && error instanceof DiscoveryPaused && error.read) {
+    const read = { target, ...error.read };
+    deferred.push(read);
+    return read;
+  }
+  obstacles.push(reviewDiscoveryFailure(error, fallback, budget, target));
 }
 
 export default async function discoverReviews(
