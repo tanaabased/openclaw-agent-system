@@ -16,7 +16,7 @@ import type { AgentManifest } from '../../../manifest/types.ts';
 import { assignmentClaimRoute } from './assignment-claim-source.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { announcementRecoveryAction } from '../delivery/delivery-announcement-recovery.ts';
-import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
+import DiscoveryBudget from '../../discovery-budget.ts';
 import discoveryCheckpoint from '../../discovery-checkpoint.ts';
 import dispatchContext from './dispatch-context.ts';
 import pendingAssignments, { issueKey } from './dispatch-pending.ts';
@@ -109,7 +109,7 @@ export default class OpenClawDispatchCoordinator {
     signal?: AbortSignal,
     observation?: IntakeObservation,
     selector?: GitHubNotificationItemSelector,
-    budget = new DiscoveryBudget(openClawCoordinatorDiscoveryMs, signal),
+    budget = new DiscoveryBudget(20000, signal),
   ) {
     signal?.throwIfAborted();
     const startedAt = budget.clock();

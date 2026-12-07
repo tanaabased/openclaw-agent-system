@@ -4,10 +4,24 @@ import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 describe('agent/openclaw manual dispatch discovery', () => {
   const fixture = openclawDispatchFixture({ discover: false });
 
-  it('should discover a fresh assignment and deliver assessment without a trigger scan', async () => {
+  it('should discover a slow assignment and deliver assessment without a trigger scan', async () => {
     const before = await fixture.fixtureIntake.inspect(fixture.manifest, fixture.root);
     assert.equal(before.records.length, 0);
-    const selected = await fixture.next();
+    const discover = fixture.fixture.client.discoverAssigned;
+    const realNow = Date.now;
+    let wall = realNow();
+    fixture.fixture.client.discoverAssigned = async (...args) => {
+      const result = await discover(...args);
+      wall += 21_000;
+      return result;
+    };
+    let selected: Awaited<ReturnType<typeof fixture.next>>;
+    Date.now = () => wall;
+    try {
+      selected = await fixture.next();
+    } finally {
+      Date.now = realNow;
+    }
     assert.equal((await fixture.prepare(selected)).status, 'session-created');
     assert.equal((await fixture.assess(selected.id)).status, 'assessment-pending');
     assert.equal(fixture.creates().length, 1);
