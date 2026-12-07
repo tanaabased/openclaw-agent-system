@@ -560,7 +560,7 @@ describe('agent/command-authority', () => {
       rootDir: join(root, 'authority'),
       async executeCommand(_command, _binding, signal, streams) {
         assert.ok(streams?.input);
-        signal.addEventListener('abort', cancelled.resolve, { once: true });
+        signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
         started.resolve();
         // Consume at the broker just as the process runner does.
         streams.input.on('error', () => undefined);
