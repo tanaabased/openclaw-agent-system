@@ -1,6 +1,8 @@
+import type { Readable } from 'node:stream';
+import { redactCommandOutput } from '../../api/command-output.ts';
 import AgentSystemToolError from '../../api/error.ts';
 import { managedCommandTimeoutMs } from '../../api/cli-budget.ts';
-import type { AgentSystemCliRunner } from '../../api/types.ts';
+import type { AgentSystemCliRunner, CommandOutput } from '../../api/types.ts';
 import type { DeclaredTools } from './config-schema.ts';
 import resolveDeclaredExecutable from './executable.ts';
 
@@ -27,6 +29,9 @@ export default async function runDeclaredTool(
     run: AgentSystemCliRunner;
     timeoutMs?: number;
     signal?: AbortSignal;
+    inheritStdio?: boolean;
+    stdinStream?: Readable;
+    writeOutput?: CommandOutput;
   },
 ) {
   const declaration =
@@ -59,15 +64,23 @@ export default async function runDeclaredTool(
     if (values[name]) sensitive.add(values[name]);
   }
   binding.signal?.throwIfAborted();
+  const output = binding.writeOutput
+    ? redactCommandOutput(binding.writeOutput, [...sensitive])
+    : undefined;
   const result = await binding.run({
     executable,
     argv: input.argv,
     cwd: binding.cwd,
     stdin: input.stdin,
+    inheritStdio: binding.inheritStdio,
+    stdinStream: binding.stdinStream,
+    ...(output ? { writeOutput: output.write } : {}),
     environment,
     signal: binding.signal,
     timeoutMs: binding.timeoutMs ?? managedCommandTimeoutMs,
   });
+  await output?.flush();
+  if (output) return { ...result, stdout: '', stderr: '' };
   const redact = (output: string) => {
     for (const value of sensitive) output = output.replaceAll(value, '[REDACTED]');
     return output;

@@ -152,7 +152,11 @@ export function rejectObviousSelfRemoval(input: GitHubToolInput, username?: stri
   }
 }
 
-async function readInput(path: string, cwd: string, stdin?: string): Promise<string> {
+export async function readAssignmentInput(
+  path: string,
+  cwd: string,
+  stdin?: string,
+): Promise<string> {
   if (path === '-') return stdin ?? assignmentInputError();
   try {
     const file = await open(resolve(cwd, path), constants.O_RDONLY | constants.O_NONBLOCK);
@@ -223,7 +227,7 @@ export interface AssignmentRequest {
 export default async function inspectAssignmentRequest(
   input: GitHubToolInput,
   cwd: string,
-  read = readInput,
+  read = readAssignmentInput,
 ): Promise<AssignmentRequest> {
   const unchanged = {
     request: { ...input, argv: [...input.argv] },

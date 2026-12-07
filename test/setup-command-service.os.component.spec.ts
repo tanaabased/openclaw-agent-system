@@ -51,7 +51,7 @@ describe('agent/setup-command-service', function () {
 
   before(async () => {
     childJavascript = join(projectDir, 'test', `.setup-command-child-${process.pid}.mjs`);
-    // Keep host-command.ts at its source URL because it locates the repository's bin directory.
+    // The fixture stays one directory below the root, just like api/host-command.ts.
     execFileSync(
       'bun',
       [
@@ -59,7 +59,6 @@ describe('agent/setup-command-service', function () {
         childFixture,
         '--target=node',
         '--packages=external',
-        '--external=*host-command.ts',
         `--outfile=${childJavascript}`,
       ],
       { cwd: projectDir, stdio: 'pipe' },
@@ -249,6 +248,23 @@ describe('agent/setup-command-service', function () {
       mode,
     });
   }
+
+  it('should exit a bound launcher while its caller leaves stdin open', async () => {
+    const check = `
+      const { spawn } = require('node:child_process');
+      const child = spawn('git', ['ls-files', '--cached', '-z'], {
+        stdio: ['pipe', 1, 2], env: { ...process.env, TEST_STREAM_COMMAND: '1' },
+      });
+      const deadline = setTimeout(() => { child.kill(); process.exitCode = 1; }, 3000);
+      child.once('exit', (code) => {
+        clearTimeout(deadline);
+        if (code !== 0 || child.stdin.writableEnded) process.exitCode = 1;
+        child.stdin.destroy();
+      });
+    `;
+    assert.equal((await run([process.execPath, '-e', check])).exitCode, 0);
+    assert.deepEqual(requests[0]?.argv, ['ls-files', '--cached', '-z']);
+  });
 
   it('should execute deterministic maintenance in its admitted owner through real descendant sockets', async () => {
     const calls: string[] = [];

@@ -71,6 +71,20 @@ jobs:
       - name: Pack prepared plugin
         id: pack
         uses: tanaabased/actions/npm-pack@v1
+      - name: Checkout Canon build fixture
+        uses: actions/checkout@v7
+        with:
+          repository: tanaabased/canon
+          ref: 7619c047fc8e2121d2a9d8ddc2684b729eb1e169
+          path: .temp/canon-stdio
+          persist-credentials: false
+      - name: Install Canon's Bun runtime
+        uses: tanaabased/actions/setup-bun@v1
+        with:
+          working-directory: .temp/canon-stdio
+      - name: Install locked Canon dependencies
+        working-directory: .temp/canon-stdio
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Run Leia-backed example
         shell: bash
         env:

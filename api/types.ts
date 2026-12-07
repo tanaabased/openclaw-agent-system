@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+
 import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
@@ -47,15 +49,20 @@ export interface AgentSystemCliResult {
   killed?: boolean;
 }
 
+export type CommandOutput = (stream: 'stdout' | 'stderr', chunk: Buffer) => Promise<void>;
+
 export interface AgentSystemCliRunRequest {
   argv: string[];
   cwd: string;
   environment: NodeJS.ProcessEnv;
   executable: string;
   excludedExecutableDirectories?: string[];
+  inheritStdio?: boolean;
   maxOutputBytes?: number;
   signal?: AbortSignal;
   stdin?: string;
+  stdinStream?: Readable;
+  writeOutput?: CommandOutput;
   timeoutMs: number;
 }
 
@@ -73,6 +80,9 @@ export interface AgentSystemToolScope {
   admittedWorkingDirectories?: readonly string[];
   agentId?: string;
   terminalColumns?: number;
+  inheritStdio?: boolean;
+  stdinStream?: Readable;
+  writeOutput?: CommandOutput;
   toolCallId?: string;
   toolContext?: OpenClawPluginToolContext;
   workspaceDir?: string;
@@ -201,6 +211,7 @@ export interface AgentSystemCliToolDefinition<
         /** Opaque process-local credential binding; never contains credential values. */
         credentialScope?: string;
         cwd: string;
+        stdinStream?: Readable;
         run(argv: string[], stdin?: string): Promise<AgentSystemCliResult>;
       },
     ): Promise<{ argv: string[]; stdin?: string }>;

@@ -1,3 +1,4 @@
+import type { CommandOutput } from '../api/types.ts';
 import type { Readable } from 'node:stream';
 
 import type AgentSystemToolRegistry from '../api/registry.ts';
@@ -22,6 +23,9 @@ export interface RunAgentSystemToolOptions {
   argv: string[];
   command: string;
   input?: Readable;
+  inheritStdio?: boolean;
+  writeOutput?: CommandOutput;
+  signal?: AbortSignal;
   output: CliOutput;
   setExitCode(code: number): void;
   terminalColumns?: number;
@@ -86,9 +90,14 @@ export default async function runAgentSystemTool(
         'An active agent command binding may not select another agent.',
       );
     }
+    const inheritStdio = options.inheritStdio && !binding;
+    const stream = inheritStdio ? undefined : options.writeOutput;
+    const input = (options.input as (Readable & { isTTY?: boolean }) | undefined)?.isTTY
+      ? undefined
+      : options.input;
     let stdin: string | undefined;
     try {
-      stdin = await readToolCommandStdin(options.input);
+      if (!stream && !inheritStdio) stdin = await readToolCommandStdin(options.input);
     } catch (error) {
       throw new AgentSystemToolError(
         error instanceof RangeError ? 'invalid_arguments' : 'execution_failed',
@@ -98,11 +107,14 @@ export default async function runAgentSystemTool(
       );
     }
     if (binding?.executeCommand) {
-      const result = await binding.executeCommand({
-        command: options.command,
-        argv: options.argv,
-        ...(stdin === undefined ? {} : { stdin }),
-      });
+      const result = await binding.executeCommand(
+        {
+          command: options.command,
+          argv: options.argv,
+          ...(stdin === undefined ? {} : { stdin }),
+        },
+        stream ? { input, output: stream, signal: options.signal } : undefined,
+      );
       if (result.stdout) options.output.writeStdout(result.stdout);
       if (result.stderr) options.output.writeStderr(result.stderr);
       if (result.exitCode !== 0) options.setExitCode(result.exitCode ?? 1);
@@ -125,11 +137,14 @@ export default async function runAgentSystemTool(
               source: 'command' as const,
               workspaceDir: options.workspaceDir,
             }),
+        ...(inheritStdio ? { inheritStdio: true, stdinStream: input } : {}),
+        ...(stream ? { stdinStream: input, writeOutput: stream } : {}),
         ...(options.terminalColumns === undefined
           ? {}
           : { terminalColumns: options.terminalColumns }),
       },
       stdin,
+      options.signal,
     );
     if (result.kind === 'semantic') {
       const serialized = JSON.stringify(result.output, undefined, 2);

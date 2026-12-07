@@ -7,6 +7,7 @@ then unbind without changing the workspace manifests.
 ## What Belongs Here
 
 - Packaged plugin installation and skill discovery, with explicit confirmation before persisting a workspace binding.
+- The installed Git launcher returns with stdin still open and supports Canon’s unchanged CI build.
 - Read-only inspection and installation of applicable setup, preserving the OpenClaw-owned boundary and converged installed identity.
 - Browser retry through one packaged `connect-op` process, followed by confirmed Secret Service readback.
 - Packaged hooks loading the bound workspace and approving runtime invocations while leaving unrelated commands to normal approval, including paths containing spaces; safe unbinding with manifest preservation.
@@ -438,6 +439,12 @@ workspace="$GITHUB_WORKSPACE/examples/codex-install/rebound"
 directory=$(dirname "$(agent-system binding inspect --json | jq -er .path)")/declared-bin
 env -u OP_SERVICE_ACCOUNT_TOKEN node "$GITHUB_WORKSPACE/examples/codex-install/declared-shell-fixture.mjs" "$directory" "$workspace" "$root/other-worktree"
 
+# should preserve terminal descriptors and signals through an installed declared tool
+root="$TMPDIR/agent-system-codex-install"
+export PATH="$root/user-bin:$PATH"
+directory=$(dirname "$(agent-system binding inspect --json | jq -er .path)")/declared-bin
+bun "$GITHUB_WORKSPACE/scripts/assert-terminal-tool-stdio.mjs" "$directory/probe-stdio"
+
 # should retry browser enrollment in one packaged connect process
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
@@ -497,4 +504,23 @@ agent-system install --non-interactive --json </dev/null | jq -e 'any(.outcomes[
 agent-system doctor --json > "$root/shim-doctor.json" || test "$?" = 1
 jq -e 'any(.findings[]; .code == "declared-shims-ready" and .status == "healthy")' "$root/shim-doctor.json"
 node "$fixture/contextual-shell-fixture.mjs" "$workspace" "$tree" "$outside"
+
+# should list tracked files through installed codex git while caller stdin stays open
+root="$TMPDIR/agent-system-codex-install"
+binding=$("$root/user-bin/agent-system" binding inspect --json | jq -er .path)
+directory=$(dirname "$binding")/declared-bin
+cd "$root/managed-project"
+git add -- agent.yaml
+node "$GITHUB_WORKSPACE/scripts/assert-open-git-stdin.mjs" "$directory/git" agent.yaml
+
+# should build unchanged canon using the same installed git shim
+root="$TMPDIR/agent-system-codex-install"
+binding=$("$root/user-bin/agent-system" binding inspect --json | jq -er .path)
+directory=$(dirname "$binding")/declared-bin
+cd "$GITHUB_WORKSPACE/.temp/canon-stdio"
+export PATH="$directory:$root/user-bin:$PATH"
+test "$(command -v git)" = "$directory/git"
+env -u OP_SERVICE_ACCOUNT_TOKEN bun run build:plugin
+test -f skills/javascript-cli-author/references/coding-stack-preferences.md
+test ! -L skills/javascript-cli-author/references/coding-stack-preferences.md
 ```

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -491,6 +492,107 @@ describe('agent/command-authority', () => {
     await authority.stop();
     await execution;
     assert.equal(disposed, true);
+  });
+
+  it('should stream stdout and stderr while input stays open and forward eof independently', async () => {
+    await authority.stop();
+    authority = new AgentCommandAuthority({
+      manifestService: {
+        async loadForAgentId() {
+          return loaded;
+        },
+      },
+      rootDir: join(root, 'authority'),
+      async executeCommand(command, binding, _signal, streams) {
+        assert.equal(command.command, 'git');
+        assert.equal(binding.agentId, 'data');
+        assert.ok(streams?.input);
+        for await (const chunk of streams.input) {
+          await streams.output('stdout', chunk);
+          await streams.output('stderr', Buffer.from('diagnostic'));
+        }
+        return { exitCode: 23, stdout: '', stderr: '' };
+      },
+    });
+    await authority.start();
+    const binding = await authority.resolve(authority.issue('data'), workspaceDir);
+    assert.ok(binding?.executeCommand);
+    const input = new PassThrough();
+    const diagnostic = Promise.withResolvers<void>();
+    const bytes = Buffer.from([97, 0, 255]);
+    const execution = binding.executeCommand(
+      { command: 'git', argv: [] },
+      {
+        input,
+        async output(stream, chunk) {
+          if (stream === 'stdout') assert.deepEqual(chunk, bytes);
+          else {
+            assert.deepEqual(chunk, Buffer.from('diagnostic'));
+            assert.equal(input.writableEnded, false);
+            diagnostic.resolve();
+          }
+        },
+      },
+    );
+    try {
+      input.write(bytes);
+      await Promise.race([
+        diagnostic.promise,
+        execution.then(() => assert.fail('exited before eof')),
+      ]);
+      input.end();
+      assert.equal((await execution).exitCode, 23);
+    } finally {
+      input.destroy();
+    }
+  });
+
+  it('should cancel a streamed command when the caller disconnects', async () => {
+    await authority.stop();
+    const started = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<void>();
+    authority = new AgentCommandAuthority({
+      manifestService: {
+        async loadForAgentId() {
+          return loaded;
+        },
+      },
+      rootDir: join(root, 'authority'),
+      async executeCommand(_command, _binding, signal, streams) {
+        assert.ok(streams?.input);
+        signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
+        started.resolve();
+        // Consume at the broker just as the process runner does.
+        streams.input.on('error', () => undefined);
+        streams.input.resume();
+        await cancelled.promise;
+        return { exitCode: null, stdout: '', stderr: '' };
+      },
+    });
+    await authority.start();
+    const binding = await authority.resolve(authority.issue('data'), workspaceDir);
+    assert.ok(binding?.executeCommand);
+    const controller = new AbortController();
+    const input = new PassThrough();
+    try {
+      const execution = assert.rejects(
+        binding.executeCommand(
+          { command: 'git', argv: [] },
+          {
+            input,
+            signal: controller.signal,
+            async output() {},
+          },
+        ),
+      );
+      await started.promise;
+      controller.abort();
+      await execution;
+      await cancelled.promise;
+    } finally {
+      controller.abort();
+      input.destroy();
+    }
   });
 
   it('should not expose tool execution on gateway binding-only authorities', async () => {

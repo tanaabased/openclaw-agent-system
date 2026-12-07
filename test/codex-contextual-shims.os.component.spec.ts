@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { buffer } from 'node:stream/consumers';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -178,6 +180,38 @@ esac`,
       ok(workspace, 'agent-system', ['tool', 'git', '--', '-C', host, ...name]),
       'Managed',
     );
+  });
+  it('lists tracked files while caller stdin is still open', async () => {
+    ok(workspace, 'git', ['init', '-q']);
+    await writeFile(join(workspace, 'tracked file'), 'fixture');
+    ok(workspace, 'git', ['add', 'tracked file']);
+    await configure();
+
+    const args = ['ls-files', '--cached', '-z'];
+    assert.equal(ok(workspace, 'git', args), 'tracked file\0');
+
+    const child = spawn('git', args, {
+      cwd: workspace,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const closed = once(child, 'close');
+    const output = buffer(child.stdout);
+    const errors = buffer(child.stderr);
+    const deadline = AbortSignal.timeout(3000);
+    try {
+      const [status, signal] = await once(child, 'exit', { signal: deadline }).catch((error) => {
+        if (!deadline.aborted) throw error;
+        assert.fail('managed git did not exit while its stdin pipe stayed open');
+      });
+      assert.equal(status, 0, String(await errors));
+      assert.equal(signal, null);
+      assert.deepEqual(await output, Buffer.from('tracked file\0'));
+    } finally {
+      child.stdin.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await Promise.allSettled([closed, output, errors]);
+    }
   });
   it('admits local google files only in a verified worktree or the bound workspace', async () => {
     const checkout = join(root, 'native-worktree');

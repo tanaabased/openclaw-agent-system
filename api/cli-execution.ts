@@ -1,3 +1,4 @@
+import { redactCommandOutput } from './command-output.ts';
 import type { Static, TSchema } from 'typebox';
 import { resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -261,6 +262,10 @@ export default async function executeAgentSystemCliTool<
           'execution_timed_out',
           'The managed command execution budget is exhausted.',
         );
+      const output =
+        !control && options.scope.writeOutput
+          ? redactCommandOutput(options.scope.writeOutput, secretValues)
+          : undefined;
       const result = await options.runCli({
         argv,
         cwd: childWorkingDirectory,
@@ -275,10 +280,16 @@ export default async function executeAgentSystemCliTool<
           ? {}
           : { maxOutputBytes: options.definition.runner.maxOutputBytes }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(!control && options.scope.inheritStdio ? { inheritStdio: true } : {}),
         ...(stdin === undefined ? {} : { stdin }),
+        ...(!control && stdin === undefined && options.scope.stdinStream
+          ? { stdinStream: options.scope.stdinStream }
+          : {}),
+        ...(output ? { writeOutput: output.write } : {}),
         timeoutMs: control ? Math.min(metadataCommandTimeoutMs, remaining) : remaining,
       });
-      throwIfCancelled();
+      await output?.flush();
+      if (control || !options.scope.inheritStdio) throwIfCancelled();
       if (control && !result.timedOut && !cliOutputComplete(result))
         throw new AgentSystemToolError(
           'execution_failed',
@@ -313,6 +324,7 @@ export default async function executeAgentSystemCliTool<
             .update(JSON.stringify([agentId, workspaceDir, secretValues]))
             .digest('hex'),
           cwd: childWorkingDirectory,
+          ...(options.scope.stdinStream ? { stdinStream: options.scope.stdinStream } : {}),
           async run(argv, stdin) {
             const result = sanitize(await runRequest(argv, stdin, true));
             if (result.timedOut) {
@@ -361,7 +373,13 @@ export default async function executeAgentSystemCliTool<
     }
     const output = options.definition.tool.normalize(commandResult, resolvedConfiguration);
     await disposeResources();
-    return { commandResult, kind: 'cli', output };
+    return {
+      commandResult: options.scope.writeOutput
+        ? { ...commandResult, stdout: '', stderr: '' }
+        : commandResult,
+      kind: 'cli',
+      output,
+    };
   } catch (error) {
     await disposeResources();
     throw error;

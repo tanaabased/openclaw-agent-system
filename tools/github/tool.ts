@@ -6,7 +6,8 @@ import type { AgentSystemCliResult } from '../../api/types.ts';
 import type { GitHubManifestConfiguration } from '../../manifest/github-schema.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import prepareGitHubAssignmentRequest from './assignment-guard.ts';
-import { rejectObviousSelfRemoval } from './assignment-request.ts';
+import readToolCommandStdin from '../../api/read-command-stdin.ts';
+import { readAssignmentInput, rejectObviousSelfRemoval } from './assignment-request.ts';
 import type GitHubConfigStore from './config-store.ts';
 import { resolveGitHubCliConfiguration, type GitHubCliConfiguration } from './config-schema.ts';
 import {
@@ -163,6 +164,19 @@ export function createGitHubTool(dependencies: GitHubToolDependencies) {
           : undefined;
         return prepareGitHubAssignmentRequest(input, configuration.username, {
           ...scope,
+          ...(scope.stdinStream
+            ? {
+                async readInput(path: string, cwd: string, stdin?: string) {
+                  return readAssignmentInput(
+                    path,
+                    cwd,
+                    path === '-' && stdin === undefined
+                      ? await readToolCommandStdin(scope.stdinStream)
+                      : stdin,
+                  );
+                },
+              }
+            : {}),
           async identity() {
             let pending = key ? identities.get(key) : undefined;
             if (!pending) {
