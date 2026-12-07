@@ -1,7 +1,7 @@
 import { builtinCommand } from '../agent/lifecycle/codex-command-tools.ts';
 import runCodexBuiltin from './codex-builtin-command.ts';
 import AgentSystemToolError from '../api/error.ts';
-import readToolCommandStdin from '../api/read-command-stdin.ts';
+import { writeCommandChunk } from '../api/command-output.ts';
 import runCodexDeclaredTool from '../tools/declared/codex.ts';
 import { doctorStatus } from '../core/lifecycle-presentation.ts';
 import { fileURLToPath } from 'node:url';
@@ -184,7 +184,15 @@ export default async function runCodexOperator(pluginData: string, args: string[
     const contextual = !!tool.opts().contextualShim;
     const result = await withCodexSetupSignal(async (signal) => {
       if (id && builtinCommand(id))
-        return runCodexBuiltin(pluginData, id, argv, process.stdin, signal);
+        return runCodexBuiltin(
+          pluginData,
+          id,
+          argv,
+          process.stdin,
+          signal,
+          {},
+          view.json ? undefined : (stream, chunk) => writeCommandChunk(process[stream], chunk),
+        );
       if (contextual)
         throw new AgentSystemToolError(
           'invalid_arguments',
@@ -192,8 +200,15 @@ export default async function runCodexOperator(pluginData: string, args: string[
         );
       return runCodexDeclaredTool(
         pluginData,
-        { id: id!, argv, stdin: await readToolCommandStdin(process.stdin) },
+        { id: id!, argv },
         signal,
+        {},
+        {
+          input: process.stdin.isTTY ? undefined : process.stdin,
+          output: view.json
+            ? undefined
+            : (stream, chunk) => writeCommandChunk(process[stream], chunk),
+        },
       );
     });
     if (view.json) writeCliJson(view.output, result);

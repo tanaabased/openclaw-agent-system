@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 
 import runCodexSetupProcess from '../agent/codex-process-runner.ts';
 
@@ -46,6 +47,46 @@ describe('agent/codex-process-runner', () => {
       }
     });
   }
+
+  it('should receive input while the caller keeps the pipe open', async () => {
+    const stdinStream = new PassThrough();
+    try {
+      const result = runCodexSetupProcess(
+        [
+          process.execPath,
+          '-e',
+          'process.stdin.once("data", (chunk) => process.stdout.write(chunk, () => process.exit(23)))',
+        ],
+        options({ stdinStream }),
+      );
+      stdinStream.write('input');
+      const completed = await result;
+      assert.equal(completed.termination, 'exit');
+      assert.equal(completed.code, 23);
+      assert.equal(completed.stdout, 'input');
+      assert.equal(stdinStream.writableEnded, false);
+      assert.equal(stdinStream.listenerCount('data'), 0);
+    } finally {
+      stdinStream.destroy();
+    }
+  });
+
+  it('should forward caller eof and keep the child exit status', async () => {
+    const stdinStream = new PassThrough();
+    const result = runCodexSetupProcess(
+      [
+        process.execPath,
+        '-e',
+        'process.stdin.pipe(process.stdout); process.stdin.on("end", () => { process.exitCode = 17; })',
+      ],
+      options({ stdinStream }),
+    );
+    stdinStream.write('first');
+    stdinStream.end('end');
+    const completed = await result;
+    assert.equal(completed.code, 17);
+    assert.equal(completed.stdout, 'firstend');
+  });
 
   it('should preserve exit status while bounding captured output', async () => {
     const result = await runCodexSetupProcess(

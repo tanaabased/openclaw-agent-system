@@ -79,6 +79,8 @@ export default function createToolCliRunner(
       cwd: request.cwd,
       env: request.environment,
       input: request.stdin ?? '',
+      ...(request.writeOutput === undefined ? {} : { writeOutput: request.writeOutput }),
+      ...(request.stdinStream === undefined ? {} : { stdinStream: request.stdinStream }),
       killGraceMs: commandTerminationGraceMs,
       killProcessTree: true,
       ...(request.maxOutputBytes === undefined ? {} : { maxOutputBytes: request.maxOutputBytes }),

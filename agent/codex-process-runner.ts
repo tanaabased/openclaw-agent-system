@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
 
 import signalProcessTree from '../utils/signal-process-tree.ts';
 import type {
@@ -116,10 +117,24 @@ const runCodexSetupProcess: SetupProcessRunner = async (argv, options) =>
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    const failInput = (error: Error) => {
+      inputError = error;
+      stop('signal');
+    };
+    let inputError: Error | undefined;
+    const detachInput = () => {
+      options.stdinStream?.unpipe(child.stdin);
+      options.stdinStream?.removeListener('error', failInput);
+    };
+    child.once('exit', detachInput);
+    child.stdin.once('close', detachInput);
+
     const stop = (reason: 'signal' | 'timeout') => {
       // Descendants can keep inherited pipes open after the direct child exits.
       if (settled || termination !== 'exit') return;
       termination = reason;
+      detachInput();
+      child.stdin.destroy();
       signalProcessTree(child, 'SIGTERM');
       forceTimer = setTimeout(() => signalProcessTree(child, 'SIGKILL'), options.killGraceMs);
       forceTimer.unref();
@@ -129,8 +144,22 @@ const runCodexSetupProcess: SetupProcessRunner = async (argv, options) =>
     const abort = () => stop('signal');
     options.signal?.addEventListener('abort', abort, { once: true });
 
-    child.stdout.on('data', (chunk: Buffer) => capture(stdout, chunk, options, chunks));
-    child.stderr.on('data', (chunk: Buffer) => capture(stderr, chunk, options, chunks));
+    let outputError: unknown;
+    async function consume(source: Readable, stream: 'stdout' | 'stderr', state: CaptureState) {
+      try {
+        for await (const chunk of source) {
+          capture(state, chunk, options, chunks);
+          await options.writeOutput?.(stream, chunk);
+        }
+      } catch (error) {
+        outputError = error;
+        stop('signal');
+      }
+    }
+    const outputDone = Promise.all([
+      consume(child.stdout, 'stdout', stdout),
+      consume(child.stderr, 'stderr', stderr),
+    ]);
     child.stdin.on('error', () => undefined);
     child.on('error', (error) => {
       if (settled) return;
@@ -138,14 +167,20 @@ const runCodexSetupProcess: SetupProcessRunner = async (argv, options) =>
       clearTimeout(timeout);
       if (forceTimer) clearTimeout(forceTimer);
       options.signal?.removeEventListener('abort', abort);
+      detachInput();
       reject(error);
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
+      await outputDone;
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       if (forceTimer) clearTimeout(forceTimer);
       options.signal?.removeEventListener('abort', abort);
+      if (inputError || outputError) {
+        reject(inputError ?? outputError);
+        return;
+      }
       resolve({
         code: termination === 'exit' ? code : null,
         killed: termination !== 'exit',
@@ -158,8 +193,11 @@ const runCodexSetupProcess: SetupProcessRunner = async (argv, options) =>
       });
     });
 
-    child.stdin.end(options.input);
     if (options.signal?.aborted) abort();
+    else if (options.stdinStream) {
+      options.stdinStream.once('error', failInput);
+      options.stdinStream.pipe(child.stdin);
+    } else child.stdin.end(options.input);
   });
 
 export default runCodexSetupProcess;

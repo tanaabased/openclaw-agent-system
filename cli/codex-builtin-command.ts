@@ -1,9 +1,9 @@
 import { realpath } from 'node:fs/promises';
+import type { CommandOutput } from '../api/types.ts';
 import type { Readable } from 'node:stream';
 
 import AgentSystemToolError from '../api/error.ts';
 import { parseGoogleCommand } from '../tools/google/command.ts';
-import readToolCommandStdin from '../api/read-command-stdin.ts';
 import { codexCommandScope } from '../agent/identity/codex-command-scope.ts';
 import {
   codexBindingSnapshot,
@@ -18,6 +18,7 @@ export default async function runCodexBuiltin(
   input: Readable,
   signal: AbortSignal,
   dependencies: CodexSetupDependencies = {},
+  writeOutput?: CommandOutput,
 ) {
   const selected = await codexBindingSnapshot(pluginData, dependencies.inspectBinding);
   // Git resolves chained leading -C arguments relative to each preceding directory.
@@ -60,8 +61,10 @@ export default async function runCodexBuiltin(
       inheritedWorkingDirectory: cwd,
       admittedWorkingDirectories: fileScope?.root ? [fileScope.root] : [],
       configurationMode: 'inspect',
+      ...(writeOutput ? { writeOutput } : {}),
+      ...((input as Readable & { isTTY?: boolean }).isTTY === true ? {} : { stdinStream: input }),
     },
-    await readToolCommandStdin(input),
+    undefined,
     signal,
   );
   if (result.kind !== 'cli') throw new Error('expected a command result');

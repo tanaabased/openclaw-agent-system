@@ -18,6 +18,8 @@ import credentialsCache, { type OpCacheGatewayRequest } from './credentials-cach
 import doctorAgentSystem from './doctor.ts';
 import instanceCommand from './instance.ts';
 import type AssignmentClaimStore from '../agent/tasks/dispatch/assignment-claim-store.ts';
+import { writeCommandChunk } from '../api/command-output.ts';
+import { withCodexSetupSignal as withCommandSignal } from '../agent/lifecycle/codex-setup.ts';
 import runAgentSystemTool from './tool.ts';
 import setCredentialsAgentSystem from './credentials-set.ts';
 import unsetCredentialsAgentSystem from './credentials-unset.ts';
@@ -565,36 +567,45 @@ export default function registerAgentSystemCli(
         setExitCode(1);
         return;
       }
-      await runAgentSystemTool({
-        invocationMode: shim ?? 'operator',
-        manifestService: options.manifestService,
-        ...(commandAuthority
-          ? {
-              resolveCommandContext: (environment, workspaceDir) =>
-                commandAuthority.classify(environment, workspaceDir),
-            }
-          : {}),
-        ...(typeof agentId === 'string' ? { agentId } : {}),
-        argv: Array.isArray(args) ? args.map(String) : [],
-        command: String(command),
-        ...(options.input ? { input: options.input } : {}),
-        output,
-        ...(commandAuthority
-          ? {
-              resolveCommandBinding: (
-                environment: Readonly<NodeJS.ProcessEnv>,
-                workspaceDir: string,
-              ) => commandAuthority.resolve(environment, workspaceDir),
-            }
-          : {}),
-        setExitCode,
-        ...(process.stdout.isTTY && process.stdout.columns > 0
-          ? { terminalColumns: process.stdout.columns }
-          : {}),
-        toolRegistry: options.toolRegistry,
-        toolRuntime: options.toolRuntime,
-        workspaceDir: cwd(),
-      });
+      await withCommandSignal((signal) =>
+        runAgentSystemTool({
+          signal,
+          invocationMode: shim ?? 'operator',
+          manifestService: options.manifestService,
+          ...(commandAuthority
+            ? {
+                resolveCommandContext: (environment, workspaceDir) =>
+                  commandAuthority.classify(environment, workspaceDir),
+              }
+            : {}),
+          ...(typeof agentId === 'string' ? { agentId } : {}),
+          argv: Array.isArray(args) ? args.map(String) : [],
+          command: String(command),
+          ...(options.input ? { input: options.input } : {}),
+          ...(!options.output || options.output === defaultCliOutput
+            ? {
+                writeOutput: (stream: 'stdout' | 'stderr', chunk: Buffer) =>
+                  writeCommandChunk(process[stream], chunk),
+              }
+            : {}),
+          output,
+          ...(commandAuthority
+            ? {
+                resolveCommandBinding: (
+                  environment: Readonly<NodeJS.ProcessEnv>,
+                  workspaceDir: string,
+                ) => commandAuthority.resolve(environment, workspaceDir),
+              }
+            : {}),
+          setExitCode,
+          ...(process.stdout.isTTY && process.stdout.columns > 0
+            ? { terminalColumns: process.stdout.columns }
+            : {}),
+          toolRegistry: options.toolRegistry,
+          toolRuntime: options.toolRuntime,
+          workspaceDir: cwd(),
+        }),
+      );
     });
   const credentials = agentSystem
     .command('credentials')

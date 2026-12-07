@@ -124,6 +124,7 @@ import registerAgentSystemHooks from './register-hooks.ts';
 import { declaredTool } from '../tools/declared/tool.ts';
 import AgentSystemToolRegistry from '../api/registry.ts';
 import AgentSystemToolRuntime from '../api/runtime.ts';
+import runStreamingProcess from '../agent/codex-process-runner.ts';
 import createToolCliRunner from '../api/cli-runner.ts';
 import createToolAccessLifecycleContribution from '../api/access-lifecycle.ts';
 import createAgentToolAccessGrants from '../api/tool-access-grants.ts';
@@ -294,7 +295,9 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     },
   };
   const runCli = createToolCliRunner((argv, options) =>
-    api.runtime.system.runCommandWithTimeout(argv, options),
+    options.stdinStream || options.writeOutput
+      ? runStreamingProcess(argv, options)
+      : api.runtime.system.runCommandWithTimeout(argv, options),
   );
   const capabilityDependencies = {
     runCli,

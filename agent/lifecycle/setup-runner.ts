@@ -1,8 +1,10 @@
 import { cliSetupDebugOutput, setupDebugEnabled } from '../../core/cli-debug.ts';
 import { access, lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import type { Readable } from 'node:stream';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import type { CommandOutput } from '../../api/types.ts';
 import { commandTerminationGraceMs } from '../../api/cli-budget.ts';
 import { resolveToolExecutable } from '../../api/cli-runner.ts';
 import type { AgentSetupCommand, AgentSetupShell } from '../../manifest/setup-schema.ts';
@@ -65,6 +67,8 @@ export interface SetupProcessOptions {
   cwd: string;
   env: Readonly<NodeJS.ProcessEnv>;
   input: string;
+  stdinStream?: Readable;
+  writeOutput?: CommandOutput;
   killGraceMs: number;
   killProcessTree: boolean;
   maxCombinedOutputBytes?: number;

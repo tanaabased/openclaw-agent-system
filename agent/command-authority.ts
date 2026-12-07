@@ -1,3 +1,13 @@
+import {
+  frameBytes,
+  frameType,
+  readCommandInput,
+  receiveFrames,
+  sendBytes,
+  sendCommandInput,
+  sendFrame,
+  type CommandStreams,
+} from './command-stream.ts';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { chmod, lstat, mkdir, realpath, unlink } from 'node:fs/promises';
@@ -58,6 +68,7 @@ interface AuthorityRequest {
   capability: string;
   cwd: string;
   command?: AgentBoundCommand;
+  streaming?: true;
 }
 
 export interface AgentBoundCommand {
@@ -94,7 +105,10 @@ export interface AgentCommandBinding {
   agentId: string;
   workingDirectory: string;
   setupMode?: 'check' | 'apply';
-  executeCommand?(command: AgentBoundCommand): Promise<AgentBoundCommandResult>;
+  executeCommand?(
+    command: AgentBoundCommand,
+    streams?: CommandStreams,
+  ): Promise<AgentBoundCommandResult>;
 }
 
 export type AgentCommandContext =
@@ -115,6 +129,7 @@ export interface AgentCommandAuthorityDependencies {
     command: AgentBoundCommand,
     binding: AgentCommandBinding,
     signal: AbortSignal,
+    streams?: CommandStreams,
   ): Promise<AgentBoundCommandResult>;
 }
 
@@ -143,7 +158,11 @@ function isRequest(value: unknown): value is AuthorityRequest {
     request.cwd.length <= 4_096 &&
     !request.cwd.includes('\0') &&
     isAbsolute(request.cwd) &&
-    (request.command === undefined || isCommand(request.command))
+    (request.command === undefined || isCommand(request.command)) &&
+    (request.streaming === undefined ||
+      (request.streaming === true &&
+        request.command !== undefined &&
+        request.command.stdin === undefined))
   );
 }
 
@@ -208,7 +227,7 @@ async function readSocketMessage(
   maximumBytes = maximumMessageBytes,
 ): Promise<string> {
   return new Promise<string>((resolveMessage, rejectMessage) => {
-    let source = '';
+    let source = Buffer.alloc(0);
     let settled = false;
     const cleanup = () => {
       socket.off('close', onClose);
@@ -225,25 +244,26 @@ async function readSocketMessage(
     const onClose = () =>
       rejectOnce(new Error('The Agent System command-authority connection closed early.'));
     const onData = (chunk: string | Buffer) => {
-      source += String(chunk);
-      if (Buffer.byteLength(source) > maximumBytes) {
+      source = Buffer.concat([source, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+      if (source.length > maximumBytes) {
         rejectOnce(new Error('The Agent System command-authority message is too large.'));
         return;
       }
-      const newline = source.indexOf('\n');
+      const newline = source.indexOf(10);
       if (newline < 0 || settled) return;
       settled = true;
       cleanup();
-      resolveMessage(source.slice(0, newline));
+      socket.pause();
+      resolveMessage(source.subarray(0, newline).toString('utf8'));
     };
     const onEnd = () =>
       rejectOnce(new Error('The Agent System command-authority message is incomplete.'));
     const onError = (error: Error) => rejectOnce(error);
-    socket.setEncoding('utf8');
     socket.on('close', onClose);
     socket.on('data', onData);
     socket.on('end', onEnd);
     socket.on('error', onError);
+    socket.resume();
   });
 }
 
@@ -434,8 +454,8 @@ export default class AgentCommandAuthority {
           ...(response.setupMode === undefined ? {} : { setupMode: response.setupMode }),
           ...(response.executesCommands === true
             ? {
-                executeCommand: (command: AgentBoundCommand) =>
-                  this.#runCommand(socketPath, capability, cwd, command),
+                executeCommand: (command: AgentBoundCommand, streams?: CommandStreams) =>
+                  this.#runCommand(socketPath, capability, cwd, command, streams),
               }
             : {}),
         },
@@ -459,16 +479,45 @@ export default class AgentCommandAuthority {
     capability: string,
     cwd: string,
     command: AgentBoundCommand,
+    streams?: CommandStreams,
   ): Promise<AgentBoundCommandResult> {
-    const request = JSON.stringify({ capability, cwd, command });
+    const request = JSON.stringify({
+      capability,
+      cwd,
+      command,
+      ...(streams ? { streaming: true } : {}),
+    });
     if (!isCommand(command) || Buffer.byteLength(request) > maximumCommandMessageBytes)
       throw this.#unresolved();
     const socket = createConnection(socketPath);
     // The issuing setup scope owns the shorter execution deadline and closes this socket on expiry.
     socket.setTimeout(3_601_000, () => socket.destroy());
+    let detachInput: (() => void) | undefined;
+    const abort = () => socket.destroy();
+    streams?.signal?.addEventListener('abort', abort, { once: true });
     try {
-      await once(socket, 'connect');
+      streams?.signal?.throwIfAborted();
+      await once(socket, 'connect', { signal: streams?.signal });
       socket.write(`${request}\n`);
+      if (streams) {
+        const frames = receiveFrames(socket);
+        if (frameType((await frames.next()).value) !== 'ready') throw this.#unresolved();
+        detachInput = sendCommandInput(socket, streams.input);
+        for await (const frame of frames) {
+          const type = frameType(frame);
+          if (type === 'stdout' || type === 'stderr') await streams.output(type, frameBytes(frame));
+          else if (
+            type === 'result' &&
+            frame &&
+            typeof frame === 'object' &&
+            'result' in frame &&
+            isCommandResult(frame.result)
+          )
+            return frame.result;
+          else throw this.#unresolved();
+        }
+        throw this.#unresolved();
+      }
       const response: unknown = JSON.parse(
         await readSocketMessage(socket, maximumCommandMessageBytes),
       );
@@ -480,6 +529,8 @@ export default class AgentCommandAuthority {
         'The bound Agent System command could not complete.',
       );
     } finally {
+      streams?.signal?.removeEventListener('abort', abort);
+      detachInput?.();
       socket.destroy();
     }
   }
@@ -520,8 +571,10 @@ export default class AgentCommandAuthority {
       const controller = new AbortController();
       const abort = () => controller.abort();
       socket.once('close', abort);
-      const completion = Promise.resolve().then(() =>
-        this.#executeCommand!(
+      const input = parsed.streaming ? readCommandInput(socket) : undefined;
+      const completion = Promise.resolve().then(async () => {
+        if (input) await sendFrame(socket, { type: 'ready' });
+        return this.#executeCommand!(
           parsed.command!,
           {
             agentId: response.agentId,
@@ -529,16 +582,23 @@ export default class AgentCommandAuthority {
             admittedWorkingDirectories: response.admittedWorkingDirectories,
           },
           controller.signal,
-        ),
-      );
+          input
+            ? { input, output: (stream, bytes) => sendBytes(socket, stream, bytes) }
+            : undefined,
+        );
+      });
       this.#executions.set(socket, { controller, completion });
       try {
         const result = await completion;
         const serialized = JSON.stringify(result);
         if (!isCommandResult(result) || Buffer.byteLength(serialized) > maximumCommandMessageBytes)
           throw this.#unresolved();
-        socket.end(`${serialized}\n`);
+        if (input) {
+          await sendFrame(socket, { type: 'result', result });
+          socket.end();
+        } else socket.end(`${serialized}\n`);
       } finally {
+        input?.destroy();
         socket.off('close', abort);
         this.#executions.delete(socket);
       }

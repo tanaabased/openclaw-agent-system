@@ -7,6 +7,7 @@ then unbind without changing the workspace manifests.
 ## What Belongs Here
 
 - Packaged plugin installation and skill discovery, with explicit confirmation before persisting a workspace binding.
+- The installed Git launcher returns with stdin still open and supports Canon’s unchanged CI build.
 - Read-only inspection and installation of applicable setup, preserving the OpenClaw-owned boundary and converged installed identity.
 - Browser retry through one packaged `connect-op` process, followed by confirmed Secret Service readback.
 - Packaged hooks loading the bound workspace and approving runtime invocations while leaving unrelated commands to normal approval, including paths containing spaces; safe unbinding with manifest preservation.
@@ -497,4 +498,17 @@ agent-system install --non-interactive --json </dev/null | jq -e 'any(.outcomes[
 agent-system doctor --json > "$root/shim-doctor.json" || test "$?" = 1
 jq -e 'any(.findings[]; .code == "declared-shims-ready" and .status == "healthy")' "$root/shim-doctor.json"
 node "$fixture/contextual-shell-fixture.mjs" "$workspace" "$tree" "$outside"
+
+# should list tracked files through installed codex git while caller stdin stays open
+cd "$workspace"
+git add agent.yaml
+node "$GITHUB_WORKSPACE/scripts/assert-open-git-stdin.mjs" "$directory/git" agent.yaml
+
+# should build unchanged canon using the same installed git shim
+cd "$GITHUB_WORKSPACE/.temp/canon-stdio"
+export PATH="$directory:$PATH"
+test "$(command -v git)" = "$directory/git"
+env -u OP_SERVICE_ACCOUNT_TOKEN bun run build:plugin
+test -f skills/javascript-cli-author/references/coding-stack-preferences.md
+test ! -L skills/javascript-cli-author/references/coding-stack-preferences.md
 ```

@@ -1,3 +1,4 @@
+import type { CommandStreams } from '../../agent/command-stream.ts';
 import { delimiter, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +21,7 @@ export default async function runCodexDeclaredTool(
   input: DeclaredInvocation,
   signal?: AbortSignal,
   dependencies: CodexSetupDependencies = {},
+  streams?: Partial<CommandStreams>,
 ) {
   const selected = await codexBindingSnapshot(pluginData, dependencies.inspectBinding);
   const manifest = selected.manifest.manifest;
@@ -39,6 +41,8 @@ export default async function runCodexDeclaredTool(
       );
   }
   return runDeclaredTool(input, {
+    stdinStream: streams?.input,
+    writeOutput: streams?.output,
     declarations: manifest.tools ?? {},
     workspace: selected.workspaceDir,
     cwd,
@@ -75,6 +79,8 @@ export default async function runCodexDeclaredTool(
           env: request.environment,
           cwd,
           input: request.stdin ?? '',
+          stdinStream: request.stdinStream,
+          writeOutput: request.writeOutput,
           signal,
           killGraceMs: commandTerminationGraceMs,
           killProcessTree: true,
