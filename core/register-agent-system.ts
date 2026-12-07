@@ -295,7 +295,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     },
   };
   const runCli = createToolCliRunner((argv, options) =>
-    options.stdinStream || options.writeOutput
+    options.inheritStdio || options.stdinStream || options.writeOutput
       ? runStreamingProcess(argv, options)
       : api.runtime.system.runCommandWithTimeout(argv, options),
   );

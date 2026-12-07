@@ -48,6 +48,31 @@ describe('agent/codex-process-runner', () => {
     });
   }
 
+  it('should cancel even when the output receiver stops draining', async () => {
+    const controller = new AbortController();
+    const writing = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const result = runCodexSetupProcess(
+      [process.execPath, '-e', 'process.stdout.write("ready"); setInterval(() => {}, 1000)'],
+      options({
+        signal: controller.signal,
+        writeOutput() {
+          writing.resolve();
+          return pending.promise;
+        },
+      }),
+    );
+    await writing.promise;
+    controller.abort();
+    try {
+      const completed = await result;
+      assert.equal(completed.termination, 'signal');
+      assert.equal(completed.stdout, 'ready');
+    } finally {
+      pending.resolve();
+    }
+  });
+
   it('should receive input while the caller keeps the pipe open', async () => {
     const stdinStream = new PassThrough();
     try {

@@ -57,6 +57,7 @@ export interface AgentSystemCliRunRequest {
   environment: NodeJS.ProcessEnv;
   executable: string;
   excludedExecutableDirectories?: string[];
+  inheritStdio?: boolean;
   maxOutputBytes?: number;
   signal?: AbortSignal;
   stdin?: string;
@@ -79,6 +80,7 @@ export interface AgentSystemToolScope {
   admittedWorkingDirectories?: readonly string[];
   agentId?: string;
   terminalColumns?: number;
+  inheritStdio?: boolean;
   stdinStream?: Readable;
   writeOutput?: CommandOutput;
   toolCallId?: string;

@@ -52,6 +52,10 @@ cd "$GITHUB_WORKSPACE/examples/openclaw-tools"
 plugin_dir=$(openclaw plugins inspect agent-system --json | jq -er '.plugin.rootDir')
 node "$GITHUB_WORKSPACE/scripts/assert-open-git-stdin.mjs" "$plugin_dir/bin/git" agent.yaml
 
+# should preserve terminal descriptors and signals through a declared tool
+cd "$GITHUB_WORKSPACE/examples/openclaw-tools"
+bun "$GITHUB_WORKSPACE/scripts/assert-terminal-tool-stdio.mjs" openclaw agent-system tool probe-stdio --
+
 # should explain public command configuration rejection without echoing input
 cd "$GITHUB_WORKSPACE/examples/openclaw-tools"
 if output=$(openclaw agent-system tool git -- config user.name private-argument-sentinel 2>&1); then exit 1; fi

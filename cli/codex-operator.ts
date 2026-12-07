@@ -1,7 +1,6 @@
 import { builtinCommand } from '../agent/lifecycle/codex-command-tools.ts';
 import runCodexBuiltin from './codex-builtin-command.ts';
 import AgentSystemToolError from '../api/error.ts';
-import { writeCommandChunk } from '../api/command-output.ts';
 import runCodexDeclaredTool from '../tools/declared/codex.ts';
 import { doctorStatus } from '../core/lifecycle-presentation.ts';
 import { fileURLToPath } from 'node:url';
@@ -191,7 +190,8 @@ export default async function runCodexOperator(pluginData: string, args: string[
           process.stdin,
           signal,
           {},
-          view.json ? undefined : (stream, chunk) => writeCommandChunk(process[stream], chunk),
+          undefined,
+          !view.json,
         );
       if (contextual)
         throw new AgentSystemToolError(
@@ -205,9 +205,7 @@ export default async function runCodexOperator(pluginData: string, args: string[
         {},
         {
           input: process.stdin.isTTY ? undefined : process.stdin,
-          output: view.json
-            ? undefined
-            : (stream, chunk) => writeCommandChunk(process[stream], chunk),
+          inheritStdio: !view.json,
         },
       );
     });

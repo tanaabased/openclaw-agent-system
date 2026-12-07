@@ -584,6 +584,7 @@ export default function registerAgentSystemCli(
           ...(options.input ? { input: options.input } : {}),
           ...(!options.output || options.output === defaultCliOutput
             ? {
+                inheritStdio: true,
                 writeOutput: (stream: 'stdout' | 'stderr', chunk: Buffer) =>
                   writeCommandChunk(process[stream], chunk),
               }

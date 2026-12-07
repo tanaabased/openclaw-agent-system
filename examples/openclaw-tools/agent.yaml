@@ -11,6 +11,9 @@ environment:
   required:
     - GH_TOKEN_TANAABOT
 
+tools:
+  probe-stdio: { executable: node, environment: [] }
+
 git: {}
 
 github:

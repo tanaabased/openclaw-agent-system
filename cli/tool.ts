@@ -23,6 +23,7 @@ export interface RunAgentSystemToolOptions {
   argv: string[];
   command: string;
   input?: Readable;
+  inheritStdio?: boolean;
   writeOutput?: CommandOutput;
   signal?: AbortSignal;
   output: CliOutput;
@@ -89,13 +90,14 @@ export default async function runAgentSystemTool(
         'An active agent command binding may not select another agent.',
       );
     }
-    const stream = options.writeOutput;
+    const inheritStdio = options.inheritStdio && !binding;
+    const stream = inheritStdio ? undefined : options.writeOutput;
     const input = (options.input as (Readable & { isTTY?: boolean }) | undefined)?.isTTY
       ? undefined
       : options.input;
     let stdin: string | undefined;
     try {
-      if (!stream) stdin = await readToolCommandStdin(options.input);
+      if (!stream && !inheritStdio) stdin = await readToolCommandStdin(options.input);
     } catch (error) {
       throw new AgentSystemToolError(
         error instanceof RangeError ? 'invalid_arguments' : 'execution_failed',
@@ -135,6 +137,7 @@ export default async function runAgentSystemTool(
               source: 'command' as const,
               workspaceDir: options.workspaceDir,
             }),
+        ...(inheritStdio ? { inheritStdio: true, stdinStream: input } : {}),
         ...(stream ? { stdinStream: input, writeOutput: stream } : {}),
         ...(options.terminalColumns === undefined
           ? {}

@@ -29,6 +29,7 @@ export default async function runDeclaredTool(
     run: AgentSystemCliRunner;
     timeoutMs?: number;
     signal?: AbortSignal;
+    inheritStdio?: boolean;
     stdinStream?: Readable;
     writeOutput?: CommandOutput;
   },
@@ -71,6 +72,7 @@ export default async function runDeclaredTool(
     argv: input.argv,
     cwd: binding.cwd,
     stdin: input.stdin,
+    inheritStdio: binding.inheritStdio,
     stdinStream: binding.stdinStream,
     ...(output ? { writeOutput: output.write } : {}),
     environment,

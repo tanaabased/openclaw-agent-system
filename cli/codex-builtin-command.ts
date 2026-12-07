@@ -19,6 +19,7 @@ export default async function runCodexBuiltin(
   signal: AbortSignal,
   dependencies: CodexSetupDependencies = {},
   writeOutput?: CommandOutput,
+  inheritStdio = false,
 ) {
   const selected = await codexBindingSnapshot(pluginData, dependencies.inspectBinding);
   // Git resolves chained leading -C arguments relative to each preceding directory.
@@ -61,7 +62,8 @@ export default async function runCodexBuiltin(
       inheritedWorkingDirectory: cwd,
       admittedWorkingDirectories: fileScope?.root ? [fileScope.root] : [],
       configurationMode: 'inspect',
-      ...(writeOutput ? { writeOutput } : {}),
+      ...(inheritStdio ? { inheritStdio: true } : {}),
+      ...(!inheritStdio && writeOutput ? { writeOutput } : {}),
       ...((input as Readable & { isTTY?: boolean }).isTTY === true ? {} : { stdinStream: input }),
     },
     undefined,

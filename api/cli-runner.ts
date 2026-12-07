@@ -1,3 +1,4 @@
+import { constants } from 'node:os';
 import { access, lstat, realpath } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 
@@ -79,6 +80,9 @@ export default function createToolCliRunner(
       cwd: request.cwd,
       env: request.environment,
       input: request.stdin ?? '',
+      ...(request.inheritStdio
+        ? { inheritStdio: request.stdin === undefined ? 'all' : 'output' }
+        : {}),
       ...(request.writeOutput === undefined ? {} : { writeOutput: request.writeOutput }),
       ...(request.stdinStream === undefined ? {} : { stdinStream: request.stdinStream }),
       killGraceMs: commandTerminationGraceMs,
@@ -90,7 +94,10 @@ export default function createToolCliRunner(
     assertPrivateStateLocksHeld();
     const timedOut = result.termination === 'timeout' || result.termination === 'no-output-timeout';
     return {
-      exitCode: timedOut ? null : result.code,
+      exitCode: timedOut
+        ? null
+        : (result.code ??
+          (request.inheritStdio && result.signal ? 128 + constants.signals[result.signal] : null)),
       resolvedExecutable: executable,
       termination: result.termination,
       signal: result.signal,

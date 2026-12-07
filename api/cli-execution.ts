@@ -280,6 +280,7 @@ export default async function executeAgentSystemCliTool<
           ? {}
           : { maxOutputBytes: options.definition.runner.maxOutputBytes }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(!control && options.scope.inheritStdio ? { inheritStdio: true } : {}),
         ...(stdin === undefined ? {} : { stdin }),
         ...(!control && stdin === undefined && options.scope.stdinStream
           ? { stdinStream: options.scope.stdinStream }
@@ -288,7 +289,7 @@ export default async function executeAgentSystemCliTool<
         timeoutMs: control ? Math.min(metadataCommandTimeoutMs, remaining) : remaining,
       });
       await output?.flush();
-      throwIfCancelled();
+      if (control || !options.scope.inheritStdio) throwIfCancelled();
       if (control && !result.timedOut && !cliOutputComplete(result))
         throw new AgentSystemToolError(
           'execution_failed',

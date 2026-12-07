@@ -68,6 +68,7 @@ export interface SetupProcessOptions {
   env: Readonly<NodeJS.ProcessEnv>;
   input: string;
   stdinStream?: Readable;
+  inheritStdio?: 'all' | 'output';
   writeOutput?: CommandOutput;
   killGraceMs: number;
   killProcessTree: boolean;

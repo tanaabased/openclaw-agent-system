@@ -439,6 +439,12 @@ workspace="$GITHUB_WORKSPACE/examples/codex-install/rebound"
 directory=$(dirname "$(agent-system binding inspect --json | jq -er .path)")/declared-bin
 env -u OP_SERVICE_ACCOUNT_TOKEN node "$GITHUB_WORKSPACE/examples/codex-install/declared-shell-fixture.mjs" "$directory" "$workspace" "$root/other-worktree"
 
+# should preserve terminal descriptors and signals through an installed declared tool
+root="$TMPDIR/agent-system-codex-install"
+export PATH="$root/user-bin:$PATH"
+directory=$(dirname "$(agent-system binding inspect --json | jq -er .path)")/declared-bin
+bun "$GITHUB_WORKSPACE/scripts/assert-terminal-tool-stdio.mjs" "$directory/probe-stdio"
+
 # should retry browser enrollment in one packaged connect process
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")

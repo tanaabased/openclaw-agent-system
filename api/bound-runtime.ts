@@ -172,6 +172,7 @@ export default class AgentSystemToolRuntime {
         });
       },
       run: this.#runCli,
+      inheritStdio: scope.inheritStdio,
       stdinStream: scope.stdinStream,
       writeOutput: scope.writeOutput,
       signal,
