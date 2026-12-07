@@ -72,6 +72,7 @@ export interface IssueDeliveryInput {
   signal?: AbortSignal;
   recipients?: GitHubPullRequestRecipient[];
   expectedPullRequest?: GitHubNotificationIssueDeliveryReceipt;
+  requireNewPullRequest?: boolean;
   adopted?: Pick<AdoptedPullRequest, 'authorId' | 'base'>;
   headSha?: string;
   previousHeadSha?: string;
@@ -286,11 +287,79 @@ export default class IssueDeliveryProvider {
       body: boundedString(observed.body ?? '', 'pull request body', 65536),
     };
   }
+  /** A successor may target a new branch only after GitHub closes the exact prior PR. */
+  async verifySuccessor(input: {
+    issue: { owner: string; name: string; number: number };
+    nextBranch: string;
+    binding: {
+      repositoryId: string;
+      issueId: string;
+      branch: string;
+      authorId: string;
+    };
+    pullRequest: GitHubNotificationIssueDeliveryReceipt;
+    signal?: AbortSignal;
+  }) {
+    const { issue, binding, pullRequest, signal } = input;
+    const repository = `${issue.owner}/${issue.name}`;
+    const prior = record(
+      await this.#github(
+        this.client,
+        [
+          'api',
+          `repos/${repository}/pulls/${pullRequest.pullRequestNumber}`,
+          '--jq',
+          '{nodeId:.node_id,number,state,repositoryId:.base.repo.node_id,headRef:.head.ref,authorId:.user.node_id}',
+        ],
+        signal,
+      ),
+      'prior pull request',
+    );
+    if (
+      prior.nodeId !== pullRequest.pullRequestNodeId ||
+      prior.number !== pullRequest.pullRequestNumber ||
+      prior.repositoryId !== binding.repositoryId ||
+      prior.headRef !== binding.branch ||
+      prior.authorId !== binding.authorId
+    )
+      throw new Error('delivery-prior-pull-request-identity-changed');
+    if (prior.state !== 'closed') throw new Error('delivery-prior-pull-request-not-closed');
+    const tracked = record(
+      await this.#github(
+        this.client,
+        ['api', `repos/${repository}/issues/${issue.number}`, '--jq', '{nodeId:.node_id,state}'],
+        signal,
+      ),
+      'tracked issue',
+    );
+    if (tracked.nodeId !== binding.issueId || tracked.state !== 'open')
+      throw new Error('delivery-successor-issue-not-open');
+    const existing = await this.#github(
+      this.client,
+      [
+        'api',
+        '--method',
+        'GET',
+        `repos/${repository}/pulls`,
+        '-f',
+        'state=all',
+        '-f',
+        `head=${issue.owner}:${input.nextBranch}`,
+        '--jq',
+        '[.[].node_id]',
+      ],
+      signal,
+    );
+    if (!Array.isArray(existing) || existing.length)
+      throw new Error('delivery-successor-branch-has-pull-request');
+  }
+
   async inspect(
     input: IssueDeliveryInput,
   ): Promise<GitHubNotificationIssueDeliveryReceipt | undefined> {
     const pullRequest = await this.#find(input);
     if (!pullRequest) return undefined;
+    if (input.requireNewPullRequest) throw new Error('delivery-successor-branch-has-pull-request');
     await this.#verify(input, pullRequest, false);
     return { pullRequestNodeId: pullRequest.itemNodeId, pullRequestNumber: pullRequest.number };
   }
@@ -609,6 +678,8 @@ export default class IssueDeliveryProvider {
           input.item,
         );
     const existing = await this.#find(input);
+    if (existing && input.requireNewPullRequest)
+      throw new Error('delivery-successor-branch-has-pull-request');
     if (!existing) await input.beforeCreate?.();
     let pullRequest = !existing
       ? parsePullRequest(

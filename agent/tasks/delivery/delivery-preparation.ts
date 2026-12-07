@@ -1,4 +1,6 @@
 import { deliveryHasEffects, selectDeliveryBase } from './delivery-base.ts';
+import type IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
+import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
 import type { IssueDeliveryState } from './issue-delivery-state.ts';
 
 export function selectDeliveryDestination(input: {
@@ -30,6 +32,7 @@ const bindingReasons = {
 export function assertDeliveryBinding(
   previous: IssueDeliveryState | undefined,
   current: IssueDeliveryState['binding'],
+  allowDestinationChange = false,
 ) {
   if (!previous) return;
   const fields: Array<keyof typeof bindingReasons> = [
@@ -39,7 +42,9 @@ export function assertDeliveryBinding(
     ...('sessionId' in current ? (['sessionId'] as const) : []),
     'threadId',
     'worktree',
-    ...(deliveryHasEffects(previous) ? (['branch', 'base'] as const) : []),
+    ...(!allowDestinationChange && deliveryHasEffects(previous)
+      ? (['branch', 'base'] as const)
+      : []),
     'authorId',
   ];
   const changed = fields.find((field) => previous.binding[field] !== current[field]);
@@ -55,4 +60,69 @@ export function deliveryContentUpdate(
     ...(previous?.pullRequest && content.title !== previous.title ? { title: content.title } : {}),
     ...(previous?.pullRequest && content.body !== previous.body ? { body: content.body } : {}),
   };
+}
+
+/** Resolve a successor without changing current custody or authorizing an effect. */
+export async function prepareDeliverySuccessor(input: {
+  record: SharedDispatchRecord;
+  branch: string;
+  operation: string;
+  issue: Parameters<IssueDeliveryProvider['verifySuccessor']>[0]['issue'];
+  binding: Omit<IssueDeliveryState['binding'], 'branch' | 'base' | 'head'>;
+  authorizeOperator(): Promise<void>;
+  provider: Pick<IssueDeliveryProvider, 'verifySuccessor'>;
+  signal?: AbortSignal;
+}) {
+  const { record, branch } = input;
+  const previous = record.delivery;
+  if (!branch || !['prepare', 'publish'].includes(input.operation)) return;
+  if (record.deliveryHistory?.some(({ delivery }) => delivery.binding.branch === branch))
+    throw new Error('delivery-branch-already-used');
+  if (
+    !previous ||
+    branch === (previous.localBranch ?? previous.binding.branch) ||
+    !deliveryHasEffects(previous) ||
+    (previous.adopted &&
+      !previous.reconciled &&
+      !previous.pendingPush &&
+      !previous.pushedHead &&
+      !previous.contentUpdate)
+  )
+    return;
+  assertDeliveryBinding(previous, { ...previous.binding, ...input.binding }, true);
+  if (
+    !previous.reconciled ||
+    !previous.pullRequest ||
+    previous.pendingPush ||
+    previous.contentUpdate ||
+    previous.contentUpdateAttempted
+  )
+    throw new Error('delivery-reconciliation-required');
+  if (record.announcement?.attempted && !record.announcement.receipt)
+    throw new Error('delivery-announcement-unconfirmed');
+  await input.authorizeOperator();
+  await input.provider.verifySuccessor({
+    issue: input.issue,
+    nextBranch: branch,
+    binding: previous.binding,
+    pullRequest: previous.pullRequest,
+    signal: input.signal,
+  });
+  return previous;
+}
+
+/** Retain the original receipt in the same checkpoint as the fresh attempt. */
+export function checkpointDeliverySuccessor(
+  record: SharedDispatchRecord,
+  previous: IssueDeliveryState,
+) {
+  record.deliveryHistory ??= [];
+  record.deliveryHistory.push({
+    delivery: previous,
+    ...(record.announcement ? { announcement: record.announcement } : {}),
+    ...(record.announcementRecovery ? { announcementRecovery: record.announcementRecovery } : {}),
+  });
+  delete record.announcement;
+  delete record.announcementRecovery;
+  delete record.pullRequestLink;
 }

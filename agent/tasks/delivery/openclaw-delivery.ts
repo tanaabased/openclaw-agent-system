@@ -15,6 +15,8 @@ import { retainedIssueProgression } from '../issue-progression.ts';
 import workflowStatus from '../workflow-status.ts';
 import {
   assertDeliveryBinding,
+  checkpointDeliverySuccessor,
+  prepareDeliverySuccessor,
   selectDeliveryDestination,
   deliveryContentUpdate,
 } from './delivery-preparation.ts';
@@ -283,7 +285,40 @@ export default async function openClawDelivery(input: {
     };
     await save();
   }
-  const previous = record.delivery;
+  let branch = await git(['branch', '--show-current']);
+  if (
+    (await realpath(await git(['rev-parse', '--show-toplevel']))) !==
+    (await realpath(record.worktree!))
+  )
+    throw new Error('delivery-worktree-diverged');
+  const custody = {
+    repositoryId: intake.repository.nodeId,
+    issueId: intake.issue.nodeId,
+    sessionId: record.sessionCreation!.sessionId!,
+    threadId: record.threadId!,
+    worktree: record.worktree!,
+    authorId: record.delivery?.adopted?.authorId ?? connection.account.identity.nodeId,
+  };
+  const successor =
+    !adoptedPullRequest &&
+    (await prepareDeliverySuccessor({
+      record,
+      branch,
+      operation: action.operation,
+      issue: {
+        owner: intake.repository.owner.login,
+        name: intake.repository.name,
+        number: intake.issue.number,
+      },
+      binding: custody,
+      authorizeOperator: async () => {
+        if (!input.operator || input.existingOnly)
+          throw new Error('delivery-successor-operator-required');
+      },
+      provider: new IssueDeliveryProvider(connection.account),
+      signal: input.signal,
+    }));
+  const previous = successor ? undefined : record.delivery;
   const adopted = previous?.adopted;
   const updating = Boolean(
     adopted || adoptedPullRequest || (previous?.reconciled && previous.pullRequest),
@@ -294,18 +329,12 @@ export default async function openClawDelivery(input: {
     selectedBase: adoptedPullRequest?.baseRef ?? adopted?.base,
     previous,
   });
-  let branch = await git(['branch', '--show-current']);
   if (previous?.localBranch && branch !== previous.localBranch)
     throw new Error('delivery-branch-diverged');
   if (!branch || branch === base || (!retainedBase && branch === input.base))
     throw new Error('delivery-branch-required');
   await git(['check-ref-format', `refs/heads/${branch}`]);
   branch = adopted?.branch ?? branch;
-  if (
-    (await realpath(await git(['rev-parse', '--show-toplevel']))) !==
-    (await realpath(record.worktree!))
-  )
-    throw new Error('delivery-worktree-diverged');
   if (
     ['prepare', 'publish'].includes(action.operation) &&
     (await git(['status', '--porcelain=v1']))
@@ -379,7 +408,11 @@ export default async function openClawDelivery(input: {
   )
     throw new Error('delivery-content-changed');
   const delivery: NonNullable<OpenClawDispatchRecord['delivery']> = previous ?? {
-    id: automationHash({ admission: intake.id, session: binding.sessionId }),
+    id: automationHash({
+      admission: intake.id,
+      session: binding.sessionId,
+      ...(successor ? { branch } : {}),
+    }),
     binding,
     title,
     body,
@@ -461,8 +494,19 @@ export default async function openClawDelivery(input: {
     contentUpdate: Object.keys(contentUpdate).length ? contentUpdate : undefined,
     signal: input.signal,
     expectedPullRequest: delivery.pullRequest,
+    requireNewPullRequest: Boolean(
+      (successor || record.deliveryHistory?.length) &&
+      !delivery.creationAttempted &&
+      !delivery.pullRequest,
+    ),
   };
   if (action.operation === 'publish') {
+    if (successor) {
+      await input.reauthorize();
+      checkpointDeliverySuccessor(record, successor);
+      delete record.adoptedPullRequest;
+      delete record.adoptedLocalBranch;
+    }
     delivery.binding = binding;
     delivery.title = title;
     delivery.body = body;
