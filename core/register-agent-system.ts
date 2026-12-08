@@ -637,9 +637,10 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   const lifecycleContributions = [
     createCodexPluginLifecycleContribution({
       readConfig,
-      async readRequirement() {
+      async readRequirement(hostVersion) {
         return codexPluginRequirement(
           JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8')),
+          hostVersion,
         );
       },
       async readPluginPackage(rootDir) {
