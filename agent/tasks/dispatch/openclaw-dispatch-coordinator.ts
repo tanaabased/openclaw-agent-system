@@ -66,12 +66,12 @@ import taskPullRequest from '../delivery/task-pull-request.ts';
 import workflowFailure from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
-// Only these zero-wait discovery writes can be retried from durable state on the next poll.
-function discoveryContention(error: unknown, operation: 'delivery-checkpoint' | 'discovery-progress') {
+// A busy zero-wait delivery checkpoint can resume from durable state on the next poll.
+function discoveryContention(error: unknown) {
   if (
     error instanceof PrivateStateFileLockBusyError &&
     error.contention?.category === 'dispatch' &&
-    error.contention.operation === operation
+    error.contention.operation === 'delivery-checkpoint'
   )
     return error.contention;
   throw error;
@@ -244,7 +244,7 @@ export default class OpenClawDispatchCoordinator {
           try {
             await discoveryCheckpoint(current.journal, scan, undefined, false);
           } catch (error) {
-            contention = discoveryContention(error, 'delivery-checkpoint');
+            contention = discoveryContention(error);
             throw deferred;
           }
         },
