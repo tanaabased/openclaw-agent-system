@@ -847,7 +847,7 @@ export default class OpenClawDispatch {
             runId: caller.runId,
           };
           await save();
-        });
+        }, true, 'discovery-run-save');
       }
     }
     const snapshot = await current.journal.read();
@@ -874,7 +874,7 @@ export default class OpenClawDispatch {
         };
         await save();
         return true;
-      }));
+      }, true, 'feedback-run-claim'));
     if (input.action === 'next')
       this.dependencies.discoveryTrace?.({
         runId: caller.runId,
@@ -897,6 +897,7 @@ export default class OpenClawDispatch {
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {
       signal: authority.signal,
+      operation: input.action === 'next' ? 'assignment-next' : 'assignment-action-checkpoint',
       reconcile: preserveOpenClawProgress,
       validate: (before, after) => {
         const newlyReserved = after.records.some(

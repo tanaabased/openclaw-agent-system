@@ -801,10 +801,38 @@ describe('agent/openclaw task-feedback', () => {
     assert.deepEqual(missing.records, []);
   });
 
+  it('should identify an intake report holding the journal when discovery cannot save', async () => {
+    const f = fixtureState;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const exclusive = OpenClawDispatchStore.prototype.exclusive;
+    const pauseReport: typeof exclusive = function (this: OpenClawDispatchStore, run, wait, op, signal) {
+      return exclusive.call(this, async (...args) => {
+        if (op === 'assignment-report') {
+          entered.resolve();
+          await release.promise;
+        }
+        return run(...args);
+      }, wait, op, signal) as ReturnType<typeof run>;
+    };
+    const intercept = mock.method(OpenClawDispatchStore.prototype, 'exclusive', pauseReport);
+    const report = f.service.run(f.manifest, f.root, f.coordinator, { action: 'report' });
+    try {
+      await Promise.race([entered.promise, report.then(() => { throw new Error('report did not acquire its named lock'); })]);
+      const check = await f.service.check(f.manifest, f.root);
+      assert.equal(check.diagnostic?.contention?.holderOperation, 'assignment-report');
+      assert.equal(check.diagnostic?.contention?.operation, 'discovery-progress');
+    } finally {
+      release.resolve();
+      intercept.mock.restore();
+      await report;
+    }
+  });
+
   for (const [operation, idle] of [
     ['delivery-checkpoint', false],
-    ['dispatch-commit', false],
-    ['dispatch-commit', true],
+    ['discovery-progress', false],
+    ['discovery-progress', true],
   ] as const) {
     it(
       'should resume a contended ' +
@@ -851,7 +879,7 @@ describe('agent/openclaw task-feedback', () => {
               await release.promise;
             },
             true,
-            'dispatch-reconcile',
+            'assignment-lifecycle',
           );
           try {
             await Promise.race([entered.promise, holder]);
@@ -874,7 +902,7 @@ describe('agent/openclaw task-feedback', () => {
         assert.equal(partial.diagnostic?.contention?.operation, operation);
         assert.equal(
           partial.diagnostic?.contention?.holderOperation,
-          idle ? 'unknown' : 'dispatch-reconcile',
+          idle ? 'unknown' : 'assignment-lifecycle',
         );
         assert.ok(partial.diagnostic!.contention!.waitedMs >= 0);
         assert.equal(partial.diagnostic?.waitLimitMs, 0);

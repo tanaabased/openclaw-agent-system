@@ -196,7 +196,7 @@ export default class OpenClawIntake {
               ? result.instructions
               : 'Reproduce response unchanged as the whole final report. An empty response means no card. Report preparation does not prove visible delivery.',
         };
-      });
+      }, true, 'issue-pickup-run');
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
       throw new IssuePickupFailure(error, { debug: manifest.debug, scan: !input.selection });
@@ -227,7 +227,7 @@ export default class OpenClawIntake {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         now: (this.dependencies.now ?? Date.now)(),
         reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
-      }),
+      }), true, 'issue-pickup-prepare',
     );
   }
   async inspectPickup(manifest: AgentManifest, workspaceDir: string) {

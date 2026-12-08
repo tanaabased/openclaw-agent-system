@@ -738,7 +738,7 @@ export default class OpenClawDispatchIssue {
         )
           throw new Error('dispatch-assessment-caller-mismatch');
         return structuredClone(retained);
-      }, false);
+      }, false, 'delivery-present');
       stage = 'verification';
       const assertCurrent = async () => {
         signal.throwIfAborted();

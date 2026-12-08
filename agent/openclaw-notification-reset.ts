@@ -222,7 +222,7 @@ export default class OpenClawNotificationReset {
       });
     };
     const participant = (jobId: string): NotificationResetAdapter => ({
-      fence: (run) => intake.exclusive(() => journal.exclusive(() => run(), true)),
+      fence: (run) => intake.exclusive(() => journal.exclusive(() => run(), true, 'notification-reset-fence')),
       snapshot: async () => {
         const records = (await journal.read()).records;
         const state =

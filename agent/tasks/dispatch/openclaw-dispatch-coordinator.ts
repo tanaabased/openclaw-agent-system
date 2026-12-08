@@ -67,7 +67,7 @@ import workflowFailure from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
 // Only these zero-wait discovery writes can be retried from durable state on the next poll.
-function discoveryContention(error: unknown, operation: 'delivery-checkpoint' | 'dispatch-commit') {
+function discoveryContention(error: unknown, operation: 'delivery-checkpoint' | 'discovery-progress') {
   if (
     error instanceof PrivateStateFileLockBusyError &&
     error.contention?.category === 'dispatch' &&
@@ -168,7 +168,7 @@ export default class OpenClawDispatchCoordinator {
             if (changed) await save();
           },
           true,
-          'dispatch-commit',
+          'discovery-invalidate',
           budget.signal,
         );
       }
@@ -291,10 +291,10 @@ export default class OpenClawDispatchCoordinator {
             await save();
           },
           false,
-          'dispatch-commit',
+          'discovery-progress',
         )
         .catch((error: unknown) => {
-          contention = discoveryContention(error, 'dispatch-commit');
+          contention = discoveryContention(error, 'discovery-progress');
         });
     if (contention) signal?.throwIfAborted();
     const more = incomplete || !!contention;
@@ -453,7 +453,7 @@ export default class OpenClawDispatchCoordinator {
         instructions:
           'Reproduce response unchanged. An empty response means no card. This receipt records report preparation, not verified visible delivery.',
       };
-    });
+    }, true, 'assignment-report');
   }
   async next(tx: OpenClawDispatchTransaction) {
     const {

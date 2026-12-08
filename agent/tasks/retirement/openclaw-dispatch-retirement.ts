@@ -117,7 +117,7 @@ export default async function retireOpenClawTask(options: {
     });
     await current.journal.recordRetirement(state, { ...record, retirement }, caller.sessionKey);
     return { status: 'retirement-pending', id, retirement };
-  });
+  }, true, 'retirement-select');
   if (selected.status !== 'retirement-pending') return selected;
   return (
     (await reconcileOpenClawLifecycle({

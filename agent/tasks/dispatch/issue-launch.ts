@@ -384,5 +384,5 @@ export default async function issueLaunch<
         'Use the current model-routing profiles to read context.source and assess the issue using the verified routing metadata, then call launch prepare with the same target, assessment, and title. Preserve the original attempt on retry. ' +
         issueChatTitleGuidance,
     };
-  }, true);
+  }, true, 'issue-launch');
 }

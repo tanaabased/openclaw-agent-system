@@ -678,7 +678,7 @@ export default async function reconcileOpenClawLifecycle(input: {
   return current.journal.exclusive(
     reconcile,
     true,
-    'dispatch-reconcile',
+    'assignment-lifecycle',
     input.budget?.signal ?? authority.signal,
   );
 }

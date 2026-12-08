@@ -122,7 +122,7 @@ export default async function openClawReview(
         await authority.assertCurrent?.();
         await save();
         return record.id;
-      });
+      }, true, 'review-retire');
     }
     const result = await reconcileOpenClawLifecycle({
       service: new OpenClawDispatchContext(deps),
@@ -773,5 +773,5 @@ export default async function openClawReview(
         ? {}
         : { presentation: scanCard(obstacles, waiting) }),
     });
-  });
+  }, true, input.operation === 'scan' ? 'review-scan' : input.operation === 'next' ? 'review-next' : 'review-dispatch');
 }

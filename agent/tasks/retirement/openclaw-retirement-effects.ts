@@ -40,5 +40,5 @@ export default async function reconcileOpenClawRetirementEffects(input: {
     });
     if (!state.retirementEffects?.length) delete state.retirementEffects;
     await save();
-  });
+  }, true, 'retirement-effects');
 }

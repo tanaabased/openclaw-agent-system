@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 
 import properLockfile from 'proper-lockfile';
 
+import type { PrivateStateLockOperation } from './private-state-lock-operations.ts';
 import type { OperationDiagnostic } from './operation-diagnostic.ts';
 import nodeErrorCode from '../utils/node-error-code.ts';
 import { holdsPrivateStateLock, type PrivateStateLockGuard } from './private-state-lock-context.ts';
@@ -25,14 +26,7 @@ export interface PrivateStateFileLockOptions {
   staleMs: number;
   contention?: {
     category: 'dispatch' | 'intake';
-    operation:
-      | 'dispatch-commit'
-      | 'dispatch-reconcile'
-      | 'intake-observation'
-      | 'occurrence-registration'
-      | 'intake-commit'
-      | 'delivery-checkpoint'
-      | 'continuation-checkpoint';
+    operation: PrivateStateLockOperation;
     timeoutMs: number;
     retryMs: number;
     signal?: AbortSignal;

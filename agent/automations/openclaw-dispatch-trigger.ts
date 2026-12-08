@@ -1,3 +1,4 @@
+import { privateStateLockOperations } from '../../core/private-state-lock-operations.ts';
 import workflowNotice from '../workflow-notice.ts';
 
 /** Use the same pre-model condition and bounded diagnostics for both GitHub coordinators. */
@@ -23,7 +24,7 @@ export default function openClawDispatchTrigger(
     'const message=d.changed && d.outcome==="failed" ? d.notice?.message??d.presentation : undefined;',
     'json({fire:d.changed===true,...(message && {message}),state:{status:d.status,outcome:d.outcome,more:d.more,code:d.code,diagnostic:d.diagnostic,obstacles:d.obstacles}});',
     '} catch (error) { const code=[error?.code,error?.message].find(value=>typeof value==="string" && /^(?:intake|dispatch|review|feedback|continuation|github|automation|private-state)-[a-z0-9-]{1,100}$/.test(value))??stage+"-condition-failed";',
-    'const o=error?.origin,c=error?.contention,ops=["intake-observation","occurrence-registration","intake-commit","dispatch-commit","dispatch-reconcile","delivery-checkpoint","continuation-checkpoint"];',
+    `const o=error?.origin,c=error?.contention,ops=${JSON.stringify(privateStateLockOperations)};`,
     'const lock=code==="private-state-file-lock-busy" && o?.source==="private-state-file-lock" && ["reentry","local-queue-timeout","filesystem-busy","acquired-after-deadline"].includes(o.reason) && Number.isSafeInteger(o.elapsedMs) && o.elapsedMs>=0 ? {operation:ops.includes(c?.operation)?c.operation:"unknown",reason:o.reason,elapsedMs:o.elapsedMs,...(Number.isSafeInteger(o.budgetMs)&&o.budgetMs>=0&&{budgetMs:o.budgetMs}),holder:ops.includes(c?.holderOperation)?c.holderOperation:"unknown"} : undefined;',
     'const detail=lock?"\\n> - **Lock diagnostic:** "+[lock.operation,lock.reason,lock.elapsedMs+" ms elapsed",lock.budgetMs!==undefined&&lock.budgetMs+" ms budget","holder: "+lock.holder].filter(Boolean).join(" · "):"";',
     `const message=code==="private-state-file-lock-busy" ? ${JSON.stringify(busy)}+detail : ${JSON.stringify(fallback)}+${JSON.stringify('\n> - **Technical detail:** `')}+code+${JSON.stringify('`')};`,

@@ -131,7 +131,7 @@ export default async function recoverOpenClawTask(options: {
             return adopted;
           },
         });
-      }, true);
+      }, true, 'assignment-recovery');
     },
   );
 }

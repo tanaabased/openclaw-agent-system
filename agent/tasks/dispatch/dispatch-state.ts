@@ -10,6 +10,7 @@ import { isAbsolute, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Type, type Static, type TObject, type TSchema } from 'typebox';
 import { Value } from 'typebox/value';
+import type { PrivateStateLockOperation } from '../../../core/private-state-lock-operations.ts';
 import { withDispatchLock } from '../../storage/dispatch-backend.ts';
 import mergeStateSnapshot, {
   refreshStateSnapshot,
@@ -725,7 +726,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     options: {
       signal?: AbortSignal;
-      operation?: 'delivery-checkpoint' | 'continuation-checkpoint';
+      operation?: 'delivery-checkpoint' | 'continuation-checkpoint' | 'assignment-next' | 'assignment-action-checkpoint';
       reconcile?: (
         before: DispatchState<R>,
         proposed: DispatchState<R>,
@@ -792,7 +793,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
             before = structuredClone(committed);
           },
           true,
-          options.operation,
+          options.operation ?? 'dispatch-checkpoint',
           signal,
         );
       },
@@ -806,13 +807,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   async exclusive<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     waitForLock = true,
-    operation:
-      | 'dispatch-commit'
-      | 'dispatch-reconcile'
-      | 'occurrence-registration'
-      | 'intake-observation'
-      | 'delivery-checkpoint'
-      | 'continuation-checkpoint' = 'dispatch-commit',
+    operation: Exclude<PrivateStateLockOperation, 'intake-commit'> = 'dispatch-commit',
     signal?: AbortSignal,
   ): Promise<T> {
     const intake = operation === 'intake-observation';
@@ -921,6 +916,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         ...(pickup ? { issuePickup: pickup } : {}),
       });
       await save();
-    }, true);
+    }, true, 'dispatch-reset');
   }
 }
