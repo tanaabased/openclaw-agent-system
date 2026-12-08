@@ -893,7 +893,43 @@ describe('agent/shared dispatch state', () => {
     assert.equal((await store.read()).records[0]!.context, 'outer observation');
   });
 
-  it('should cancel transaction acquisition while an independent writer still holds its lease', async () => {
+  it('reads committed state under a held lease and rejects a claim after reset', async () => {
+    const writer = openclawStore(scope);
+    const reader = new OpenClawDispatchStore(
+      scope,
+      sqliteDispatchPersistence((await sqliteAgentFixture(root, 'openclaw')).agent, scope),
+    );
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writing = writer.exclusive(async (state) => {
+      state.records.push(pending());
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    let effects = 0;
+    try {
+      await assert.rejects(
+        reader.transaction(async (state, save) => {
+          assert.equal(state.records.length, 0);
+          release.resolve();
+          await writing;
+          await writer.reset('after-read');
+          state.records.push(pending());
+          await save();
+          effects++;
+        }),
+        /notification-reset-stale-operation/,
+      );
+    } finally {
+      release.resolve();
+      await writing;
+    }
+    assert.equal(effects, 0);
+    assert.deepEqual((await writer.read()).records, []);
+  });
+
+  it('should honor cancellation before entering the transaction callback', async () => {
     const store = codexStore(scope);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

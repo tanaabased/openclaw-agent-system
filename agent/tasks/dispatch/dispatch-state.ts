@@ -677,12 +677,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     const signal = options.signal ?? new AbortController().signal;
     signal.throwIfAborted();
     await this.assertManagement();
-    const state = await this.exclusive(
-      async (current) => current,
-      true,
-      'dispatch-reconcile',
-      signal,
-    );
+    const state = await this.read();
+    signal.throwIfAborted();
     let before = structuredClone(state);
     return run(
       state,
