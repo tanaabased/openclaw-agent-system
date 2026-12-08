@@ -4,7 +4,7 @@ import type AgentManifestService from '../manifest/service.ts';
 import type { AgentManifestLoadResult } from '../manifest/service.ts';
 import AgentSystemToolError from './error.ts';
 import type { AgentSystemToolScope } from './types.ts';
-import isManagedWorktreeWorkspace from '../tools/git/worktree-workspace.ts';
+import isAgentSessionWorkspace from './session-workspace.ts';
 import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
 
 type LoadedAgentManifest = Extract<AgentManifestLoadResult, { status: 'loaded' }>;
@@ -34,7 +34,7 @@ export default async function loadBoundToolManifest(
       (resolve(result.scope.workspaceDir) !== resolve(workspaceDir) &&
         (!scope.toolContext?.sessionId ||
           parseAgentSessionKey(scope.toolContext.sessionKey ?? '')?.agentId !== agentId ||
-          !(await isManagedWorktreeWorkspace(
+          !(await isAgentSessionWorkspace(
             result.scope.workspaceDir,
             result.manifest.git?.worktrees,
             workspaceDir,

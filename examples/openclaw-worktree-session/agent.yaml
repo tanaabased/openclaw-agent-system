@@ -12,6 +12,8 @@ git:
   worktrees:
     repositories:
       working-directory: checkouts
+      local:
+        local-fixture: ../openclaw-worktree-session-local
 
 models:
   default:
