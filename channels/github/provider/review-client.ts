@@ -1,6 +1,10 @@
 import { githubCommentPageSize } from './issue-comment-client.ts';
-import { Value } from 'typebox/value';
-import { reviewDraftSchema, reviewEventState, type ReviewDraft } from './review-draft.ts';
+import {
+  assertReviewDraft,
+  assertReviewReadback,
+  reviewEventState,
+  type ReviewDraft,
+} from './review-draft.ts';
 import {
   githubRepositoryEndpoint,
   GitHubWorkEventClientError,
@@ -54,7 +58,8 @@ export default class GitHubReviewClient implements GitHubPullRequestReviewClient
 
   /** submit once against an explicit revision; callers retain uncertain attempts before retrying. */
   async submit(owner: string, name: string, number: number, head: string, draft: ReviewDraft) {
-    if (!Value.Check(reviewDraftSchema, draft)) throw new Error('review-draft-invalid');
+    assertReviewDraft(draft);
+    assertReviewReadback(draft, this.maximumCommentCharacters);
     githubResponseGitSha(head, 'review commit');
     const endpoint = pullEndpoint(owner, name, number);
     const response = await this.api.request(

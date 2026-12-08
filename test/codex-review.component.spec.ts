@@ -23,6 +23,7 @@ describe('agent/tasks/review native first review', () => {
   let ci: ReviewCI;
   let reviews: GitHubPullRequestReview[];
   let writes: number;
+  let loseSubmission: boolean;
   let authorized: boolean;
   let requestAt: number;
   let assignedIssue: typeof f.fixture.item;
@@ -35,6 +36,7 @@ describe('agent/tasks/review native first review', () => {
     ci = { head: pr.headSha, state: 'running', passing: false };
     reviews = [];
     writes = 0;
+    loseSubmission = false;
     authorized = true;
     requestAt = Date.parse('2020-01-01T00:00:00Z');
     await writeFile(
@@ -127,6 +129,7 @@ describe('agent/tasks/review native first review', () => {
           getReviewComments: async () => [],
           submit: async (_owner, _name, _number, head, draft) => {
             writes++;
+            if (loseSubmission) throw new Error('submission connection lost');
             const review = reviewFixture({
               author: account,
               body: draft.body,
@@ -366,6 +369,30 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(records.length, 1);
     assert.equal(records[0]?.threadId, 'issue-thread');
     assert.equal(records[0]?.reviewPublication?.receipt?.databaseId, 81);
+  });
+
+  it('should distinguish a retained validation failure from an unconfirmed provider write', async () => {
+    await start();
+    const thread = 'issue-thread';
+    assert.equal((await call('context', {}, thread)).status, 'verified');
+    const draft = { event: 'COMMENT', body: '   ', comments: [] };
+    await assert.rejects(call('publish', { draft }, thread), /draft\.body.*nonblank text/u);
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    assert.equal((await journal.read()).records[0]?.reviewPublication?.attempted, false);
+    assert.equal((await call('reconcile', {}, thread)).status, 'publication-not-attempted');
+    assert.equal(writes, 0);
+
+    draft.body = 'Corrected review.';
+    loseSubmission = true;
+    await assert.rejects(call('publish', { draft }, thread), /submission connection lost/u);
+    assert.equal((await journal.read()).records[0]?.reviewPublication?.attempted, true);
+    assert.equal((await call('reconcile', {}, thread)).status, 'publication-uncertain');
+    assert.equal((await call('publish', { draft }, thread)).status, 'publication-uncertain');
+    await assert.rejects(
+      call('publish', { draft: { ...draft, body: 'Different review.' } }, thread),
+      /review-publication-candidate-changed/u,
+    );
+    assert.equal(writes, 1);
   });
 
   it('should retain a removed request without launching or publishing', async () => {

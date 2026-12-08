@@ -1,12 +1,15 @@
 import { cardCopyInstructions } from '../../../channels/github/presentation/card.ts';
-import reviewPublisher from '../../../channels/github/publication/review-publisher.ts';
+import { ReviewDraftValidationError } from '../../../channels/github/provider/review-draft.ts';
+import reviewPublisher, {
+  type ReviewPublicationProvider,
+} from '../../../channels/github/publication/review-publisher.ts';
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import type { Static } from 'typebox';
 import type { reviewRequestSchema } from '../../../tools/dispatch/review-schema.ts';
 import { automationHash } from '../../automation-hash.ts';
 import redactFeedback from '../feedback/feedback-redaction.ts';
 import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
-import type GitHubWorkEventClient from '../../../channels/github/provider/work-event-client.ts';
+import WorkflowRequestError from '../workflow-request-error.ts';
 import observeReview from './review-observation.ts';
 import { reviewTarget } from './review-context.ts';
 
@@ -15,9 +18,7 @@ export default async function publishOwnedReview(
   owned: SharedDispatchRecord,
   input: Static<typeof reviewRequestSchema>,
   turnId: string,
-  client: Parameters<typeof observeReview>[1] & {
-    reviews: Pick<GitHubWorkEventClient['reviews'], 'getReviewComments' | 'listReviews' | 'submit'>;
-  },
+  client: Parameters<typeof observeReview>[1] & ReviewPublicationProvider,
   policy: GitHubNotificationPolicy,
   fresh: () => Promise<void>,
   save: () => Promise<void>,
@@ -45,51 +46,62 @@ export default async function publishOwnedReview(
   if (input.draft && automationHash(input.draft) !== automationHash(publication.draft))
     throw new Error('review-publication-candidate-changed');
   if (publication.rejected) throw new Error('review-publication-denied');
+  if (input.operation === 'reconcile' && !publication.attempted)
+    return {
+      status: 'publication-not-attempted',
+      instruction:
+        'No review submission was attempted. Correct any draft validation errors before publishing.',
+    };
   const admission = owned.reviewAdmission!;
-  const publisher = reviewPublisher(
-    {
-      item: {
-        lifecycleId: 'pull-request-review',
-        repositoryOwner: admission.repository.owner.login,
-        repositoryName: admission.repository.name,
-        repositoryNodeId: admission.repository.nodeId,
-        number: admission.issue.number,
+  let result;
+  try {
+    const publisher = reviewPublisher(
+      {
+        item: {
+          lifecycleId: 'pull-request-review',
+          repositoryOwner: admission.repository.owner.login,
+          repositoryName: admission.repository.name,
+          repositoryNodeId: admission.repository.nodeId,
+          number: admission.issue.number,
+        },
+        head: publication.head,
+        draft: publication.draft,
+        publicationId: publication.turnId
+          ? automationHash([owned.id, publication.turnId])
+          : owned.id,
       },
-      head: publication.head,
-      draft: publication.draft,
-      publicationId: publication.turnId ? automationHash([owned.id, publication.turnId]) : owned.id,
-    },
-    {
-      connect: async () => client,
-      redactText: redactFeedback,
-      exclusive: async (_key, run) => run(),
-      authorize: async () => {
-        await fresh();
-        const live = await observeReview(admission, client, policy, true);
-        if (live.status !== 'ready' && !(publication.attempted && live.status === 'waiting-ci'))
-          throw new Error('review-publication-not-ready');
-        if (
-          !publication.attempted &&
-          owned.reviewObservation !== live.fingerprint &&
-          !live.legacyFingerprints?.includes(owned.reviewObservation ?? '')
-        )
-          throw new Error('review-publication-evidence-changed');
-        return { authorized: true };
+      {
+        connect: async () => client,
+        redactText: redactFeedback,
+        exclusive: async (_key, run) => run(),
+        authorize: async () => {
+          await fresh();
+          const live = await observeReview(admission, client, policy, true);
+          if (live.status !== 'ready' && !(publication.attempted && live.status === 'waiting-ci'))
+            throw new Error('review-publication-not-ready');
+          if (
+            !publication.attempted &&
+            owned.reviewObservation !== live.fingerprint &&
+            !live.legacyFingerprints?.includes(owned.reviewObservation ?? '')
+          )
+            throw new Error('review-publication-evidence-changed');
+          return { authorized: true };
+        },
+        beforeCreate: async () => {
+          publication.attempted = true;
+          await save();
+        },
+        onCreateRejected: async () => {
+          publication.rejected = true;
+          await save();
+        },
       },
-      beforeCreate: async () => {
-        publication.attempted = true;
-        await save();
-      },
-      onCreateRejected: async () => {
-        publication.rejected = true;
-        await save();
-      },
-    },
-  );
-  const result =
-    publication.attempted || input.operation === 'reconcile'
-      ? await publisher.reconcile()
-      : await publisher.publish();
+    );
+    result = publication.attempted ? await publisher.reconcile() : await publisher.publish();
+  } catch (error) {
+    if (publication.attempted || !(error instanceof ReviewDraftValidationError)) throw error;
+    throw new WorkflowRequestError(error.code, error.instruction);
+  }
   if (!result)
     return {
       status: 'publication-uncertain',
