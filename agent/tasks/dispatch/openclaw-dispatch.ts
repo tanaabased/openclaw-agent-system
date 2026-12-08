@@ -897,7 +897,6 @@ export default class OpenClawDispatch {
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {
       signal: authority.signal,
-      operation: input.action === 'next' ? 'assignment-next' : 'assignment-action-checkpoint',
       reconcile: preserveOpenClawProgress,
       validate: (before, after) => {
         const newlyReserved = after.records.some(

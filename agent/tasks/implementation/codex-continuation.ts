@@ -100,7 +100,6 @@ async function runCodexContinuationScoped(
       input.id,
       input.action === 'next' || input.action === 'reconcile' ? undefined : 'continuation',
     ),
-    operation: 'continuation-checkpoint' as const,
   };
   try {
     const response = await store.transaction(async (state, save, signal) => {

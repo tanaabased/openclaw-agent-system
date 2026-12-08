@@ -34,6 +34,12 @@ export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: s
     read: () => agent.readDispatch(scope),
     saveDiscovery: (checkpoint: DiscoveryCheckpoint) => agent.saveDiscovery(scope, checkpoint),
     readThread: (threadId: string) => agent.readDispatchThread(scope, threadId),
+    checkpoint<T>(
+      journalScope: string,
+      change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+    ) {
+      return agent.changeDispatch(scope, journalScope, ownsNotificationReset(journalScope, agent), change);
+    },
     save(state: DispatchEnvelope, expected: DispatchEnvelope) {
       return agent.saveDispatch(
         scope,

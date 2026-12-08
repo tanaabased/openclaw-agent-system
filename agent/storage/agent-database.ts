@@ -1218,6 +1218,21 @@ class SqliteAgentStore extends SqliteDatabase {
     expected: DispatchEnvelope,
     resetOwner = false,
   ) {
+    return this.changeDispatch(scope, expected.scope, resetOwner, (current) => {
+      if (current.resetGeneration !== expected.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
+        throw new Error(stateSnapshotConflictCode);
+      return { state: { ...value, records }, result: undefined };
+    });
+  }
+
+  changeDispatch<T>(
+    scope: string,
+    journalScope: string,
+    resetOwner: boolean,
+    change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+  ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
@@ -1227,20 +1242,19 @@ class SqliteAgentStore extends SqliteDatabase {
             tx
               .select({ scope: notificationResets.scope })
               .from(notificationResets)
-              .where(eq(notificationResets.scope, expected.scope))
+              .where(eq(notificationResets.scope, journalScope))
               .get()
           )
             throw new Error('notification-reset-in-progress');
           const current = readDispatch(tx, scope) ?? {
             version: 4,
-            scope: expected.scope,
+            scope: journalScope,
             resetGeneration: 'initial',
             records: [],
           };
-          if (current.resetGeneration !== expected.resetGeneration)
-            throw new Error('notification-reset-stale-operation');
-          if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
-            throw new Error(stateSnapshotConflictCode);
+          const { state, result } = change(current);
+          if (!state) return { result };
+          const { records, ...value } = state;
           const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)
             .values(row)
@@ -1257,9 +1271,10 @@ class SqliteAgentStore extends SqliteDatabase {
               ...dispatchRecordRow(record),
             })),
           );
+          return { result };
         },
         { behavior: 'immediate' },
-      ),
+      ).result,
     );
   }
 

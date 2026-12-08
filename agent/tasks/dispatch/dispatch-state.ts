@@ -260,6 +260,7 @@ export function normalizeDispatchPickup(state: unknown): unknown {
 }
 
 export interface DispatchPersistence<R extends SharedDispatchRecord> {
+  checkpoint<T>(scope: string, change: (current: unknown) => { state?: DispatchState<R>; result: T }): Promise<T>;
   saveDiscovery(checkpoint: import('../../storage/dispatch-backend.ts').DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
   lockPath: string;
   agentStorage: BoundStorage['agent'];
@@ -729,12 +730,60 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       if (pass.started) pass.started = pass.started.filter((id) => id !== record.id);
     }
   }
+  private prepareSave(
+    state: DispatchState<R>,
+    snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
+    committed: DispatchState<R>,
+    intake: boolean,
+    restore: (proposed: DispatchState<R>, snapshot: { raw: DispatchState<R>; state: DispatchState<R> }) => DispatchState<R>,
+  ) {
+    const retained = structuredClone(state);
+    const originalBytes = dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
+    const pressure = originalBytes > dispatchSoftBytes;
+    if (!intake && this.contract.runtime === 'openclaw' && snapshot.raw === snapshot.state) {
+      for (const pass of retained.openclawPasses ?? []) {
+        if (pass.completed) continue;
+        const started = intakePassStarted(
+          pass,
+          retained.records as unknown as OpenClawDispatchRecord[],
+        );
+        if (started.length || pass.started) pass.started = started;
+        if (
+          pressure &&
+          retained.openclawOccurrence &&
+          !sameIntakeRun(pass, retained.openclawOccurrence) &&
+          started.length >= pass.allowance &&
+          pass.recovery.every((id) => pass.selected.includes(id))
+        ) {
+          pass.completed = true;
+          pass.candidates = [];
+          pass.recovery = [];
+          pass.selected = [];
+          pass.started = [];
+        }
+      }
+    }
+    const admission =
+      !intake &&
+      retained.records.some((record) => {
+        if (record.retirement || record.reset) return false;
+        const previous = committed.records.find((entry) => entry.id === record.id);
+        return !previous || (!previous.request && Boolean(record.request));
+      });
+    const reclaimed =
+      originalBytes - dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
+    if (!intake && reclaimed > 0) retained.storageReclaimedBytes = reclaimed;
+    const restored = restore(retained, snapshot);
+    const contents = assertDispatchStorage(restored, admission);
+    const raw = normalizeDispatchPickup(JSON.parse(contents)) as DispatchState<R>;
+    return { raw, retained };
+  }
+
   /** external work runs unlocked; each save commits only checked changes to fresh state. */
   async transaction<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     options: {
       signal?: AbortSignal;
-      operation?: 'review-next' | 'delivery-checkpoint' | 'continuation-checkpoint' | 'assignment-next' | 'assignment-action-checkpoint';
       reconcile?: (
         before: DispatchState<R>,
         proposed: DispatchState<R>,
@@ -753,57 +802,55 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       state,
       async () => {
         signal.throwIfAborted();
-        await this.exclusive(
-          async (current, save) => {
-            signal.throwIfAborted();
-            if (before.resetGeneration !== current.resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            for (const record of state.records) {
-              const previous = before.records.find((entry) => entry.id === record.id);
-              const fresh = current.records.find((entry) => entry.id === record.id);
-              if (!previous || isDeepStrictEqual(previous, record)) continue;
-              if (
-                !fresh ||
-                [
-                  'reset',
-                  'retirement',
-                  'supersededBy',
-                  'feedbackReactivation',
-                  'intakeId',
-                  'manualIssue',
-                  'reviewAdmission',
-                  'reviewInput',
-                  'reviewObservation',
-                  'reviewWaitingNotice',
-                  'handoff',
-                  'manifestDigest',
-                  'request',
-                  'assessment',
-                  'threadId',
-                  'worktree',
-                  'effective',
-                ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
-              )
-                throw Object.assign(new Error(stateSnapshotConflictCode), {
-                  code: stateSnapshotConflictCode,
-                });
-            }
-            options.reconcile?.(before, state, current);
-            const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
-            options.validate?.(current, merged);
-            if (!isDeepStrictEqual(current, merged)) {
-              refreshStateSnapshot(current, merged);
-              await save();
-            }
-            // checkpoints compare durable json, not optional properties omitted by serialization.
-            const committed = JSON.parse(JSON.stringify(current)) as DispatchState<R>;
-            refreshStateSnapshot(state, committed);
-            before = structuredClone(committed);
-          },
-          true,
-          options.operation ?? 'dispatch-checkpoint',
-          signal,
-        );
+        await this.assertManagement();
+        const committed = await this.contract.persistence.checkpoint(this.scope, (stored) => {
+          const raw = normalizeDispatchPickup(stored);
+          this.validateEnvelope(raw);
+          const current = this.project(raw);
+          signal.throwIfAborted();
+          if (before.resetGeneration !== current.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          for (const record of state.records) {
+            const previous = before.records.find((entry) => entry.id === record.id);
+            const fresh = current.records.find((entry) => entry.id === record.id);
+            if (!previous || isDeepStrictEqual(previous, record)) continue;
+            if (
+              !fresh ||
+              [
+                'reset',
+                'retirement',
+                'supersededBy',
+                'feedbackReactivation',
+                'intakeId',
+                'manualIssue',
+                'reviewAdmission',
+                'reviewInput',
+                'reviewObservation',
+                'reviewWaitingNotice',
+                'handoff',
+                'manifestDigest',
+                'request',
+                'assessment',
+                'threadId',
+                'worktree',
+                'effective',
+              ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
+            )
+              throw Object.assign(new Error(stateSnapshotConflictCode), {
+                code: stateSnapshotConflictCode,
+              });
+          }
+          options.reconcile?.(before, state, current);
+          const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
+          options.validate?.(current, merged);
+          if (isDeepStrictEqual(current, merged)) return { result: current };
+          const saved = this.prepareSave(
+            merged, { raw, state: current }, current, false, this.restore.bind(this),
+          );
+          return { state: saved.raw, result: this.project(saved.raw) };
+        });
+        refreshStateSnapshot(state, committed);
+        before = structuredClone(committed);
       },
       signal,
     );
@@ -862,45 +909,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
             !isDeepStrictEqual(freshSnapshot.raw, snapshot.raw)
           )
             throw new Error(stateSnapshotConflictCode);
-          const retained = structuredClone(state);
-          const originalBytes = dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
-          const pressure = originalBytes > dispatchSoftBytes;
-          if (!intake && this.contract.runtime === 'openclaw' && snapshot.raw === snapshot.state) {
-            for (const pass of retained.openclawPasses ?? []) {
-              if (pass.completed) continue;
-              const started = intakePassStarted(
-                pass,
-                retained.records as unknown as OpenClawDispatchRecord[],
-              );
-              if (started.length || pass.started) pass.started = started;
-              if (
-                pressure &&
-                retained.openclawOccurrence &&
-                !sameIntakeRun(pass, retained.openclawOccurrence) &&
-                started.length >= pass.allowance &&
-                pass.recovery.every((id) => pass.selected.includes(id))
-              ) {
-                pass.completed = true;
-                pass.candidates = [];
-                pass.recovery = [];
-                pass.selected = [];
-                pass.started = [];
-              }
-            }
-          }
-          const admission =
-            !intake &&
-            retained.records.some((record) => {
-              if (record.retirement || record.reset) return false;
-              const previous = committed.records.find((entry) => entry.id === record.id);
-              return !previous || (!previous.request && Boolean(record.request));
-            });
-          const reclaimed =
-            originalBytes - dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
-          if (!intake && reclaimed > 0) retained.storageReclaimedBytes = reclaimed;
-          const restored = restore(retained, snapshot);
-          const contents = assertDispatchStorage(restored, admission);
-          const raw = normalizeDispatchPickup(JSON.parse(contents)) as DispatchState<R>;
+          const { raw, retained } = this.prepareSave(state, snapshot, committed, intake, restore);
           await this.contract.persistence.save(raw, snapshot.raw);
           refreshStateSnapshot(state, retained);
           snapshot = { raw, state: intake ? raw : this.project(raw) };

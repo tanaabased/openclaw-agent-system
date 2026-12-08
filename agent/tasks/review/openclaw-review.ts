@@ -807,7 +807,7 @@ export default async function openClawReview(
       if (!state.records.some((r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy && r.sessionCreation?.verified))
         return run(state, save, signal, true);
       return journal.exclusive(run, true, operation, signal);
-    }, { signal: authority.signal, operation: 'review-next' });
+    }, { signal: authority.signal });
   }
   return journal.exclusive(run, true, operation, authority.signal);
 }

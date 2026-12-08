@@ -139,6 +139,12 @@ export interface BoundStorage {
         journalScope: string,
         change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
       ): Promise<void>;
+      changeDispatch<T>(
+        scope: string,
+        journalScope: string,
+        resetOwner: boolean,
+        change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+      ): Promise<T>;
       saveDispatch(
         scope: string,
         state: DispatchEnvelope,

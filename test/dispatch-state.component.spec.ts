@@ -175,6 +175,10 @@ describe('agent/shared dispatch state', () => {
           new Error('dispatch-project-inventory-unavailable'),
           () => 1,
         );
+      await peer.transaction(async (latest, save) => {
+        latest.records[1]!.context = 'independent checkpoint';
+        await save();
+      });
       await block('c'.repeat(64));
       await owner.recordRetirement(state, { ...task, retirement }, 'operator');
       await assert.rejects(block(task.id), /private-state-snapshot-conflict/);
@@ -184,6 +188,7 @@ describe('agent/shared dispatch state', () => {
       );
     });
     const { records } = await owner.read();
+    assert.equal(records[1]?.context, 'independent checkpoint');
     assert.equal(records[1]?.blocker, 'dispatch-project-inventory-unavailable');
     assert.equal(records[0]?.blocker, undefined);
     assert.equal(records[0]?.retirement?.reason, 'issue-closed');

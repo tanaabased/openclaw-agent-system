@@ -233,7 +233,6 @@ async function runCodexDeliveryScoped(
   const native = deps.native ?? codexDispatchNative(connection!.request);
   const commitOptions = {
     ...codexCommit(current.policy?.policy.maxConcurrentItems, input.id, 'delivery'),
-    operation: 'delivery-checkpoint' as const,
   };
   try {
     return await store.transaction(async (state, checkpoint, signal) => {
