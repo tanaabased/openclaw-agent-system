@@ -8,7 +8,7 @@ import resolveToolWorkingDirectory from './resolve-working-directory.ts';
 import { excludedToolExecutableDirectories } from './executable-requirements.ts';
 import AgentSystemToolError from './error.ts';
 import { managedCommandTimeoutMs, metadataCommandTimeoutMs } from './cli-budget.ts';
-import isManagedWorktreeWorkspace from '../tools/git/worktree-workspace.ts';
+import isAgentSessionWorkspace from './session-workspace.ts';
 import type {
   AgentSystemCliResult,
   AgentSystemCliRunner,
@@ -112,7 +112,7 @@ export default async function executeAgentSystemCliTool<
   if (
     executionWorkingDirectory &&
     resolve(executionWorkingDirectory) !== resolve(workspaceDir) &&
-    !(await isManagedWorktreeWorkspace(
+    !(await isAgentSessionWorkspace(
       workspaceDir,
       manifest.git?.worktrees,
       executionWorkingDirectory,

@@ -230,10 +230,11 @@ the same agent identity and Git policy as in managed worktrees. This does not ex
 shell or file-tool permissions. Results include `exitCode`, `stdout`, `stderr`, and
 `truncated`.
 
-In a session bound to a registered worktree under the agent's configured worktree
-root, omitted and relative `cwd` values use that worktree, including when agents
-share a local source repository. Otherwise they use the agent workspace. Identity
-and policy always come from the agent workspace.
+Omitted and relative `cwd` values use the session directory when you start at a
+local checkout root declared for the active agent in `git.worktrees.repositories.local`,
+or in a registered worktree under that agent's worktree root. Otherwise they use
+the agent workspace. From Home, you can still target a declared checkout by its
+canonical path. Identity and policy always come from the agent workspace.
 
 <a id="agent_system_git_worktree"></a>
 

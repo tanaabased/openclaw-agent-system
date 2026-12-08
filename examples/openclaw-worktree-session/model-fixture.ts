@@ -72,11 +72,75 @@ const fixtures: Fixture[] = probes.flatMap(({ phase, id, resultMarker }) => {
   ];
 });
 
+const declaredRepo = {
+  id: 'call_declared_checkout_repo',
+  name: 'agent_system_github',
+  resultMarker: 'tanaabased/big-test-bucket',
+};
+const declaredBranch = {
+  id: 'call_declared_checkout_branch',
+  name: 'agent_system_git',
+};
+const declaredComplete = 'declared-checkout-ready';
+const declaredPrompt = (request: ChatCompletionRequest) =>
+  currentPrompt(request, 'declared checkout');
+const successful = (request: ChatCompletionRequest, id: string) =>
+  /"exitCode"\s*:\s*0\b/u.test(openClawAIMockToolResultText(request.messages, id) ?? '');
+fixtures.push(
+  {
+    match: {
+      hasToolResult: false,
+      toolName: declaredRepo.name,
+      predicate: declaredPrompt,
+    },
+    response: {
+      toolCalls: [
+        {
+          id: declaredRepo.id,
+          name: declaredRepo.name,
+          arguments: JSON.stringify({
+            argv: ['repo', 'view', 'tanaabased/big-test-bucket', '--json', 'nameWithOwner'],
+          }),
+        },
+      ],
+    },
+  },
+  {
+    match: {
+      hasToolResult: true,
+      toolName: declaredBranch.name,
+      predicate: (request) =>
+        declaredPrompt(request) &&
+        successful(request, declaredRepo.id) &&
+        openClawAIMockToolResultText(request.messages, declaredRepo.id)?.includes(
+          declaredRepo.resultMarker,
+        ) === true &&
+        !openClawAIMockToolResultText(request.messages, declaredBranch.id),
+    },
+    response: {
+      toolCalls: [
+        {
+          id: declaredBranch.id,
+          name: declaredBranch.name,
+          arguments: JSON.stringify({ argv: ['branch', 'declared-checkout-session'] }),
+        },
+      ],
+    },
+  },
+  {
+    match: {
+      hasToolResult: true,
+      predicate: (request) => declaredPrompt(request) && successful(request, declaredBranch.id),
+    },
+    response: { content: declaredComplete },
+  },
+);
+
 export const worktreeExampleScenario: OpenClawAIMockScenario = {
   id: 'openclaw-worktree-session',
   model: { match: /^(?:aimock\/)?gpt-5\.5$/u, reference: 'aimock/gpt-5.5' },
   fixtures,
-  finalResponses: probes.map(({ phase }) => `worktree-${phase}-ready`),
+  finalResponses: [...probes.map(({ phase }) => `worktree-${phase}-ready`), declaredComplete],
   systemPromptSignals: ['canonical-worktree-tanaabot'],
-  toolCalls: probes,
+  toolCalls: [...probes, declaredRepo, declaredBranch],
 };

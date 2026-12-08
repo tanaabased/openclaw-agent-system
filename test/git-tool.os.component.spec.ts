@@ -155,6 +155,70 @@ describe('tools/git/tool', () => {
     });
   }
 
+  it('should create branches in the declared checkout from a session there or from home', async () => {
+    const checkout = join(root, 'declared');
+    await mkdir(checkout);
+    for (const cwd of [workspaceDir, checkout]) {
+      const setup = spawnSync(
+        '/usr/bin/git',
+        ['-c', 'init.defaultBranch=main', 'init', '--quiet'],
+        { cwd, encoding: 'utf8' },
+      );
+      assert.equal(setup.status, 0, setup.stderr);
+      const commit = spawnSync(
+        '/usr/bin/git',
+        [
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.com',
+          '-c',
+          'commit.gpgSign=false',
+          'commit',
+          '--quiet',
+          '--allow-empty',
+          '-m',
+          'initial',
+        ],
+        { cwd, encoding: 'utf8' },
+      );
+      assert.equal(commit.status, 0, commit.stderr);
+    }
+    manifest.git = { worktrees: { repositories: { local: { 'owner/repo': '../declared' } } } };
+    const runtime = createRuntime([], [], runFixtureGit);
+    const git = createGitToolDefinition();
+    const scope = (cwd: string) => ({
+      source: 'tool' as const,
+      toolContext: {
+        agentId: 'data',
+        sessionKey: 'agent:data:dashboard:fixture',
+        sessionId: 'one',
+        workspaceDir: cwd,
+      },
+    });
+    const fromCheckout = await runtime.executeCli(
+      git,
+      { argv: ['branch', 'from-checkout'] },
+      scope(checkout),
+    );
+    assert.equal(fromCheckout.output.exitCode, 0, fromCheckout.output.stderr);
+    const fromHome = await runtime.executeCli(
+      git,
+      { argv: ['branch', 'from-home'], cwd: checkout },
+      scope(workspaceDir),
+    );
+    assert.equal(fromHome.output.exitCode, 0, fromHome.output.stderr);
+    for (const branch of ['from-checkout', 'from-home']) {
+      assert.match(
+        await readFile(join(checkout, '.git/refs/heads', branch), 'utf8'),
+        /^[a-f0-9]+\n$/u,
+      );
+      await assert.rejects(readFile(join(workspaceDir, '.git/refs/heads', branch)), {
+        code: 'ENOENT',
+      });
+    }
+  });
+
   it('should execute native git in a local backed worktree using canonical agent identity', async () => {
     manifest.git = { worktrees: {} };
     const cwd = join(workspaceDir, '.agent-system/worktrees/repo-id/issue-id');
@@ -376,7 +440,8 @@ describe('tools/git/tool', () => {
       },
     };
     const requests: AgentSystemCliRunRequest[] = [];
-    const runtime = createRuntime(requests, [], runFixtureGit, { other, signingKey });
+    const environmentCalls: string[] = [];
+    const runtime = createRuntime(requests, environmentCalls, runFixtureGit, { other, signingKey });
     const registered = createGitTool({
       sshResourceService: createGitSshResources(fileURLToPath(new URL('..', import.meta.url)), {
         baseEnvironment: { PATH: '/usr/bin:/bin' },
@@ -446,6 +511,35 @@ describe('tools/git/tool', () => {
     ] as const) {
       await assert.rejects(run(path, 'status', '--short'), { code: 'invalid_arguments' });
     }
+    assert.equal(requests.length, runCount);
+
+    const alias = join(root, 'alias');
+    await symlink(first, alias);
+    const environmentCount = environmentCalls.length;
+    for (const [cwd, sessionAgent] of [
+      [second, 'data'],
+      [outside, 'data'],
+      [alias, 'data'],
+      [first, 'other'],
+    ] as const) {
+      await assert.rejects(
+        runtime.executeCli(
+          createGitToolDefinition(),
+          { argv: ['status'] },
+          {
+            source: 'tool',
+            toolContext: {
+              agentId: 'data',
+              sessionId: 'one',
+              sessionKey: `agent:${sessionAgent}:dashboard:fixture`,
+              workspaceDir: cwd,
+            },
+          },
+        ),
+        { code: 'agent_not_resolved' },
+      );
+    }
+    assert.equal(environmentCalls.length, environmentCount);
     assert.equal(requests.length, runCount);
   });
 
