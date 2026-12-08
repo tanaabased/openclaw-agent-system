@@ -734,7 +734,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     options: {
       signal?: AbortSignal;
-      operation?: 'delivery-checkpoint' | 'continuation-checkpoint' | 'assignment-next' | 'assignment-action-checkpoint';
+      operation?: 'review-next' | 'delivery-checkpoint' | 'continuation-checkpoint' | 'assignment-next' | 'assignment-action-checkpoint';
       reconcile?: (
         before: DispatchState<R>,
         proposed: DispatchState<R>,

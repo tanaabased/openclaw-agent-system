@@ -530,6 +530,25 @@ describe('openclaw independent review', () => {
     );
     provider.discoverReviewRequests = discover;
     provider.getItem = getItem;
+    // Change the selected review after the provider read starts. A ready CI result
+    // from that snapshot must not authorize routing or create a reviewer.
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    provider.getReviewCI = async () => {
+      await journal.exclusive(async (state, save) => {
+        state.records.find((record) => record.reviewAdmission)!.reviewWaitingNotice = true;
+        await save();
+      });
+      return { ...ci, state: 'settled' };
+    };
+    const stale = await call('next');
+    assert.equal(stale.status, 'obstacles');
+    assert.equal((await journal.read()).records.find((r) => r.reviewAdmission)?.context, undefined);
+    assert.equal(f.creates().length, 0);
+    await journal.exclusive(async (state, save) => {
+      delete state.records.find((record) => record.reviewAdmission)!.reviewWaitingNotice;
+      await save();
+    });
+    f.fixture.item.updatedAt = new Date(Date.parse(f.fixture.item.updatedAt) + 1000).toISOString();
     const readingChecks = Promise.withResolvers<void>();
     const resumeChecks = Promise.withResolvers<void>();
     provider.getReviewCI = async () => {
@@ -544,20 +563,12 @@ describe('openclaw independent review', () => {
         readingChecks.promise,
         review.then(() => assert.fail('review did not reach its ci check')),
       ]);
-      const coordinator = deps.coordinator;
-      const assigning = Promise.withResolvers<void>();
-      deps.coordinator = (...args) => {
-        assigning.resolve();
-        return coordinator(...args);
-      };
       assignment = f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
-      await assigning.promise;
+      assert.equal((await assignment).status, 'routing-required');
     } finally {
       resumeChecks.resolve();
       await Promise.allSettled([review, assignment]);
     }
-    const assignmentResult = await assignment;
-    assert.equal(assignmentResult?.status, 'routing-required', JSON.stringify(assignmentResult));
     const waiting = await review;
     assert.equal(waiting.status, 'unchanged');
     assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
