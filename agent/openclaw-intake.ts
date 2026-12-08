@@ -330,7 +330,7 @@ export default class OpenClawIntake {
   ) {
     const started = budget.clock();
     signal?.throwIfAborted();
-    const deadline = AbortSignal.timeout(action === 'check' ? 25000 : 120000);
+    const deadline = action === 'check' ? budget.signal : AbortSignal.timeout(120000);
     const { selected, store, workspace, dispatch } = await budget.read('intake-scope', select);
     if (!selected) throw new IntakeError('intake-policy-disabled');
     const assertCurrent = async () => {

@@ -80,7 +80,7 @@ export default async function openClawReviewCheck(
         discovered.set(admission.id, reads);
       }
     },
-    pending.size ? budget.fork(budget.remaining / 2) : budget,
+    budget.discovery(pending.size > 0),
     order,
     deferred,
   );
@@ -106,10 +106,11 @@ export default async function openClawReviewCheck(
   let wake = false;
   const remaining = new Map(pending);
   const prioritized = work.prioritize([...pending], ([, admission]) => admission.id, budget, order);
+  const perAdmission = budget.itemAllowance(pending.size);
   for (const [key, admission] of prioritized) {
     if (budget.exhausted) break;
     remaining.delete(key);
-    const slice = budget.fork(budget.remaining / 2);
+    const slice = budget.fork(perAdmission);
     const target = `https://github.com/${admission.repository.owner.login}/${admission.repository.name}/pull/${admission.issue.number}`;
     try {
       const r = records.find((record) => record.issueKey === key);

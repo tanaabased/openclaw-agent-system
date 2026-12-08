@@ -345,7 +345,8 @@ describe('openclaw independent review', () => {
     let itemReads = 0;
     provider.getItem = async (...args) => {
       itemReads++;
-      elapsed += 800;
+      // Leave 200ms in the idle discovery slice, too little to start another read.
+      elapsed += 1700;
       return originalItem(...args);
     };
     provider.reviewRequests.current = async (...args) => {
@@ -395,7 +396,7 @@ describe('openclaw independent review', () => {
     try {
       Date.now = () => now() + offset;
       provider.getItem = async (...args) => {
-        offset += 15000;
+        offset += 59000;
         return originalItem(...args);
       };
       for (const debug of [false, true]) {

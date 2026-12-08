@@ -122,10 +122,17 @@ export default class OpenClawDispatchCoordinator {
         manifest,
         reporting.context,
         signal,
-        // reserve time for existing work only when there is work to inspect or recover.
-        reporting.dispatchState.records.length || reporting.dispatchState.retirementEffects?.length
-          ? budget.fork(7000)
-          : budget,
+        budget.discovery(
+          !!reporting.dispatchState.retirementEffects?.length ||
+            openClawFeedbackRecords(reporting.dispatchState).length > 0 ||
+            reporting.dispatchState.records.some(
+              (record) =>
+                !record.reset &&
+                (!!selector ||
+                  (record.lifecycleCheckedAt ?? -Infinity) + 60_000 <=
+                    (this.context.dependencies.now ?? Date.now)()),
+            ),
+        ),
       ));
     const assignmentAt = budget.clock();
     let lifecycleFailure: string | undefined;

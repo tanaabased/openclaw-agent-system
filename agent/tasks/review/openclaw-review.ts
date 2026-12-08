@@ -340,7 +340,7 @@ export default async function openClawReview(
           await retain(admission);
           discovered.set(admission.id, reads);
         },
-        budget.fork(budget.remaining / 2),
+        budget.discovery(active.some((record) => !record.request && !record.reviewWaitingNotice)),
         order,
         deferred,
       );
@@ -348,9 +348,10 @@ export default async function openClawReview(
         (record) => !record.supersededBy && !record.request && !record.reviewWaitingNotice,
       );
       let attempted = 0;
+      const perAdmission = budget.itemAllowance(unchecked.length);
       for (const record of work.prioritize(unchecked, (record) => record.id, budget, order)) {
         attempted++;
-        const slice = budget.fork(budget.remaining / 2);
+        const slice = budget.fork(perAdmission);
         const target = reviewTarget(record);
         try {
           const observed = await observeReview(
@@ -444,9 +445,10 @@ export default async function openClawReview(
       };
     };
     let attempted = 0;
+    const perAdmission = observationBudget?.itemAllowance(candidates.length) ?? 0;
     for (const record of ordered) {
       attempted++;
-      const slice = observationBudget?.fork(observationBudget.remaining / 2);
+      const slice = observationBudget?.fork(perAdmission);
       try {
         const admission = record.reviewAdmission!;
         const url = reviewTarget(record);

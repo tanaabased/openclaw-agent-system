@@ -34,6 +34,21 @@ describe('agent/discovery-budget', () => {
     assert.equal(occurrence.fork(20_000).deadline, occurrence.deadline);
   });
 
+  it('lets long discovery finish in the coordinator and leaves due work a turn in both passes', async () => {
+    for (const total of [20_000, 60_000]) {
+      let now = 0;
+      const pass = new DiscoveryBudget(total, undefined, () => now);
+      const idle = pass.discovery(false);
+      const busy = pass.discovery(true);
+      now = 35_000;
+      if (total === 20_000) assert.throws(() => idle.check(), DiscoveryPaused);
+      else assert.doesNotThrow(() => idle.check());
+      now = busy.deadline;
+      assert.throws(() => busy.check(), DiscoveryPaused);
+      assert.equal(await pass.read('follow-up', async () => pass.remaining), total / 4);
+    }
+  });
+
   it('should propagate caller cancellation to every phase', () => {
     const caller = new AbortController();
     const occurrence = new DiscoveryBudget(20_000, caller.signal);

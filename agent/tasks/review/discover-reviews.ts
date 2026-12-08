@@ -135,6 +135,7 @@ export default async function discoverReviews(
       for (const key of items.keys()) if (!current.has(key)) items.delete(key);
     }
     order?.partialItems.set(page, items);
+    const perCandidate = budget?.itemAllowance(result.candidates.length) ?? 0;
     let attempted = 0;
     for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
       attempted++;
@@ -144,7 +145,7 @@ export default async function discoverReviews(
       let item: GitHubCanonicalWorkItem | undefined;
       let target: string | undefined;
       // reserve time for later candidates rather than letting one stalled read consume it all.
-      const slice = budget?.fork(budget.remaining / 2);
+      const slice = budget?.fork(perCandidate);
       const read = <T>(step: string, operation: () => Promise<T>) =>
         slice ? slice.read(step, operation) : operation();
       try {
