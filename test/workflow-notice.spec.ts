@@ -105,7 +105,8 @@ describe('agent/workflow-notice', () => {
       changed: true,
     });
     assert.equal(notice.severity, 'warning');
-    assert.match(notice.summary, /another operation|another update/i);
+    assert.match(notice.summary, /lock/i);
+    assert.doesNotMatch(notice.summary, /another operation|another update/i);
     assert.match(notice.next, /retry|scheduled check/i);
     assert.match(notice.next, /Do not delete the lock/);
     assert.doesNotMatch(notice.summary, /identity|did not match|corrupt/i);

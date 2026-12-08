@@ -35,6 +35,22 @@ export default async function openClawConditionCheck<T>(
           changed: true,
           code,
           providerDiagnostic: failure.providerDiagnostic,
+          ...(failure.origin && {
+            facts: [
+              {
+                label: 'Lock diagnostic',
+                value: [
+                  failure.contention?.operation,
+                  failure.origin.reason,
+                  `${failure.origin.elapsedMs} ms elapsed`,
+                  failure.origin.budgetMs !== undefined && `${failure.origin.budgetMs} ms budget`,
+                  `holder: ${failure.contention?.holderOperation ?? 'unknown'}`,
+                ]
+                  .filter(Boolean)
+                  .join(' · '),
+              },
+            ],
+          }),
         }),
       }),
       status: 'ready' as const,
@@ -46,6 +62,8 @@ export default async function openClawConditionCheck<T>(
         phase: budget.operation,
         elapsedMs: Math.max(0, budget.clock() - started),
         reason,
+        ...(failure.origin && { origin: failure.origin }),
+        ...(failure.contention && { contention: failure.contention }),
         ...(failure.providerDiagnostic ? { providerDiagnostic: failure.providerDiagnostic } : {}),
       },
     };

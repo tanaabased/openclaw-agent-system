@@ -689,10 +689,11 @@ async function executeCodexDispatch(
     })
     .catch((error: unknown) => {
       if (nativeObject(error) && error.code === 'private-state-file-lock-busy') {
-        const contention = workflowFailure(error, error.code).contention;
+        const { contention, origin } = workflowFailure(error, error.code);
         return {
           status: 'busy',
           changed: false,
+          ...(origin ? { origin } : {}),
           ...(contention ? { contention } : {}),
           ...(childAction
             ? {

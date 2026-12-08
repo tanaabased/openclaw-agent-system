@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 
 import properLockfile from 'proper-lockfile';
 
+import type { OperationDiagnostic } from './operation-diagnostic.ts';
 import nodeErrorCode from '../utils/node-error-code.ts';
 import { holdsPrivateStateLock, type PrivateStateLockGuard } from './private-state-lock-context.ts';
 
@@ -45,9 +46,17 @@ export interface PrivateStateContention {
   heldMs?: number;
 }
 
+export type LockDiagnostic = OperationDiagnostic<
+  'private-state-file-lock',
+  'reentry' | 'local-queue-timeout' | 'filesystem-busy' | 'acquired-after-deadline'
+>;
+
 export class PrivateStateFileLockBusyError extends Error {
   readonly code = privateStateFileLockBusyErrorCode;
-  constructor(readonly contention?: PrivateStateContention) {
+  constructor(
+    readonly contention?: PrivateStateContention,
+    readonly origin?: LockDiagnostic,
+  ) {
     super(
       'The private state file lock is busy.' + (contention ? ' ' + JSON.stringify(contention) : ''),
     );
@@ -106,7 +115,7 @@ export default async function acquirePrivateStateFileLock(
     });
   const started = now();
   const deadline = started + (policy?.timeoutMs ?? 0);
-  const busy = () => {
+  const busy = (reason: LockDiagnostic['reason']) => {
     const holder = queues.get(key)?.[0];
     const contention: PrivateStateContention | undefined = policy
       ? {
@@ -119,10 +128,15 @@ export default async function acquirePrivateStateFileLock(
             : {}),
         }
       : undefined;
-    return new PrivateStateFileLockBusyError(contention);
+    return new PrivateStateFileLockBusyError(contention, {
+      source: 'private-state-file-lock',
+      reason,
+      elapsedMs: contention?.waitedMs ?? Math.max(0, Math.round(now() - started)),
+      ...(policy && { budgetMs: policy.timeoutMs }),
+    });
   };
   policy?.signal?.throwIfAborted();
-  if (holdsPrivateStateLock(key)) throw busy();
+  if (holdsPrivateStateLock(key)) throw busy('reentry');
   let slot: Slot | undefined;
   const leave = () => {
     if (!slot) return;
@@ -148,13 +162,16 @@ export default async function acquirePrivateStateFileLock(
           await Promise.race([
             ready.promise,
             new Promise<never>((_accept, reject) => {
-              cancel = schedule(() => reject(busy()), Math.max(0, deadline - now()));
+              cancel = schedule(
+                () => reject(busy('local-queue-timeout')),
+                Math.max(0, deadline - now()),
+              );
               aborted = () => reject(policy.signal!.reason);
               policy.signal?.addEventListener('abort', aborted, { once: true });
             }),
           ]);
           policy.signal?.throwIfAborted();
-          if (now() >= deadline) throw busy();
+          if (now() >= deadline) throw busy('local-queue-timeout');
         } finally {
           cancel();
           policy.signal?.removeEventListener('abort', aborted);
@@ -192,7 +209,7 @@ export default async function acquirePrivateStateFileLock(
         break;
       } catch (error) {
         if (nodeErrorCode(error) !== 'ELOCKED') throw error;
-        if (!policy || now() >= deadline) throw busy();
+        if (!policy || now() >= deadline) throw busy('filesystem-busy');
         await new Promise<void>((accept, reject) => {
           const aborted = () => {
             cancel();
@@ -212,7 +229,7 @@ export default async function acquirePrivateStateFileLock(
     if (policy?.signal?.aborted || (policy && policy.timeoutMs > 0 && now() > deadline)) {
       if (!lost) await release();
       policy.signal?.throwIfAborted();
-      throw busy();
+      throw busy('acquired-after-deadline');
     }
     if (slot) slot.heldAt = now();
     return {

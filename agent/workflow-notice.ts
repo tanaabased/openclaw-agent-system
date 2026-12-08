@@ -169,7 +169,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic, scan?: string): 
       severity: 'warning',
       title: 'Tracking files are temporarily busy',
       summary:
-        'Another operation is updating the tracking files. This attempt could not finish within its bounded wait.',
+        'This attempt could not acquire the tracking file lock within its acquisition policy.',
       next: 'The next scheduled check will retry. Keep existing work and receipts. Do not delete the lock or reset the chat; if this persists, inspect the operation holding the journal.',
     };
   if (code === 'dispatch-recovery-stale')

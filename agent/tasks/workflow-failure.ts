@@ -1,6 +1,7 @@
 import {
   PrivateStateFileLockBusyError,
   type PrivateStateContention,
+  type LockDiagnostic,
 } from '../../core/private-state-file-lock.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../../utils/provider-diagnostic.ts';
 import AssessmentValidationError from './assessment/assessment-validation.ts';
@@ -69,6 +70,7 @@ export default function workflowFailure(
 ) {
   let code: string | undefined;
   let diagnostic: ProviderDiagnostic | undefined;
+  let origin: LockDiagnostic | undefined;
   let contention: PrivateStateContention | undefined;
   let snapshotConflict: 'owner' | 'occurrence' | undefined;
   let inputVerificationReason: string | undefined;
@@ -83,7 +85,10 @@ export default function workflowFailure(
     step ??= failureSteps.get(value);
     const innerCategory = exceptionCategory(value);
     if (category === 'error' || category === 'unknown') category = innerCategory;
-    if (value instanceof PrivateStateFileLockBusyError) contention ??= value.contention;
+    if (value instanceof PrivateStateFileLockBusyError) {
+      contention ??= value.contention;
+      origin ??= value.origin;
+    }
     if (value instanceof AssessmentValidationError || value instanceof WorkflowRequestError)
       recovery ??= value.recovery;
     if (value instanceof ContextMaterialError && value.code.endsWith('-stale'))
@@ -132,6 +137,7 @@ export default function workflowFailure(
   return {
     code: code ?? fallback,
     ...(diagnostic ? { providerDiagnostic: diagnostic } : {}),
+    ...(origin ? { origin } : {}),
     ...(contention ? { contention } : {}),
     ...(snapshotConflict ? { snapshotConflict } : {}),
     ...(inputVerificationReason ? { inputVerificationReason } : {}),
