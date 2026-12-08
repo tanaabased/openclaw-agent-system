@@ -49,6 +49,46 @@ describe('agent/openclaw manual dispatch discovery', () => {
     assert.ok(!traces.some((event) => event.phase === 'check'));
   });
 
+  for (const race of ['review-lock', 'newer-run', 'reset'] as const)
+    it(`should conditionally save successful scheduled discovery across ${race}`, async () => {
+      const { journal } = await fixture.service.scope(fixture.manifest, fixture.root);
+      const checked = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const check = fixture.service.check.bind(fixture.service);
+      fixture.service.check = async (...args) => {
+        const result = await check(...args);
+        checked.resolve();
+        await resume.promise;
+        return result;
+      };
+      const next = fixture.next();
+      await checked.promise;
+      if (race === 'review-lock') {
+        const markerSaved = Promise.withResolvers<void>();
+        fixture.service.dependencies.discoveryTrace = (event) => {
+          if (event.phase === 'feedback') markerSaved.resolve();
+        };
+        await journal.exclusive(async () => {
+          resume.resolve();
+          await Promise.race([markerSaved.promise, next]);
+          assert.equal((await journal.read()).discoveryRun?.runId, fixture.coordinator.runId);
+        }, true, 'review-next');
+        await next;
+      } else {
+        if (race === 'reset') await journal.reset('new-generation');
+        else
+          await journal.transaction(async (state, save) => {
+            state.discoveryRun = { ...state.openclawOccurrence!, runId: 'successor' };
+            await save();
+          });
+        resume.resolve();
+        await assert.rejects(next, race === 'reset'
+          ? /notification-reset-stale-operation/ : /dispatch-occurrence-mismatch/);
+        assert.equal((await journal.read()).discoveryRun?.runId,
+          race === 'reset' ? undefined : 'successor');
+      }
+    });
+
   it('should not reuse a recent scan from a previous occurrence for manual entry', async () => {
     const discover = fixture.fixture.client.discoverAssigned;
     fixture.fixture.client.discoverAssigned = async () => ({

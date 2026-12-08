@@ -838,16 +838,33 @@ export default class OpenClawDispatch {
           await authority.assertCurrent?.();
           current = await this.scope(manifest, workspace);
         }
-        await current.journal.exclusive(async (state, save) => {
-          await authority.assertCurrent?.();
-          // retain only successful preparation; a failed scan must not become an empty pass.
-          state.discoveryRun = {
-            sessionKey: caller.sessionKey,
-            sessionId: caller.sessionId,
-            runId: caller.runId,
-          };
-          await save();
-        }, true, 'discovery-run-save');
+        await current.journal.transaction(
+          async (state, save) => {
+            await authority.assertCurrent?.();
+            state.discoveryRun = {
+              sessionKey: caller.sessionKey,
+              sessionId: caller.sessionId,
+              runId: caller.runId,
+            };
+            await save();
+          },
+          {
+            signal: authority.signal,
+            reconcile: (_before, _proposed, latest) => {
+              // Check the pre-discovery snapshot, not just the state at the start of save.
+              if (latest.resetGeneration !== snapshot.resetGeneration)
+                throw new Error('notification-reset-stale-operation');
+              if (
+                !isDeepStrictEqual(latest.openclawOccurrence, snapshot.openclawOccurrence) ||
+                (!operator && (!latest.openclawOccurrence ||
+                  !sameIntakeRun(latest.openclawOccurrence, caller))) ||
+                (!isDeepStrictEqual(latest.discoveryRun, snapshot.discoveryRun) &&
+                  !(latest.discoveryRun && sameIntakeRun(latest.discoveryRun, caller)))
+              )
+                throw new Error('dispatch-occurrence-mismatch');
+            },
+          },
+        );
       }
     }
     const snapshot = await current.journal.read();
