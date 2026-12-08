@@ -1103,12 +1103,18 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  beginNotificationReset(record: NotificationResetRecord, expected: IntakeState | undefined) {
+  beginNotificationReset(
+    record: NotificationResetRecord,
+    expected: { intake: IntakeState | undefined; records: DispatchEnvelope['records'] },
+  ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          if (!isDeepStrictEqual(readIntake(tx, record.scope), expected))
+          if (
+            !isDeepStrictEqual(readIntake(tx, record.scope), expected.intake) ||
+            !isDeepStrictEqual(readDispatch(tx, record.scope)?.records ?? [], expected.records)
+          )
             throw new Error('notification-reset-preview-changed');
           tx.insert(notificationResets).values(resetRow(record)).run();
           saveResetResources(tx, record);
@@ -1135,11 +1141,25 @@ class SqliteAgentStore extends SqliteDatabase {
     return this.use(true, (db) => db.transaction((tx) => readDispatch(tx, scope)));
   }
 
-  saveDispatch(scope: string, { records, ...value }: DispatchEnvelope, expected: DispatchEnvelope) {
+  saveDispatch(
+    scope: string,
+    { records, ...value }: DispatchEnvelope,
+    expected: DispatchEnvelope,
+    resetOwner = false,
+  ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
+          if (
+            !resetOwner &&
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, expected.scope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
           const current = readDispatch(tx, scope) ?? {
             version: 4,
             scope: expected.scope,

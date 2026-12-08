@@ -137,6 +137,7 @@ export interface BoundStorage {
         scope: string,
         state: DispatchEnvelope,
         expected: DispatchEnvelope,
+        resetOwner?: boolean,
       ): Promise<void>;
       changeIntake<T>(
         scope: string,
@@ -146,7 +147,7 @@ export interface BoundStorage {
       saveNotificationReset(record: NotificationResetRecord): Promise<void>;
       beginNotificationReset(
         record: NotificationResetRecord,
-        expected: IntakeState | undefined,
+        expected: { intake: IntakeState | undefined; records: DispatchEnvelope['records'] },
       ): Promise<void>;
       clearIntake(scope: string): Promise<void>;
     };

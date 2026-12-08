@@ -124,15 +124,19 @@ export default class NotificationResetStore {
   async inspect<T>(run: (record?: NotificationResetRecord) => Promise<T>) {
     return run(await this.read());
   }
-  async intakeCheckpoint() {
-    return { expected: await this.storage.readIntake(this.scope) };
+  async inventoryCheckpoint() {
+    const [intake, dispatch] = await Promise.all([
+      this.storage.readIntake(this.scope),
+      this.storage.readDispatch(this.scope),
+    ]);
+    return { intake, records: dispatch?.records ?? [] };
   }
   async exclusive<T>(
     run: (
       record: NotificationResetRecord | undefined,
       save: (
         record: NotificationResetRecord,
-        checkpoint?: Awaited<ReturnType<NotificationResetStore['intakeCheckpoint']>>,
+        checkpoint?: Awaited<ReturnType<NotificationResetStore['inventoryCheckpoint']>>,
       ) => Promise<void>,
       remove: () => Promise<void>,
     ) => Promise<T>,
@@ -149,7 +153,7 @@ export default class NotificationResetStore {
             const contents = JSON.stringify(record);
             if (Buffer.byteLength(contents) > maximumBytes)
               throw new Error('The notification reset exceeds its size limit.');
-            if (checkpoint) return this.storage.beginNotificationReset(record, checkpoint.expected);
+            if (checkpoint) return this.storage.beginNotificationReset(record, checkpoint);
             await this.storage.saveNotificationReset(record);
           },
           async () => {

@@ -1,5 +1,6 @@
 import type { PrivateStateContention } from '../../core/private-state-file-lock.ts';
 import type { PrivateStateLockGuard } from '../../core/private-state-lock-context.ts';
+import { ownsNotificationReset } from '../notification-reset-state.ts';
 import withWorkflowLock from './workflow-lock.ts';
 import type { BoundStorage } from './storage-lifecycle.ts';
 import type { DispatchRecord, DispatchState } from '../tasks/dispatch/codex-dispatch-state.ts';
@@ -19,7 +20,7 @@ export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: s
     read: () => agent.readDispatch(scope),
     readThread: (threadId: string) => agent.readDispatchThread(scope, threadId),
     save(state: DispatchEnvelope, expected: DispatchEnvelope) {
-      return agent.saveDispatch(scope, state, expected);
+      return agent.saveDispatch(scope, state, expected, ownsNotificationReset(expected.scope, agent));
     },
   };
 }

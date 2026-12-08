@@ -90,7 +90,7 @@ export default async function resetNotifications(input: {
   const { store, adapter, preview } = input;
   return store.exclusive(async (retained, save, remove) => {
     const record = await adapter.fence(async () => {
-      const checkpoint = retained ? undefined : await store.intakeCheckpoint();
+      const checkpoint = retained ? undefined : await store.inventoryCheckpoint();
       const snapshot = retained ?? (await adapter.snapshot());
       if (
         automationHash([snapshot, preview.fresh === true]) !== preview.fingerprint ||
