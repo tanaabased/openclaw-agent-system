@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import type { OpenClawPluginToolFactory } from 'openclaw/plugin-sdk/plugin-entry';
 
@@ -11,6 +12,7 @@ import AgentSystemToolRegistry from '../api/registry.ts';
 import AgentSystemToolRuntime from '../api/runtime.ts';
 import executeOpenClawDeliveryGit from '../core/openclaw-delivery-git.ts';
 import type { AgentSystemCliRunner, AgentSystemCliRunRequest } from '../api/types.ts';
+import { createGitSshResources } from '../tools/git/ssh-resource-service.ts';
 import { createGitTool, createGitToolDefinition } from '../tools/git/tool.ts';
 import type { AgentManifest } from '../manifest/types.ts';
 
@@ -80,10 +82,28 @@ describe('tools/git/tool', () => {
     };
   }
 
+  const runFixtureGit: AgentSystemCliRunner = async (request) => {
+    const result = spawnSync(request.executable, request.argv, {
+      cwd: request.cwd,
+      encoding: 'utf8',
+      env: request.environment,
+      timeout: request.timeoutMs,
+    });
+    if (result.error) throw result.error;
+    return {
+      exitCode: result.status,
+      stderr: result.stderr,
+      stdout: result.stdout,
+      timedOut: false,
+      truncated: false,
+    };
+  };
+
   function createRuntime(
     requests: AgentSystemCliRunRequest[],
     environmentCalls: string[] = [],
     runGit?: AgentSystemCliRunner,
+    fixtures?: { other: ReturnType<typeof loadedManifest>; signingKey: string },
   ): AgentSystemToolRuntime {
     return new AgentSystemToolRuntime({
       resolveExecutable: async (name) => `/usr/bin/${name}`,
@@ -96,11 +116,13 @@ describe('tools/git/tool', () => {
         async loadForAgentId(agentId) {
           environmentCalls.push(agentId);
           return {
-            ...loadedManifest(),
+            ...(fixtures && agentId === fixtures.other.scope.agentId
+              ? fixtures.other
+              : loadedManifest()),
             environment: {
               values: {
                 AGENT_EMAIL: 'data@example.com',
-                GIT_SIGNING_KEY: 'private-key-material',
+                GIT_SIGNING_KEY: fixtures?.signingKey ?? 'private-key-material',
               },
               variables: [],
             },
@@ -109,8 +131,10 @@ describe('tools/git/tool', () => {
       },
       logger: { error() {}, info() {} },
       manifestService: {
-        async loadForAgentId() {
-          return loadedManifest();
+        async loadForAgentId(agentId) {
+          return fixtures && agentId === fixtures.other.scope.agentId
+            ? fixtures.other
+            : loadedManifest();
         },
         async loadForCommandDirectory(path) {
           assert.equal(path, repositoryDir);
@@ -224,22 +248,7 @@ describe('tools/git/tool', () => {
 
   it('should create and check out a branch through managed Git', async () => {
     const registry = new AgentSystemToolRegistry([createGitTool()]);
-    const runtime = createRuntime([], [], async (request) => {
-      const result = spawnSync(request.executable, request.argv, {
-        cwd: request.cwd,
-        encoding: 'utf8',
-        env: request.environment,
-        timeout: request.timeoutMs,
-      });
-      if (result.error) throw result.error;
-      return {
-        exitCode: result.status,
-        stderr: result.stderr,
-        stdout: result.stdout,
-        timedOut: false,
-        truncated: false,
-      };
-    });
+    const runtime = createRuntime([], [], runFixtureGit);
     const scope = { source: 'command' as const, workspaceDir: repositoryDir };
     async function git(...argv: string[]) {
       const result = await registry.invoke('git', runtime, argv, scope);
@@ -290,7 +299,7 @@ describe('tools/git/tool', () => {
     assert.equal((result.details as { output: { exitCode: number } }).output.exitCode, 0);
   });
 
-  it('should admit declared local repositories only for operator commands', async () => {
+  it('should preserve declared local repositories for operator commands', async () => {
     const requests: AgentSystemCliRunRequest[] = [];
     const localRepository = join(root, 'sources', 'agent-system');
     const outside = join(root, 'outside');
@@ -331,22 +340,48 @@ describe('tools/git/tool', () => {
     assert.equal(requests.length, 1);
   });
 
-  it('should keep declared local repositories unavailable to native tools', async () => {
-    const requests: AgentSystemCliRunRequest[] = [];
-    const localRepository = join(root, 'sources', 'agent-system');
-    const worktreeRoot = join(root, 'external-worktrees');
+  it('should allow native git writes in the declared checkout for the bound agent', async () => {
+    const first = join(root, 'sources', 'first');
+    const second = join(root, 'sources', 'second');
+    const remote = join(root, 'remote.git');
+    const nested = join(first, 'src');
     await Promise.all([
-      mkdir(localRepository, { recursive: true }),
-      mkdir(worktreeRoot, { recursive: true }),
+      mkdir(nested, { recursive: true }),
+      mkdir(second, { recursive: true }),
+      mkdir(remote),
     ]);
+    const keyPath = join(root, 'signing-key');
+    const generated = spawnSync(
+      '/usr/bin/ssh-keygen',
+      ['-q', '-t', 'ed25519', '-N', '', '-f', keyPath],
+      { encoding: 'utf8' },
+    );
+    assert.equal(generated.status, 0, generated.stderr);
+    const signingKey = await readFile(keyPath, 'utf8');
+    const publicKey = await readFile(keyPath + '.pub', 'utf8');
+    await writeFile(join(workspaceDir, 'allowed-signers'), 'data@example.com ' + publicKey);
     manifest.git = {
-      worktrees: {
-        repositories: { local: { 'agent-system': localRepository } },
-        root: worktreeRoot,
+      signing: { key: 'GIT_SIGNING_KEY', allowedSignersFile: 'allowed-signers' },
+      worktrees: { repositories: { local: { source: first, remote } } },
+    };
+    const otherWorkspace = join(root, 'other-workspace');
+    await mkdir(otherWorkspace);
+    const other = {
+      ...loadedManifest(),
+      scope: { agentId: 'other', workspaceDir: otherWorkspace },
+      manifest: {
+        schemaVersion: 1 as const,
+        agent: { id: 'other', name: 'Other', email: 'other@example.com' },
+        git: { worktrees: { repositories: { local: { source: second } } } },
       },
     };
-    const registered = createGitTool();
-    const runtime = createRuntime(requests);
+    const requests: AgentSystemCliRunRequest[] = [];
+    const runtime = createRuntime(requests, [], runFixtureGit, { other, signingKey });
+    const registered = createGitTool({
+      sshResourceService: createGitSshResources(fileURLToPath(new URL('..', import.meta.url)), {
+        baseEnvironment: { PATH: '/usr/bin:/bin' },
+      }),
+    });
     let factory: OpenClawPluginToolFactory | undefined;
     registered.registerTools(
       {
@@ -356,21 +391,62 @@ describe('tools/git/tool', () => {
       } as never,
       runtime,
     );
-    const produced = factory?.({ agentId: 'data', workspaceDir });
-    const tool = Array.isArray(produced) ? produced[0] : produced;
-    assert.ok(tool);
 
-    await assert.rejects(
-      tool.execute(
-        'call-1',
-        { argv: ['status', '--short'], cwd: localRepository },
-        new AbortController().signal,
-        undefined,
-      ),
-      (error: unknown) =>
-        error instanceof AgentSystemToolError && error.code === 'invalid_arguments',
+    function nativeGit(agentId: string, agentWorkspace: string) {
+      const produced = factory?.({ agentId, workspaceDir: agentWorkspace });
+      const tool = Array.isArray(produced) ? produced[0] : produced;
+      assert.ok(tool);
+      return async (cwd: string, ...argv: string[]) => {
+        const result = await tool.execute(
+          'call-1',
+          { argv, cwd },
+          new AbortController().signal,
+          undefined,
+        );
+        const output = (
+          result.details as { output: { exitCode: number; stdout: string; stderr: string } }
+        ).output;
+        assert.equal(output.exitCode, 0, output.stderr);
+        return output.stdout.trim();
+      };
+    }
+
+    const git = nativeGit('data', workspaceDir);
+    const otherGit = nativeGit('other', otherWorkspace);
+    await git(first, 'init');
+    await git(first, 'commit', '--allow-empty', '-m', 'seed');
+    await git(remote, 'init', '--bare');
+    await otherGit(second, 'init');
+    await git(nested, 'switch', '-c', 'diagnostics');
+    await writeFile(join(nested, 'change.txt'), 'diagnostic change\n');
+    assert.equal(await git(first, 'status', '--short'), '?? src/');
+    await git(nested, 'add', 'change.txt');
+    await git(first, 'commit', '-m', 'record diagnostics');
+    await git(first, 'verify-commit', 'HEAD');
+    assert.equal(
+      await git(first, 'log', '-1', '--format=%an <%ae> / %cn <%ce>'),
+      'Data <data@example.com> / Data <data@example.com>',
     );
-    assert.deepEqual(requests, []);
+    const head = await git(first, 'rev-parse', 'HEAD');
+    await git(first, 'push', remote, 'HEAD:refs/heads/diagnostics');
+    assert.equal(await git(remote, 'rev-parse', 'refs/heads/diagnostics'), head);
+    assert.equal(await otherGit(second, 'status', '--short'), '');
+
+    const outside = join(root, 'sources', 'first-unregistered');
+    await mkdir(outside);
+    await symlink(outside, join(first, 'escape'));
+    const runCount = requests.length;
+    for (const [run, path] of [
+      [otherGit, first],
+      [git, second],
+      [git, outside],
+      [git, join(first, 'escape')],
+      [git, first + '/../first-unregistered'],
+      [git, '../sources/first'],
+    ] as const) {
+      await assert.rejects(run(path, 'status', '--short'), { code: 'invalid_arguments' });
+    }
+    assert.equal(requests.length, runCount);
   });
 
   it('should reject escape options, raw worktrees, and protected pushes before loading environment', async () => {

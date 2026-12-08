@@ -54,7 +54,7 @@ Use `agent_system_git` for working-tree and repository operations when the activ
 
 ## Inputs
 
-Pass ordinary noninteractive `git` arguments in `argv`. Native tool calls may provide a `cwd` inside the agent workspace or configured worktree root. Trusted operator commands may also preserve a caller directory inside a local repository declared in `git.worktrees.repositories.local`. Use `stdin` only for ordinary command input below 64 KiB.
+Pass ordinary noninteractive `git` arguments in `argv`. In OpenClaw, pass `cwd` inside the agent workspace, configured worktree root, or a trusted local checkout declared for the active agent in `git.worktrees.repositories.local`. For a declared checkout, use its canonical path; Git changes that checkout directly. Trusted operator commands may preserve their caller directory inside a declared local repository. Use `stdin` only for ordinary command input below 64 KiB.
 
 ```json
 { "argv": ["status", "--short"], "cwd": "project" }
@@ -98,4 +98,4 @@ The native tool returns structured `exitCode`, `stdout`, `stderr`, and `truncate
 - Confirm the tool used the active agent rather than a model-supplied identity.
 - Confirm the effective author and committer match the manifest when creating a commit.
 - When signing is configured, confirm created commits and tags are signed and use local trust claims only when an allowed-signers file verifies them.
-- Confirm native-tool working directories stay inside the bound agent workspace or configured worktree root. Operator commands may additionally use declared local repositories.
+- Confirm native Git working directories stay inside the bound agent workspace, configured worktree root, or a local repository declared for that agent.

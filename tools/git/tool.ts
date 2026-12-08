@@ -129,7 +129,7 @@ function validateInput(input: GitToolInput): void {
   ) {
     toolError(
       'invalid_arguments',
-      'The Git working directory must stay inside the agent workspace or configured worktree root.',
+      'The Git working directory must stay inside the agent workspace, configured worktree root, or a declared local repository.',
     );
   }
 
@@ -318,9 +318,7 @@ export function createGitToolDefinition(
       admittedWorkingDirectories(_input, configuration, scope) {
         if (!configuration.worktrees) return [];
         const layout = resolveGitWorktreeLayout(scope.workspaceDir, configuration.worktrees);
-        return scope.source === 'tool'
-          ? [layout.worktreeRoot]
-          : [layout.worktreeRoot, ...Object.values(layout.localRepositories)];
+        return [layout.worktreeRoot, ...Object.values(layout.localRepositories)];
       },
       workingDirectory(input, _configuration, scope) {
         if (scope.source !== 'tool') return scope.commandWorkingDirectory;
@@ -333,7 +331,7 @@ export function createGitToolDefinition(
     tool: {
       classify: classifyGitOperation,
       description:
-        'Run Git with the active Agent System agent identity, managed SSH signing, and a contained working directory. Supply ordinary non-interactive git arguments in argv, optional bounded stdin, and an optional cwd inside the agent workspace or configured worktree root. Configuration mutation, signing overrides, credential commands, hooks, and working-directory escape options are unavailable.',
+        'Run Git with the active Agent System agent identity, managed SSH signing, and a contained working directory. Supply ordinary non-interactive git arguments in argv, optional bounded stdin, and an optional cwd inside the agent workspace, configured worktree root, or a local repository declared for the active agent. Configuration mutation, signing overrides, credential commands, hooks, and working-directory escape options are unavailable.',
       inputFromCommand(argv, stdin): GitToolInput {
         return { argv: [...argv], ...(stdin === undefined ? {} : { stdin }) };
       },
