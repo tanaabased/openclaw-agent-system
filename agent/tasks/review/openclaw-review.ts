@@ -33,6 +33,7 @@ import feedbackPresentation from '../feedback/feedback-presentation.ts';
 import publishOwnedReview from './publish-owned-review.ts';
 import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
 import discoverReviews, {
+  ReviewCheckpointConflict,
   recordReviewRead,
   reviewDiscoveryFailure,
   type ReviewDeferral,
@@ -99,32 +100,36 @@ export default async function openClawReview(
     let targetId: string | undefined;
     if (input.operation === 'retire') {
       if (!operatorInput || !input.target) throw new Error('review-operator-target-required');
-      targetId = await journal.exclusive(async (state, save) => {
-        const found = state.records.filter(
-          (r) =>
-            r.reviewAdmission && !r.supersededBy && !r.reset && reviewTarget(r) === input.target,
-        );
-        if (found.length !== 1) throw new Error('review-target-unavailable');
-        const record = found[0]!;
-        const now = Date.now();
-        record.retirement = assignmentRetirement({
-          previous: record.retirement,
-          reason: 'operator-requested',
-          intakeId: record.id,
-          now,
-          graceMinutes: 0,
-          operatorRequest: {
-            at: now,
-            targetId: record.id,
-            caller: caller.sessionKey,
-            turnId: caller.runId,
-            inputId: operatorInput.inputEventId,
-          },
-        });
-        await authority.assertCurrent?.();
-        await save();
-        return record.id;
-      }, true, 'review-retire');
+      targetId = await journal.exclusive(
+        async (state, save) => {
+          const found = state.records.filter(
+            (r) =>
+              r.reviewAdmission && !r.supersededBy && !r.reset && reviewTarget(r) === input.target,
+          );
+          if (found.length !== 1) throw new Error('review-target-unavailable');
+          const record = found[0]!;
+          const now = Date.now();
+          record.retirement = assignmentRetirement({
+            previous: record.retirement,
+            reason: 'operator-requested',
+            intakeId: record.id,
+            now,
+            graceMinutes: 0,
+            operatorRequest: {
+              at: now,
+              targetId: record.id,
+              caller: caller.sessionKey,
+              turnId: caller.runId,
+              inputId: operatorInput.inputEventId,
+            },
+          });
+          await authority.assertCurrent?.();
+          await save();
+          return record.id;
+        },
+        true,
+        'review-retire',
+      );
     }
     const result = await reconcileOpenClawLifecycle({
       service: new OpenClawDispatchContext(deps),
@@ -137,7 +142,12 @@ export default async function openClawReview(
     });
     if (targetId) return result ?? { status: 'retirement-pending', target: input.target };
   }
-  const run = async (state: OpenClawDispatchState, save: () => Promise<void>, signal: AbortSignal, observing = false) => {
+  const run = async (
+    state: OpenClawDispatchState,
+    save: () => Promise<void>,
+    signal: AbortSignal,
+    observing = false,
+  ) => {
     const active = state.records.filter(
       (r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy,
     );
@@ -190,10 +200,83 @@ export default async function openClawReview(
       agentId: manifest.agent.id,
     };
     const now = Date.now();
+    type Record = OpenClawDispatchState['records'][number];
+    // Compare the evidence used by the read, not the journal revision. Check again
+    // inside the SQLite commit so a same-review change cannot race the save.
+    const checkpoint = async (
+      stage: 'admission' | 'feedback' | 'waiting',
+      target: string,
+      select: (record: Record) => boolean,
+      update: (latest: OpenClawDispatchState) => void,
+    ) => {
+      const expected = state.records.filter(select);
+      const check = (latest: OpenClawDispatchState) => {
+        if (latest.resetGeneration !== state.resetGeneration)
+          throw new Error('notification-reset-stale-operation');
+        if (!isDeepStrictEqual(latest.records.filter(select), expected))
+          throw new Error('private-state-snapshot-conflict');
+      };
+      try {
+        await journal.transaction(
+          async (latest, commit) => {
+            check(latest);
+            update(latest);
+            await commit();
+          },
+          { signal, validate: check },
+        );
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          ['notification-reset-stale-operation', 'private-state-snapshot-conflict'].includes(
+            error.message,
+          )
+        )
+          throw new ReviewCheckpointConflict(
+            error.message,
+            'review-' + input.operation,
+            stage,
+            target,
+          );
+        throw error;
+      }
+    };
+    const withCurrentReview = <T>(
+      record: Record,
+      stage: string,
+      action: (
+        latest: OpenClawDispatchState,
+        live: Record,
+        save: () => Promise<void>,
+        current: () => Promise<void>,
+      ) => Promise<T>,
+    ) =>
+      journal.exclusive(
+        async (latest, commit, held) => {
+          const live = latest.records.find((r) => r.id === record.id);
+          const reset = latest.resetGeneration !== state.resetGeneration;
+          if (reset || !live || !isDeepStrictEqual(live, record))
+            throw new ReviewCheckpointConflict(
+              reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
+              'review-next',
+              stage,
+              reviewTarget(record),
+            );
+          const assertCurrent = async () => {
+            held.throwIfAborted();
+            await fresh();
+            held.throwIfAborted();
+          };
+          await assertCurrent();
+          return action(latest, live, commit, assertCurrent);
+        },
+        true,
+        'review-next',
+        signal,
+      );
     const retain = async (admission: ReviewAdmission) => {
       const previous = active.find((r) => r.issueKey === reviewKey(admission));
       if (previous?.request || state.records.some((r) => r.id === admission.id)) return;
-      if (previous) previous.supersededBy = admission.id;
       const record = {
         id: admission.id,
         reviewAdmission: admission,
@@ -202,10 +285,21 @@ export default async function openClawReview(
         createdAt: now,
         manifestDigest,
       };
-      state.records.push(record);
-      active.push(record);
+      const apply = (latest: OpenClawDispatchState) => {
+        if (previous) latest.records.find((r) => r.id === previous.id)!.supersededBy = admission.id;
+        latest.records.push(record);
+      };
       await fresh();
-      await save();
+      if (observing)
+        await checkpoint(
+          'admission',
+          reviewTarget(record),
+          (r) => r.issueKey === record.issueKey,
+          apply,
+        );
+      apply(state);
+      active.push(record);
+      if (!observing) await save();
     };
     if (owned) {
       if (target || !['context', 'publish', 'reconcile'].includes(input.operation))
@@ -272,9 +366,31 @@ export default async function openClawReview(
       )
         pendingNotices.set(record, { target: reviewTarget(record), code: 'waiting-ci' });
     };
-    const saveNotices = async () => {
+    const saveNotices = async (conflicts: ReviewObstacle[]) => {
       if (!pendingNotices.size) return [];
       await fresh();
+      if (observing) {
+        const saved = [];
+        for (const [record, notice] of pendingNotices) {
+          try {
+            await checkpoint(
+              'waiting',
+              reviewTarget(record),
+              (r) => r.id === record.id,
+              (latest) => {
+                latest.records.find((r) => r.id === record.id)!.reviewWaitingNotice = true;
+              },
+            );
+          } catch (error) {
+            if (!(error instanceof ReviewCheckpointConflict)) throw error;
+            conflicts.push(reviewDiscoveryFailure(error, error.message));
+            continue;
+          }
+          record.reviewWaitingNotice = true;
+          saved.push(notice);
+        }
+        return saved;
+      }
       for (const record of pendingNotices.keys()) record.reviewWaitingNotice = true;
       try {
         await save();
@@ -383,7 +499,7 @@ export default async function openClawReview(
       }
       if (attempted < unchecked.length)
         deferred.push({ operation: 'observation', started: false, remainingMs: budget.remaining });
-      const waiting = await saveNotices();
+      const waiting = await saveNotices(scan.obstacles);
       const status =
         scan.status === 'failed'
           ? 'failed'
@@ -434,12 +550,13 @@ export default async function openClawReview(
         )
       : candidates;
     const finish = async <T extends object>(result: T) => {
-      const notices = await saveNotices();
-      if (!notices.length) return result;
+      const conflicts: ReviewObstacle[] = [];
+      const notices = await saveNotices(conflicts);
+      if (!notices.length && !conflicts.length) return result;
       return {
         ...result,
         presentation: [
-          reviewIntake('waiting', notices),
+          reviewIntake(conflicts.length ? 'obstacles' : 'waiting', [...conflicts, ...notices]),
           'presentation' in result ? result.presentation : undefined,
         ]
           .filter(Boolean)
@@ -480,33 +597,48 @@ export default async function openClawReview(
           };
           const { event, feedback } = await (slice ? slice.read('review-feedback', scan) : scan());
           if (feedback) {
+            if (observing)
+              await checkpoint(
+                'feedback',
+                url,
+                (r) => r.id === record.id,
+                (latest) => {
+                  latest.records.find((r) => r.id === record.id)!.feedback = feedback;
+                },
+              );
             record.feedback = feedback;
-            await save();
+            if (!observing) await save();
           }
           work.complete(record.id, 'review-feedback');
           work.complete(record.id, 'review-feedback-identity');
           if (event) {
-            const authorizeInput = async () => {
-              await authorizeFeedback({
-                conversation: true,
-                record,
-                event,
-                intake: admission,
-                policy,
-                provider: client,
-                assertCurrent: fresh,
-              });
-            };
-            await authorizeInput();
-            return finish(
-              await deps.credential.use(authority, (request) =>
+            const deliver = async (
+              record: NoticeRecord,
+              save: () => Promise<void>,
+              assertCurrent: () => Promise<void>,
+            ) => {
+              const liveEvent = record.feedback?.events.find((e) => e.id === event.id);
+              if (!liveEvent) throw new Error('review-preparation-stale');
+              const authorizeInput = async () => {
+                await authorizeFeedback({
+                  conversation: true,
+                  record,
+                  event: liveEvent,
+                  intake: admission,
+                  policy,
+                  provider: client,
+                  assertCurrent,
+                });
+              };
+              await authorizeInput();
+              return deps.credential.use(authority, (request) =>
                 advanceFeedbackTurn({
                   record,
-                  event,
+                  event: liveEvent,
                   request,
                   config: deps.config(),
                   save,
-                  assertCurrent: fresh,
+                  assertCurrent,
                   authorizeInput,
                   sourcePresentation: feedbackPresentation(
                     event,
@@ -514,8 +646,16 @@ export default async function openClawReview(
                     'review-request',
                   ),
                 }),
-              ),
-            );
+              );
+            };
+            const result = observing
+              ? await withCurrentReview(
+                  record,
+                  'feedback-delivery',
+                  (_latest, live, commit, current) => deliver(live, commit, current),
+                )
+              : await deliver(record, save, fresh);
+            return finish(result);
           }
         }
         const observed =
@@ -585,7 +725,8 @@ export default async function openClawReview(
                 mode: route.decision,
                 eligibleInstanceIds: route.eligibleInstanceIds,
                 hasCapacity:
-                  openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup).available > 0,
+                  openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup).available >
+                  0,
               });
               if (!['local', 'owned'].includes(decision.status)) {
                 if (target) return { ...decision, target: url };
@@ -739,7 +880,13 @@ export default async function openClawReview(
               status: receipt.status,
               target: url,
               presentation: reviewIntake(
-                receipt.status === 'delivered' ? (resumed ? 'resumed' : 'created') : 'obstacles',
+                receipt.status === 'delivered'
+                  ? resumed
+                    ? 'resumed'
+                    : 'created'
+                  : receipt.status === 'pending'
+                    ? 'waiting'
+                    : 'obstacles',
                 [
                   {
                     target: url,
@@ -757,18 +904,7 @@ export default async function openClawReview(
           return delivery;
         };
         const result = observing
-          ? await journal.exclusive(async (latest, commit, held) => {
-              const live = latest.records.find((r) => r.id === record.id);
-              if (latest.resetGeneration !== state.resetGeneration || !live || !isDeepStrictEqual(live, record))
-                throw new Error('review-preparation-stale');
-              const assertCurrent = async () => {
-                held.throwIfAborted();
-                await fresh();
-                held.throwIfAborted();
-              };
-              await assertCurrent();
-              return act(latest, live, commit, assertCurrent);
-            }, true, 'review-next', signal)
+          ? await withCurrentReview(record, 'review-action', act)
           : await act(state, record, save, fresh);
         if (result) return finish(result);
       } catch (error) {
@@ -799,15 +935,15 @@ export default async function openClawReview(
         : { presentation: scanCard(obstacles, waiting) }),
     });
   };
-  const operation = input.operation === 'scan' ? 'review-scan' : input.operation === 'next' ? 'review-next' : 'review-dispatch';
-  if (input.operation === 'next' && coordinator && !input.target) {
-    return journal.transaction((state, save, signal) => {
-      // Existing reviewer chats can deliver feedback or reconcile receipts. Keep their
-      // effect protocol exclusive; unstarted reviews need no lock to observe GitHub.
-      if (!state.records.some((r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy && r.sessionCreation?.verified))
-        return run(state, save, signal, true);
-      return journal.exclusive(run, true, operation, signal);
-    }, { signal: authority.signal });
-  }
+  const operation =
+    input.operation === 'scan'
+      ? 'review-scan'
+      : input.operation === 'next'
+        ? 'review-next'
+        : 'review-dispatch';
+  if (['next', 'scan'].includes(input.operation) && coordinator && !input.target)
+    return journal.transaction((state, save, signal) => run(state, save, signal, true), {
+      signal: authority.signal,
+    });
   return journal.exclusive(run, true, operation, authority.signal);
 }

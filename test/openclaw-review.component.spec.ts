@@ -143,8 +143,44 @@ describe('openclaw independent review', () => {
     const existing = await f.record();
     const reviewer = existing.threadId!;
     comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const comments = provider.listIssueComments;
+    provider.listIssueComments = async (...args) => {
+      await journal.transaction(async (state, save) => {
+        state.records.find((r) => r.id === existing.id)!.context = 'changed during feedback';
+        await save();
+      });
+      return comments(...args);
+    };
+    revealFeedback = true;
+    const conflict = await call('next');
+    assert.equal(conflict.status, 'obstacles');
+    assert.match(
+      String('presentation' in conflict && conflict.presentation),
+      /review-next.*feedback.*review record changed/,
+    );
+    assert.equal(f.sends().length, 1, 'stale feedback must not send a turn');
+    revealFeedback = false;
+    provider.listIssueComments = comments;
     searched = [ciPR];
+    const search = provider.discoverReviewRequests;
+    let retirementFinished = false;
+    provider.discoverReviewRequests = async (...args) => {
+      await journal.exclusive(
+        async () => {
+          retirementFinished = true;
+        },
+        false,
+        'retirement-effects',
+      );
+      return search(...args);
+    };
     await call('scan');
+    assert.ok(
+      retirementFinished,
+      'retirement must acquire the lock before the provider read returns',
+    );
+    provider.discoverReviewRequests = search;
     assert.equal(f.creates().length, 1, 'known running ci holds the new reviewer');
     searched = [];
     ciReads.length = 0;
@@ -182,7 +218,21 @@ describe('openclaw independent review', () => {
     firstRunning = true;
     secondRunning = false;
     assert.equal((await call('scan')).status, 'observed');
+    provider.listIssueComments = async (...args) => {
+      await journal.transaction(async (state, save) => {
+        state.records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)!.context =
+          'independent checkpoint';
+        await save();
+      });
+      return comments(...args);
+    };
     assert.equal((await call('next')).status, 'feedback-completed');
+    assert.equal(
+      (await journal.read()).records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)
+        ?.context,
+      'independent checkpoint',
+    );
+    provider.listIssueComments = comments;
     assert.equal((await call('next')).status, 'routing-required');
     assert.deepEqual(
       ciReads,
@@ -206,6 +256,15 @@ describe('openclaw independent review', () => {
     } finally {
       Date.now = now;
     }
+    f.consumeSend = false;
+    const pending = await prepare(ciPR.number);
+    assert.equal(pending.status, 'pending');
+    assert.match(
+      String('presentation' in pending && pending.presentation),
+      /⏳[\s\S]*Reviewer delivery awaiting confirmation/u,
+    );
+    assert.doesNotMatch(String('presentation' in pending && pending.presentation), /⚠️|❌/u);
+    f.inputReceipts.splice(0);
     assert.equal((await prepare(ciPR.number)).status, 'delivered');
     assert.equal((await call('next')).status, 'unchanged');
     assert.equal(f.creates().length, 2);
@@ -222,6 +281,17 @@ describe('openclaw independent review', () => {
     ciReads.length = 0;
     assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
     assert.deepEqual(ciReads, [], 'closure wakes the coordinator without a ci read');
+    provider.listIssueComments = async (...args) => {
+      await journal.reset('a'.repeat(64));
+      return comments(...args);
+    };
+    const reset = await call('next');
+    assert.match(
+      String('presentation' in reset && reset.presentation),
+      /review-next.*feedback.*notifications reset/,
+    );
+    assert.deepEqual((await journal.read()).records, []);
+    assert.equal(f.sends().length, 3);
   });
 
   it('finishes an overlapping assignment pass while preserving one waiting notice and review', async () => {

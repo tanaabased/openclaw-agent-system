@@ -77,6 +77,7 @@ export function reviewRequested(
 }
 
 export type ReviewNoticeItem = {
+  checkpoint?: string;
   readOperation?: string;
   target?: string;
   chat?: string;
@@ -117,12 +118,25 @@ function cooldownDetail(item?: ReviewNoticeItem) {
   if (d?.provider !== 'github' || d.classification !== 'rate-limit') return undefined;
   const read = item?.readOperation ? text(item.readOperation) : 'GitHub request';
   if (d.localBackoffMs != null)
-    return read + ': skipped locally; no request sent. Cooldown remaining: ' + Math.ceil(d.localBackoffMs / 1000) + 's.';
-  const wait = d.retryAfterMs != null
-    ? 'Retry-After: ' + Math.ceil(d.retryAfterMs / 1000) + 's'
-    : 'fallback: ' + githubFallbackCooldownMs / 1000 + 's';
-  return read + ': GitHub throttled the request' + (d.httpStatus ? ' (HTTP ' + d.httpStatus + ')' : '') +
-    '. ' + wait + (d.resetAt != null ? '; reported quota reset: ' + new Date(d.resetAt).toISOString() : '') + '.';
+    return (
+      read +
+      ': skipped locally; no request sent. Cooldown remaining: ' +
+      Math.ceil(d.localBackoffMs / 1000) +
+      's.'
+    );
+  const wait =
+    d.retryAfterMs != null
+      ? 'Retry-After: ' + Math.ceil(d.retryAfterMs / 1000) + 's'
+      : 'fallback: ' + githubFallbackCooldownMs / 1000 + 's';
+  return (
+    read +
+    ': GitHub throttled the request' +
+    (d.httpStatus ? ' (HTTP ' + d.httpStatus + ')' : '') +
+    '. ' +
+    wait +
+    (d.resetAt != null ? '; reported quota reset: ' + new Date(d.resetAt).toISOString() : '') +
+    '.'
+  );
 }
 
 export function reviewIntake(
@@ -165,7 +179,10 @@ export function reviewIntake(
           ? 'Waiting for CI'
           : reason === 'at-capacity'
             ? 'Waiting for a review slot'
-            : code(reason)),
+            : reason === 'pending'
+              ? 'Reviewer delivery awaiting confirmation'
+              : code(reason)),
+      item.checkpoint && text(item.checkpoint),
       cooldownDetail(item),
     ]
       .filter(Boolean)
@@ -193,7 +210,7 @@ export function reviewIntake(
     });
   return [
     card({
-      emoji: outcome === 'obstacles' ? '⚠️' : '📥',
+      emoji: outcome === 'obstacles' ? '⚠️' : '⏳',
       title: titles[outcome],
       ...(facts.length ? { facts } : { summary: 'No review chat needs to start or resume.' }),
     }),

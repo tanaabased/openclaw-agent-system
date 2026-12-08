@@ -29,6 +29,17 @@ function candidateKey(candidate: GitHubAssignedItemCandidate) {
   ]);
 }
 
+export class ReviewCheckpointConflict extends Error {
+  constructor(
+    code: string,
+    readonly caller: string,
+    readonly stage: string,
+    readonly target: string,
+  ) {
+    super(code);
+  }
+}
+
 export function reviewDiscoveryFailure(
   error: unknown,
   fallback: string,
@@ -37,8 +48,21 @@ export function reviewDiscoveryFailure(
 ) {
   const failure = workflowFailure(error, fallback);
   return {
-    target,
-    ...(budget && failure.providerDiagnostic?.classification === 'rate-limit' && { readOperation: budget.operation }),
+    target: error instanceof ReviewCheckpointConflict ? error.target : target,
+    ...(error instanceof ReviewCheckpointConflict && {
+      checkpoint:
+        error.caller +
+        ' / ' +
+        error.stage +
+        ': ' +
+        (error.message === 'notification-reset-stale-operation'
+          ? 'notifications reset'
+          : 'review record changed'),
+    }),
+    ...(budget &&
+      failure.providerDiagnostic?.classification === 'rate-limit' && {
+        readOperation: budget.operation,
+      }),
     ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
     code:
       budget && error instanceof DiscoveryPaused
@@ -50,6 +74,7 @@ export function reviewDiscoveryFailure(
 }
 
 export type ReviewObstacle = {
+  checkpoint?: string;
   readOperation?: string;
   code: string;
   target?: string;
