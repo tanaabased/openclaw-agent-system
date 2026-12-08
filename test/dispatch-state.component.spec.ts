@@ -5,6 +5,7 @@ import {
   sqliteDispatchPersistence,
   pickupDispatchScope,
 } from '../agent/storage/dispatch-backend.ts';
+import { checkpointOpenClawDispatchFailure } from '../agent/tasks/dispatch/openclaw-dispatch.ts';
 import codexCapacity from '../agent/tasks/dispatch/codex-capacity.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
@@ -119,6 +120,73 @@ describe('agent/shared dispatch state', () => {
     });
     assert.equal((await peer.read()).resetGeneration, 'issue');
     assert.equal((await pickup.read()).resetGeneration, 'pickup');
+  });
+
+  it('rejects a stale task checkpoint after a peer records retirement', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const open = () =>
+      new OpenClawDispatchStore(
+        scope,
+        sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope),
+      );
+    const worker = open();
+    const peer = open();
+    const task = pending();
+    await seedState(worker, { ...(await worker.read()), records: [task] });
+    await worker.transaction(async (state, save) => {
+      state.records[0]!.blocker = 'stale checkpoint';
+      await peer.exclusive(async (latest, commit) => {
+        latest.records[0]!.retirement = {
+          reason: 'issue-closed',
+          at: 1,
+          intakeId: task.intakeId,
+          checkedAt: 1,
+          eligibleAt: 1,
+        };
+        await commit();
+      });
+      await assert.rejects(save(), /private-state-snapshot-conflict/);
+    });
+    const [record] = (await peer.read()).records;
+    assert.equal(record?.retirement?.reason, 'issue-closed');
+    assert.equal(record?.blocker, undefined);
+  });
+
+  it('preserves an unrelated SQLite checkpoint when recording retirement', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const persistence = () =>
+      sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope);
+    const owner = new OpenClawDispatchStore(scope, persistence());
+    const peer = new OpenClawDispatchStore(scope, persistence());
+    const task = pending();
+    await seedState(owner, { ...(await owner.read()), records: [task, pending('c'.repeat(64))] });
+    await owner.exclusive(async (state) => {
+      const retirement = {
+        reason: 'issue-closed' as const,
+        at: 1,
+        intakeId: task.intakeId,
+        checkedAt: 1,
+        eligibleAt: 1,
+      };
+      const block = (id: string) =>
+        checkpointOpenClawDispatchFailure(
+          peer,
+          id,
+          new Error('dispatch-project-inventory-unavailable'),
+          () => 1,
+        );
+      await block('c'.repeat(64));
+      await owner.recordRetirement(state, { ...task, retirement }, 'operator');
+      await assert.rejects(block(task.id), /private-state-snapshot-conflict/);
+      await assert.rejects(
+        owner.recordRetirement(state, { ...task, retirement }, 'operator'),
+        /private-state-snapshot-conflict/,
+      );
+    });
+    const { records } = await owner.read();
+    assert.equal(records[1]?.blocker, 'dispatch-project-inventory-unavailable');
+    assert.equal(records[0]?.blocker, undefined);
+    assert.equal(records[0]?.retirement?.reason, 'issue-closed');
   });
 
   it('should retain valid native turn receipts across restart', async () => {

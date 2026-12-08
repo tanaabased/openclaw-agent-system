@@ -37,7 +37,7 @@ export default async function retireOpenClawTask(options: {
     manualTarget?.sourceThreadId ?? (await service.dependencies.coordinator(manifest, workspace));
   if (!manualTarget && caller.sessionKey === owner)
     throw new Error('dispatch-operator-caller-required');
-  const selected = await current.journal.exclusive(async (state, save) => {
+  const selected = await current.journal.exclusive(async (state) => {
     const managedCaller = state.records.find((record) => record.threadId === caller.sessionKey);
     if (managedCaller && managedCaller.sessionCreation?.sessionId !== caller.sessionId)
       throw new Error('dispatch-retire-context-mismatch');
@@ -102,7 +102,7 @@ export default async function retireOpenClawTask(options: {
       };
     if (!input.apply && input.digest !== digest) throw new Error('dispatch-recovery-stale');
     const now = (service.dependencies.now ?? Date.now)();
-    record.retirement = assignmentRetirement({
+    const retirement = assignmentRetirement({
       previous: record.retirement,
       reason: 'operator-requested',
       intakeId: record.intakeId ?? record.manualIssue!.id,
@@ -115,9 +115,8 @@ export default async function retireOpenClawTask(options: {
         at: now,
       },
     });
-    delete record.feedbackReactivation;
-    await save();
-    return { status: 'retirement-pending', id, retirement: record.retirement };
+    await current.journal.recordRetirement(state, { ...record, retirement }, caller.sessionKey);
+    return { status: 'retirement-pending', id, retirement };
   });
   if (selected.status !== 'retirement-pending') return selected;
   return (

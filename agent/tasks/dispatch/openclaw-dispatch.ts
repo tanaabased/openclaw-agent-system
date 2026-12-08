@@ -94,6 +94,36 @@ import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
 export { openClawDispatchFailureCode } from './openclaw-dispatch-context.ts';
 export type { OpenClawDispatchDependencies } from './openclaw-dispatch-context.ts';
+export async function checkpointOpenClawDispatchFailure(
+  store: OpenClawDispatchStore,
+  id: string,
+  error: unknown,
+  now: () => number,
+  stage?: OpenClawDispatchRecord['failureStage'],
+) {
+  let failure = error;
+  let code = openClawDispatchFailureCode(failure);
+  let status: 'blocked' | 'waiting' | 'retrying' = 'waiting';
+  await store.checkpointFailure(id, (record) => {
+    if (stage === 'worktree' && !record.request) {
+      failure = repositoryPreparationFailure(error);
+      code = openClawDispatchFailureCode(failure);
+    }
+    record.blocker = code;
+    scheduleDispatchRetry(record, code, failure, now(), stage === 'worktree' && !record.request);
+    if (stage) record.failureStage = stage;
+    status = dispatchFailurePhase(record, code, failure);
+  });
+  return {
+    status,
+    id,
+    nextAction: 'next' as const,
+    ...workflowFailure(failure, code),
+    ...(stage ? { stage } : {}),
+    ...(error instanceof IssueSessionMismatchError ? { mismatchedField: error.field } : {}),
+  };
+}
+
 export default class OpenClawDispatch {
   private readonly context: OpenClawDispatchContext;
   private readonly issue: OpenClawDispatchIssue;
@@ -125,37 +155,13 @@ export default class OpenClawDispatch {
     error: unknown,
     stage?: OpenClawDispatchRecord['failureStage'],
   ) {
-    let failure = error;
-    let code = openClawDispatchFailureCode(failure);
-    let status: 'blocked' | 'waiting' | 'retrying' = 'waiting';
-    await store.exclusive(async (state, save) => {
-      const record = state.records.find((entry) => entry.id === id);
-      if (record) {
-        if (stage === 'worktree' && !record.request) {
-          failure = repositoryPreparationFailure(error);
-          code = openClawDispatchFailureCode(failure);
-        }
-        record.blocker = code;
-        scheduleDispatchRetry(
-          record,
-          code,
-          failure,
-          (this.dependencies.now ?? Date.now)(),
-          stage === 'worktree' && !record.request,
-        );
-        if (stage) record.failureStage = stage;
-        status = dispatchFailurePhase(record, code, failure);
-        await save();
-      }
-    }, true);
-    return {
-      status,
+    return checkpointOpenClawDispatchFailure(
+      store,
       id,
-      nextAction: 'next' as const,
-      ...workflowFailure(failure, code),
-      ...(stage ? { stage } : {}),
-      ...(error instanceof IssueSessionMismatchError ? { mismatchedField: error.field } : {}),
-    };
+      error,
+      this.dependencies.now ?? Date.now,
+      stage,
+    );
   }
   runModel(...args: Parameters<OpenClawDispatch['runModelScoped']>) {
     return withDispatchTask('openclaw', args[2].sessionKey, () => this.runModelScoped(...args));

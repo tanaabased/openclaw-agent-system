@@ -260,6 +260,7 @@ export function normalizeDispatchPickup(state: unknown): unknown {
 export interface DispatchPersistence<R extends SharedDispatchRecord> {
   lockPath: string;
   agentStorage: BoundStorage['agent'];
+  changeRecord(scope: string, change: (current: unknown) => R): Promise<void>;
   read(): Promise<unknown>;
   readThread(threadId: string): Promise<unknown[]>;
   save(state: DispatchState<R>, expected: DispatchState<R>): Promise<void>;
@@ -603,6 +604,65 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     const raw = await this.readEnvelope();
     return { raw, state: this.project(raw) };
   }
+  async recordRetirement(before: DispatchState<R>, selected: R, caller: string) {
+    return this.changeCheckpoint(
+      before,
+      selected.id,
+      (target) => {
+        const next = { ...target, retirement: selected.retirement };
+        delete next.feedbackReactivation;
+        return next;
+      },
+      caller,
+    );
+  }
+  async checkpointFailure(id: string, change: (record: R) => void) {
+    await this.assertManagement();
+    const before = await this.read();
+    if (!before.records.some((record) => record.id === id)) return;
+    await this.changeCheckpoint(before, id, (target) => {
+      if (target.retirement || target.reset) throw new Error(stateSnapshotConflictCode);
+      const next = structuredClone(target);
+      change(next);
+      return next;
+    });
+  }
+  private async changeCheckpoint(
+    before: DispatchState<R>,
+    id: string,
+    change: (record: R) => R,
+    caller?: string,
+  ) {
+    await this.assertManagement();
+    const findCaller = (state: DispatchState<R>) =>
+      state.records.filter((r) => r.threadId === caller);
+    await this.contract.persistence.changeRecord(this.scope, (stored) => {
+      const raw = normalizeDispatchPickup(stored);
+      this.validateEnvelope(raw);
+      if (raw.resetGeneration !== before.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      const state = this.project(raw);
+      const target = state.records.find((r) => r.id === id);
+      if (
+        !target ||
+        !isDeepStrictEqual(
+          target,
+          before.records.find((r) => r.id === id),
+        ) ||
+        (caller !== undefined && !isDeepStrictEqual(findCaller(state), findCaller(before)))
+      )
+        throw new Error(stateSnapshotConflictCode);
+      const next = change(target);
+      const proposed = {
+        ...state,
+        records: state.records.map((r) => (r.id === next.id ? next : r)),
+      };
+      const restored = this.restore(proposed, { raw, state });
+      assertDispatchStorage(restored, false);
+      return next;
+    });
+  }
+
   async inspectIntake() {
     const state = await this.readEnvelope();
     return {

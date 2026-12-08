@@ -17,10 +17,19 @@ export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: s
   return {
     lockPath: agent.workflowLockPath('dispatch', scope),
     agentStorage: agent,
+    changeRecord: (
+      journalScope: string,
+      change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
+    ) => agent.changeDispatchRecord(scope, journalScope, change),
     read: () => agent.readDispatch(scope),
     readThread: (threadId: string) => agent.readDispatchThread(scope, threadId),
     save(state: DispatchEnvelope, expected: DispatchEnvelope) {
-      return agent.saveDispatch(scope, state, expected, ownsNotificationReset(expected.scope, agent));
+      return agent.saveDispatch(
+        scope,
+        state,
+        expected,
+        ownsNotificationReset(expected.scope, agent),
+      );
     },
   };
 }

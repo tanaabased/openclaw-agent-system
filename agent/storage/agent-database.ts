@@ -1141,6 +1141,39 @@ class SqliteAgentStore extends SqliteDatabase {
     return this.use(true, (db) => db.transaction((tx) => readDispatch(tx, scope)));
   }
 
+  changeDispatchRecord(
+    scope: string,
+    journalScope: string,
+    change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const current = readDispatch(tx, scope);
+          if (!current || current.scope !== journalScope)
+            throw new Error(stateSnapshotConflictCode);
+          const record = change(current);
+          const written = tx
+            .update(dispatchRecords)
+            .set(dispatchRecordRow(record))
+            .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
+            .run();
+          if (written.changes !== 1) throw new Error(stateSnapshotConflictCode);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   saveDispatch(
     scope: string,
     { records, ...value }: DispatchEnvelope,

@@ -133,6 +133,11 @@ export interface BoundStorage {
       readIntake(scope: string): Promise<IntakeState | undefined>;
       readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
       readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
+      changeDispatchRecord(
+        scope: string,
+        journalScope: string,
+        change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
+      ): Promise<void>;
       saveDispatch(
         scope: string,
         state: DispatchEnvelope,
