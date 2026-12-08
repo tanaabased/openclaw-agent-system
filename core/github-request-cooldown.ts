@@ -4,6 +4,8 @@ import { parseGitHubApiResponse } from '../channels/github/provider/api-response
 import { githubCliDiagnostic } from '../credentials/github-diagnostic.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../utils/provider-diagnostic.ts';
 
+export const githubFallbackCooldownMs = 60_000;
+
 /** Share provider deadlines across connections; never sleep or replay an uncertain write. */
 export default class GitHubRequestCooldown {
   readonly #blocked = new Map<string, { until: number; diagnostic: ProviderDiagnostic }>();
@@ -43,7 +45,7 @@ export default class GitHubRequestCooldown {
     if (!exhausted && diagnostic.classification !== 'rate-limit') return;
     const now = this.now();
     const until = Math.max(
-      now + (diagnostic.retryAfterMs ?? 60000),
+      now + (diagnostic.retryAfterMs ?? githubFallbackCooldownMs),
       exhausted ? (diagnostic.resetAt ?? 0) : 0,
     );
     const bucket = exhausted && diagnostic.quotaScope ? diagnostic.quotaScope : 'account';

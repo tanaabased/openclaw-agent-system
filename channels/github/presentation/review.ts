@@ -1,3 +1,4 @@
+import { githubFallbackCooldownMs } from '../../../core/github-request-cooldown.ts';
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import debugCard from './debug.ts';
 import type { ReviewDeferral } from '../../../agent/tasks/review/discover-reviews.ts';
@@ -76,6 +77,7 @@ export function reviewRequested(
 }
 
 export type ReviewNoticeItem = {
+  readOperation?: string;
   target?: string;
   chat?: string;
   code?: string;
@@ -110,6 +112,19 @@ export function reviewScanStatus(
   ];
 }
 
+function cooldownDetail(item?: ReviewNoticeItem) {
+  const d = item?.providerDiagnostic;
+  if (d?.provider !== 'github' || d.classification !== 'rate-limit') return undefined;
+  const read = item?.readOperation ? text(item.readOperation) : 'GitHub request';
+  if (d.localBackoffMs != null)
+    return read + ': skipped locally; no request sent. Cooldown remaining: ' + Math.ceil(d.localBackoffMs / 1000) + 's.';
+  const wait = d.retryAfterMs != null
+    ? 'Retry-After: ' + Math.ceil(d.retryAfterMs / 1000) + 's'
+    : 'fallback: ' + githubFallbackCooldownMs / 1000 + 's';
+  return read + ': GitHub throttled the request' + (d.httpStatus ? ' (HTTP ' + d.httpStatus + ')' : '') +
+    '. ' + wait + (d.resetAt != null ? '; reported quota reset: ' + new Date(d.resetAt).toISOString() : '') + '.';
+}
+
 export function reviewIntake(
   outcome: ReviewOutcome,
   items: ReviewNoticeItem[] = [],
@@ -119,14 +134,17 @@ export function reviewIntake(
     status?: ReturnType<typeof reviewScanStatus>;
   },
 ) {
-  if (outcome === 'failed')
+  if (outcome === 'failed') {
+    const cooldown = cooldownDetail(items[0]);
     return workflowNotice({
       event: 'failure',
       changed: true,
       scan: 'Review requests',
       code: items[0]?.code,
       providerDiagnostic: items[0]?.providerDiagnostic,
+      ...(cooldown && { facts: [{ label: 'Cooldown', value: cooldown }] }),
     }).message;
+  }
   const titles: Record<Exclude<ReviewOutcome, 'failed'>, string> = {
     partial: 'Review requests checked — partial scan',
     created: 'Review requests complete — 1 review chat started',
@@ -135,7 +153,8 @@ export function reviewIntake(
     waiting: 'Review requests checked — waiting',
     obstacles: 'Review requests checked — some items need attention',
   };
-  const facts = items.map(({ target, chat, code: reason }) => {
+  const facts = items.map((item) => {
+    const { target, chat, code: reason } = item;
     const pr = target ? new URL(target) : undefined;
     const label = pr?.pathname.replace(/^\//u, '').replace(/\/pull\/(\d+)$/u, '#$1');
     const details = [
@@ -147,6 +166,7 @@ export function reviewIntake(
           : reason === 'at-capacity'
             ? 'Waiting for a review slot'
             : code(reason)),
+      cooldownDetail(item),
     ]
       .filter(Boolean)
       .join(' · ');

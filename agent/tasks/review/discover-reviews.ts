@@ -38,6 +38,7 @@ export function reviewDiscoveryFailure(
   const failure = workflowFailure(error, fallback);
   return {
     target,
+    ...(budget && failure.providerDiagnostic?.classification === 'rate-limit' && { readOperation: budget.operation }),
     ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
     code:
       budget && error instanceof DiscoveryPaused
@@ -49,6 +50,7 @@ export function reviewDiscoveryFailure(
 }
 
 export type ReviewObstacle = {
+  readOperation?: string;
   code: string;
   target?: string;
   providerDiagnostic?: ProviderDiagnostic;
