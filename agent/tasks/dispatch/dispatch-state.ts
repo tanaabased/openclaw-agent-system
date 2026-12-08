@@ -783,7 +783,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     return withDispatchLock(
       this.contract.persistence.lockPath,
       this.contract.runtime,
-      intake ? 'occurrence-registration' : operation,
+      operation,
       waitForLock,
       signal,
       async (guard) => {

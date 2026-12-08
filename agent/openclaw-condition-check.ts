@@ -8,6 +8,12 @@ export default async function openClawConditionCheck<T>(
   signal?: AbortSignal,
   budget = new DiscoveryBudget(20_000, signal),
   scan: 'Issue assignments' | 'Review requests' = 'Issue assignments',
+  logFailure?: (diagnostic: {
+    phase: string;
+    reason: string;
+    elapsedMs: number;
+    code: string;
+  }) => void,
 ) {
   const started = budget.clock();
   try {
@@ -27,6 +33,9 @@ export default async function openClawConditionCheck<T>(
               : failure.code;
     const code =
       reason === 'discovery-budget-exhausted' ? 'dispatch-check-budget-exhausted' : failure.code;
+    const phase = /^[a-z][a-z0-9-]{0,79}$/.test(budget.operation) ? budget.operation : 'unknown';
+    const elapsedMs = Math.max(0, budget.clock() - started);
+    logFailure?.({ phase, reason, elapsedMs, code });
     return {
       ...(!signal?.aborted && {
         notice: workflowNotice({
@@ -35,22 +44,11 @@ export default async function openClawConditionCheck<T>(
           changed: true,
           code,
           providerDiagnostic: failure.providerDiagnostic,
-          ...(failure.origin && {
-            facts: [
-              {
-                label: 'Lock diagnostic',
-                value: [
-                  failure.contention?.operation,
-                  failure.origin.reason,
-                  `${failure.origin.elapsedMs} ms elapsed`,
-                  failure.origin.budgetMs !== undefined && `${failure.origin.budgetMs} ms budget`,
-                  `holder: ${failure.contention?.holderOperation ?? 'unknown'}`,
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
-              },
-            ],
-          }),
+          origin: failure.origin,
+          contention: failure.contention,
+          facts: [
+            { label: 'Scan diagnostic', value: `${phase} · ${reason} · ${elapsedMs} ms elapsed` },
+          ],
         }),
       }),
       status: 'ready' as const,
@@ -59,8 +57,8 @@ export default async function openClawConditionCheck<T>(
       more: true,
       code,
       diagnostic: {
-        phase: budget.operation,
-        elapsedMs: Math.max(0, budget.clock() - started),
+        phase,
+        elapsedMs,
         reason,
         ...(failure.origin && { origin: failure.origin }),
         ...(failure.contention && { contention: failure.contention }),

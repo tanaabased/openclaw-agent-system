@@ -28,6 +28,7 @@ export interface PrivateStateFileLockOptions {
     operation:
       | 'dispatch-commit'
       | 'dispatch-reconcile'
+      | 'intake-observation'
       | 'occurrence-registration'
       | 'intake-commit'
       | 'delivery-checkpoint'

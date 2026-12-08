@@ -1,3 +1,4 @@
+import type { LockDiagnostic, PrivateStateContention } from '../core/private-state-file-lock.ts';
 import { intakeRemediation } from '../channels/github/intake/record-store.ts';
 import debugCard from '../channels/github/presentation/debug.ts';
 import retirementNotice from './tasks/retirement/retirement-notice.ts';
@@ -390,6 +391,8 @@ export default function workflowNotice(input: {
   changed: boolean;
   emoji?: string;
   code?: string;
+  origin?: LockDiagnostic;
+  contention?: PrivateStateContention;
   providerDiagnostic?: ProviderDiagnostic;
   issue?: { label: string; url: string };
   actionMarkdown?: string;
@@ -422,6 +425,22 @@ export default function workflowNotice(input: {
       value: input.actionMarkdown ?? copy.next,
     },
     ...(input.facts ?? []),
+    ...(input.origin
+      ? [
+          {
+            label: 'Lock diagnostic',
+            value: [
+              input.contention?.operation,
+              input.origin.reason,
+              `${input.origin.elapsedMs} ms elapsed`,
+              input.origin.budgetMs !== undefined && `${input.origin.budgetMs} ms budget`,
+              `holder: ${input.contention?.holderOperation ?? 'unknown'}`,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          },
+        ]
+      : []),
     ...(diagnostic?.httpStatus
       ? [{ label: 'HTTP status', value: String(diagnostic.httpStatus) }]
       : []),

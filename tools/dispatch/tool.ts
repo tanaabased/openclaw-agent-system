@@ -249,6 +249,10 @@ export default function createDispatchTool(input: {
             signal?.throwIfAborted();
             assertDispatchModelRequest(params, 'dispatch-request-invalid');
             let result;
+            const logScan = (diagnostic: { phase: string; reason: string; elapsedMs: number }) =>
+              api.logger?.warn?.(
+                `code=dispatch-condition-failed ${JSON.stringify({ agent: context.agentId, scan: params.action, call: id, ...diagnostic })}`,
+              );
             if (params.action === 'review' && params.operation === 'check')
               result = await openClawConditionCheck(
                 async (budget) => {
@@ -264,19 +268,26 @@ export default function createDispatchTool(input: {
                 signal,
                 undefined,
                 'Review requests',
+                logScan,
               );
             else if (params.action === 'check')
-              result = await openClawConditionCheck(async (budget) => {
-                const binding = await budget.read('manifest-binding', () => loaded(context));
-                return service.check(
-                  binding.manifest,
-                  binding.scope.workspaceDir,
-                  signal,
-                  undefined,
-                  undefined,
-                  budget,
-                );
-              }, signal);
+              result = await openClawConditionCheck(
+                async (budget) => {
+                  const binding = await budget.read('manifest-binding', () => loaded(context));
+                  return service.check(
+                    binding.manifest,
+                    binding.scope.workspaceDir,
+                    signal,
+                    undefined,
+                    undefined,
+                    budget,
+                  );
+                },
+                signal,
+                undefined,
+                'Issue assignments',
+                logScan,
+              );
             else {
               const binding = await loaded(context);
               const who = invocations.get(id);
@@ -355,6 +366,22 @@ export default function createDispatchTool(input: {
                   ...(params.action === 'review' &&
                     params.operation === 'scan' && { scan: 'Review requests' }),
                 }),
+                presentationInstructions: workflowNoticeInstructions(true),
+              };
+            }
+
+            if (
+              result &&
+              'status' in result &&
+              result.status === 'busy' &&
+              'origin' in result &&
+              result.origin &&
+              'code' in result &&
+              result.code === 'private-state-file-lock-busy'
+            ) {
+              result = {
+                ...result,
+                notice: workflowNotice({ event: 'failure', changed: true, ...result }),
                 presentationInstructions: workflowNoticeInstructions(true),
               };
             }
