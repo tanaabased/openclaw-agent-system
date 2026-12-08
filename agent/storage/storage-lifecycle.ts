@@ -5,7 +5,7 @@ import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { AgentLockFamily } from './workflow-lock.ts';
 import type { RegistrationLedger } from './automation-backend.ts';
-import type { DispatchEnvelope } from './dispatch-backend.ts';
+import type { DiscoveryCheckpoint, DispatchEnvelope } from './dispatch-backend.ts';
 import type { SidebarChange, SidebarState } from '../codex-sidebar-journal.ts';
 import type { AgentRows, InstallationRows, WorkflowRecords } from './workflow-records.ts';
 import {
@@ -129,6 +129,7 @@ export interface BoundStorage {
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },
       ): Promise<string[]>;
+      saveDiscovery(scope: string, checkpoint: DiscoveryCheckpoint): Promise<DispatchEnvelope['discoveryProgress']>;
       listIntakeScopes(): Promise<string[]>;
       readIntake(scope: string): Promise<IntakeState | undefined>;
       readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;

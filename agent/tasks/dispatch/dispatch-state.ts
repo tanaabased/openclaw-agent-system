@@ -207,6 +207,7 @@ export function dispatchStateSchema<R extends SharedDispatchRecord>(recordSchema
           { additionalProperties: false },
         ),
       ),
+      discoveryRevision: Type.Optional(Type.Integer({ minimum: 1 })),
       discoveryCycleAt: Type.Optional(Type.Integer({ minimum: 0 })),
       discoveryCheckedAt: Type.Optional(Type.Integer({ minimum: 0 })),
       discoveryTimings: Type.Optional(
@@ -259,6 +260,7 @@ export function normalizeDispatchPickup(state: unknown): unknown {
 }
 
 export interface DispatchPersistence<R extends SharedDispatchRecord> {
+  saveDiscovery(checkpoint: import('../../storage/dispatch-backend.ts').DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
   lockPath: string;
   agentStorage: BoundStorage['agent'];
   changeRecord(scope: string, change: (current: unknown) => R): Promise<void>;
@@ -290,6 +292,12 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   private assertManagement() {
     const persistence = this.contract.persistence;
     return assertNotificationManagement(this.scope, persistence.agentStorage);
+  }
+  async saveDiscovery(checkpoint: Parameters<DispatchPersistence<R>['saveDiscovery']>[0]) {
+    if (this.contract.runtime !== 'openclaw' || checkpoint.scope !== this.scope)
+      throw new Error('dispatch-state-invalid');
+    await this.assertManagement();
+    return this.contract.persistence.saveDiscovery(checkpoint);
   }
   private validateEnvelope(state: unknown): asserts state is DispatchState<R> {
     if (!Value.Check(this.envelopeSchema, state) || state.scope !== this.scope)

@@ -267,37 +267,21 @@ export default class OpenClawDispatchCoordinator {
           Object.keys(r.feedback?.discovery ?? {}).length > 0,
       ),
     );
-    if (!contention)
-      await current.journal
-        .exclusive(
-          async (fresh, save) => {
-            fresh.discoveryCheckedAt = Date.now();
-            fresh.discoveryTimings = {
-              assignmentMs: Math.max(0, assignmentAt - startedAt),
-              lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
-              feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
-            };
-            if (incomplete) fresh.discoveryCycleAt = cycleAt;
-            else delete fresh.discoveryCycleAt;
-            if (incomplete || fresh.discoveryProgress)
-              fresh.discoveryProgress = {
-                pending: incomplete,
-                sources: owners.length,
-                ...(fresh.discoveryProgress?.pending === incomplete
-                  ? { reported: fresh.discoveryProgress.reported }
-                  : {}),
-              };
-            state.discoveryProgress = fresh.discoveryProgress;
-            await save();
-          },
-          false,
-          'discovery-progress',
-        )
-        .catch((error: unknown) => {
-          contention = discoveryContention(error, 'discovery-progress');
-        });
+    if (!contention) {
+      state.discoveryProgress = await current.journal.saveDiscovery({
+        scope: reporting.dispatchState.scope,
+        resetGeneration: reporting.dispatchState.resetGeneration,
+        revision: reporting.dispatchState.discoveryRevision,
+        pending: incomplete, cycleAt, sources: owners.length,
+        timings: {
+          assignmentMs: Math.max(0, assignmentAt - startedAt),
+          lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
+          feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
+        },
+      });
+    }
     if (contention) signal?.throwIfAborted();
-    const more = incomplete || !!contention;
+    const more = !!contention || !!state.discoveryProgress?.pending;
     const feedbackPending = issues.some(
       (record) =>
         !record.reset &&

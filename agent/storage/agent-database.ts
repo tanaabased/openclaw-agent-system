@@ -21,6 +21,7 @@ import {
 import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
 import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
 import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
+import { assertDispatchStorage } from '../tasks/dispatch/dispatch-storage.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import {
@@ -44,7 +45,7 @@ import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts'
 import { threadRecordFromRow, validThreadRecord } from '../automations/automation-threads.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
-import { pickupDispatchScope, type DispatchEnvelope } from './dispatch-backend.ts';
+import { pickupDispatchScope, type DiscoveryCheckpoint, type DispatchEnvelope } from './dispatch-backend.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
@@ -1121,6 +1122,43 @@ class SqliteAgentStore extends SqliteDatabase {
         },
         { behavior: 'immediate' },
       ),
+    );
+  }
+
+  saveDiscovery(scope: string, checkpoint: DiscoveryCheckpoint) {
+    return this.use(false, (db) =>
+      db.transaction((tx) => {
+        assertPrivateStateLocksHeld();
+        if (tx.select({ scope: notificationResets.scope }).from(notificationResets)
+          .where(eq(notificationResets.scope, checkpoint.scope)).get())
+          throw new Error('notification-reset-in-progress');
+        const current: DispatchEnvelope = readDispatch(tx, scope) ?? {
+          scope: checkpoint.scope, version: 4, resetGeneration: 'initial', records: [],
+        };
+        if (current.scope !== checkpoint.scope || current.version !== 4)
+          throw new Error('dispatch-state-invalid');
+        if (current.resetGeneration !== checkpoint.resetGeneration)
+          throw new Error('notification-reset-stale-operation');
+        if (current.discoveryRevision !== checkpoint.revision) return current.discoveryProgress;
+        current.discoveryRevision = (current.discoveryRevision ?? 0) + 1;
+        current.discoveryCheckedAt = Date.now();
+        current.discoveryTimings = checkpoint.timings;
+        if (checkpoint.pending) current.discoveryCycleAt = checkpoint.cycleAt;
+        else delete current.discoveryCycleAt;
+        const previous = current.discoveryProgress;
+        if (checkpoint.pending || previous)
+          current.discoveryProgress = {
+            pending: checkpoint.pending,
+            sources: checkpoint.sources,
+            ...(previous?.pending === checkpoint.pending && { reported: previous.reported }),
+          };
+        assertDispatchStorage(current, false);
+        const { records, ...header } = current;
+        const row = { scope, ...dispatchStateRow(header) };
+        tx.insert(dispatchState).values(row)
+          .onConflictDoUpdate({ target: dispatchState.scope, set: row }).run();
+        return current.discoveryProgress;
+      }, { behavior: 'immediate' }),
     );
   }
 

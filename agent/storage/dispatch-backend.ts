@@ -10,6 +10,16 @@ export type DispatchEnvelope = Omit<DispatchState, 'records' | 'isolatedRecords'
   records: (DispatchRecord | OpenClawDispatchRecord)[];
 };
 
+export type DiscoveryCheckpoint = {
+  scope: string;
+  resetGeneration?: string;
+  revision?: number;
+  pending: boolean;
+  cycleAt: number;
+  sources: number;
+  timings: NonNullable<DispatchEnvelope['discoveryTimings']>;
+};
+
 // OpenClaw keeps its pickup journal under the intake root, independently of issue dispatch.
 export const pickupDispatchScope = (scope: string) => 'pickup:' + scope;
 
@@ -22,6 +32,7 @@ export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: s
       change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
     ) => agent.changeDispatchRecord(scope, journalScope, change),
     read: () => agent.readDispatch(scope),
+    saveDiscovery: (checkpoint: DiscoveryCheckpoint) => agent.saveDiscovery(scope, checkpoint),
     readThread: (threadId: string) => agent.readDispatchThread(scope, threadId),
     save(state: DispatchEnvelope, expected: DispatchEnvelope) {
       return agent.saveDispatch(
