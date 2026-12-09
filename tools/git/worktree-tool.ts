@@ -50,6 +50,7 @@ export type GitWorktreeToolDefinition = GitWorktreeToolDefinitionBase & {
     expectedBranch?: string,
     verifyOnly?: boolean,
     purge?: boolean,
+    confirmRemoved?: () => Promise<void>,
   ): Promise<GitWorktreeCleanupResult>;
   executeTrustedGitHubPrepare(
     input: GitWorktreePrepareToolInput,
@@ -263,6 +264,7 @@ export function createGitWorktreeToolDefinition(
     expectedBranch?: string,
     verifyOnly?: boolean,
     purge?: boolean,
+    confirmRemoved?: () => Promise<void>,
   ): Promise<GitWorktreeCleanupResult> {
     if (!dependencies.service.cleanup) {
       throw new AgentSystemToolError(
@@ -283,7 +285,7 @@ export function createGitWorktreeToolDefinition(
       { authentication: false },
     );
     try {
-      return await dependencies.service.cleanup(
+      const result = await dependencies.service.cleanup(
         {
           configuration: configuration.worktrees,
           git: lease.git,
@@ -296,6 +298,8 @@ export function createGitWorktreeToolDefinition(
         verifyOnly,
         purge,
       );
+      if (!verifyOnly && result.status === 'removed') await confirmRemoved?.();
+      return result;
     } finally {
       await lease.dispose();
     }

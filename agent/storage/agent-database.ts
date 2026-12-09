@@ -496,7 +496,19 @@ function custodyInputs(records: DispatchEnvelope['records']) {
   return new Map(records.map(r => [r.id, [r.worktree, r.retirement?.worktreeRemovalAttemptedAt,
     r.retirement?.worktreeRemovedAt] as const]));
 }
-function assertCheckoutCustody(tx: Transaction, scope: string, records: DispatchEnvelope['records'],
+function reserveInstallationCheckout(client: DatabaseSync, path: string, agent: string, owner: string, kind: string) {
+  client.prepare('INSERT INTO installation.checkout_custody(path,agent,owner,kind) VALUES (?,?,?,?) ON CONFLICT(path) DO NOTHING')
+    .run(path, agent, owner, kind);
+  if (!client.prepare('SELECT 1 FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?')
+    .get(path, agent, owner, kind)) throw new Error('worktree-custody-pending');
+}
+
+function releaseInstallationCheckout(client: DatabaseSync, path: string, agent: string, owner: string, kind: string) {
+  client.prepare('DELETE FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?')
+    .run(path, agent, owner, kind);
+}
+
+function assertCheckoutCustody(client: DatabaseSync, agent: string, tx: Transaction, scope: string, records: DispatchEnvelope['records'],
   before: ReturnType<typeof custodyInputs>) {
   const affected = records.filter(r => {
     const old = before.get(r.id);
@@ -519,10 +531,19 @@ function assertCheckoutCustody(tx: Transaction, scope: string, records: Dispatch
     const owner = JSON.stringify([scope, record.id, at]);
     if (saved?.kind === 'remove' && saved.owner !== owner)
       throw new Error('retirement-worktree-removal-pending');
+    const shared = client.prepare('SELECT agent,owner,kind FROM installation.checkout_custody WHERE path=?').get(path);
+    if (shared?.kind === 'prepare' && shared.agent !== agent)
+      throw new Error('retirement-worktree-acquisition-pending');
+    if (shared?.kind === 'remove' && (shared.agent !== agent || shared.owner !== owner))
+      throw new Error('retirement-worktree-removal-pending');
     if (at === undefined) continue;
     if (record.retirement?.worktreeRemovedAt !== undefined) {
-      if (saved?.owner === owner) tx.delete(claims).where(eq(claims.path, path)).run();
+      if (saved?.owner === owner) {
+        tx.delete(claims).where(eq(claims.path, path)).run();
+        releaseInstallationCheckout(client, path, agent, owner, 'remove');
+      }
     } else if (!saved) {
+      reserveInstallationCheckout(client, path, agent, owner, 'remove');
       tx.insert(claims).values({path, owner, kind: 'remove'}).run();
     } else if (saved.owner !== owner) throw new Error('retirement-worktree-acquisition-pending');
   }
@@ -654,7 +675,7 @@ function advanceScheduleOwner(
 class SqliteAgentStore extends SqliteDatabase {
   constructor(
     location: SqliteInstallation,
-    agentId: string,
+    private readonly agentId: string,
     private readonly shared: SqliteInstallationStore,
   ) {
     super(
@@ -665,30 +686,61 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  private withCustody<T>(operation: (db: ReturnType<typeof drizzle>) => T, allowLocalOnly = false) {
+    return this.use(false, async db => {
+      try {
+        await this.shared.attach(db.$client);
+      } catch (error) {
+        if (!allowLocalOnly || nodeErrorCode(error) !== 'ENOENT') throw error;
+      }
+      return operation(db);
+    });
+  }
+
+  override async install() {
+    const outcome = await super.install();
+    await this.use(false, async db => {
+      const client = db.$client;
+      if (!client.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkout_claims'").get() ||
+          !client.prepare('SELECT 1 FROM checkout_claims LIMIT 1').get()) return;
+      await this.shared.attach(client);
+      db.transaction(tx => {
+        for (const {path, owner, kind} of tx.select().from(agentTables.checkoutClaims).all())
+          reserveInstallationCheckout(client, path, this.agentId, owner, kind);
+      }, {behavior:'immediate'});
+    });
+    return outcome;
+  }
+
   settleCheckoutRemoval(scope: string, generation: string | undefined, id: string,
     path: string, attemptedAt: number, failure?: string) {
-    return this.use(false, db => db.transaction(tx => {
+    return this.withCustody(db => db.transaction(tx => {
       const claims = agentTables.checkoutClaims;
       const owner = JSON.stringify([scope, id, attemptedAt]);
       const exact = and(eq(claims.path, path), eq(claims.owner, owner), eq(claims.kind, 'remove'));
       const header = tx.select({generation: dispatchState.resetGeneration}).from(dispatchState)
         .where(eq(dispatchState.scope, scope)).get();
       if ((header?.generation ?? undefined) !== generation) {
-        if (!failure) tx.delete(claims).where(exact).run();
+        if (!failure) {
+          tx.delete(claims).where(exact).run();
+          releaseInstallationCheckout(db.$client, path, this.agentId, owner, 'remove');
+        }
         return 'reset' as const;
       }
-      if (!tx.select({owner:claims.owner}).from(claims).where(exact).get()) return 'changed' as const;
       const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
       const row = tx.select().from(dispatchRecords).where(key).get();
       if (!row) return 'changed' as const;
       const record = dispatchRecordValue(row);
       if (record.worktree !== path || record.retirement?.worktreeRemovalAttemptedAt !== attemptedAt)
         return 'changed' as const;
+      if (record.retirement.worktreeRemovedAt === attemptedAt) return 'settled' as const;
+      if (!tx.select({owner:claims.owner}).from(claims).where(exact).get()) return 'changed' as const;
       if (failure) {
         record.retirement.code = failure;
         record.retirement.worktreeRemovalCode = failure;
       } else {
         record.retirement.worktreeRemovedAt = attemptedAt;
+        releaseInstallationCheckout(db.$client, path, this.agentId, owner, 'remove');
         tx.delete(claims).where(exact).run();
       }
       tx.update(dispatchRecords).set(dispatchRecordRow(record)).where(key).run();
@@ -697,17 +749,28 @@ class SqliteAgentStore extends SqliteDatabase {
   }
 
   claimCheckoutPreparation(path: string, owner: string) {
-    return this.use(false, db => {
-      const table = agentTables.checkoutClaims;
-      if (!db.insert(table).values({path, owner, kind: 'prepare'}).onConflictDoNothing().run().changes)
-        throw new Error('worktree-custody-pending');
+    return this.use(false, async db => {
+      await this.shared.attach(db.$client);
+      db.transaction(tx => {
+        if (!tx.insert(agentTables.checkoutClaims).values({path, owner, kind: 'prepare'})
+          .onConflictDoNothing().run().changes) throw new Error('worktree-custody-pending');
+        if (!db.$client.prepare(
+          "INSERT INTO installation.checkout_custody(path,agent,owner,kind) VALUES (?,?,?,'prepare') ON CONFLICT(path) DO NOTHING"
+        ).run(path,this.agentId,owner).changes) throw new Error('worktree-custody-pending');
+      }, {behavior:'immediate'});
     });
   }
 
   releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove') {
-    return this.use(false, db => {
-      const table = agentTables.checkoutClaims;
-      db.delete(table).where(and(eq(table.path,path), eq(table.owner, owner), eq(table.kind, kind))).run();
+    return this.use(false, async db => {
+      await this.shared.attach(db.$client);
+      db.transaction(tx => {
+        const table = agentTables.checkoutClaims;
+        tx.delete(table).where(and(eq(table.path,path), eq(table.owner, owner), eq(table.kind, kind))).run();
+        db.$client.prepare(
+          'DELETE FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?'
+        ).run(path,this.agentId,owner,kind);
+      }, {behavior:'immediate'});
     });
   }
 
@@ -1272,7 +1335,7 @@ class SqliteAgentStore extends SqliteDatabase {
     journalScope: string,
     change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
   ) {
-    return this.use(false, (db) =>
+    return this.withCustody( (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
@@ -1289,7 +1352,7 @@ class SqliteAgentStore extends SqliteDatabase {
             throw new Error(stateSnapshotConflictCode);
           const before = custodyInputs(current.records);
           const record = change(current);
-          assertCheckoutCustody(tx, scope, current.records.map(entry => entry.id === record.id ? record : entry), before);
+          assertCheckoutCustody(db.$client, this.agentId, tx, scope, current.records.map(entry => entry.id === record.id ? record : entry), before);
           const written = tx
             .update(dispatchRecords)
             .set(dispatchRecordRow(record))
@@ -1298,7 +1361,7 @@ class SqliteAgentStore extends SqliteDatabase {
           if (written.changes !== 1) throw new Error(stateSnapshotConflictCode);
         },
         { behavior: 'immediate' },
-      ),
+      ), true,
     );
   }
 
@@ -1376,7 +1439,7 @@ class SqliteAgentStore extends SqliteDatabase {
     resetOwner: boolean,
     change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
   ) {
-    return this.use(false, (db) =>
+    return this.withCustody( (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
@@ -1399,7 +1462,7 @@ class SqliteAgentStore extends SqliteDatabase {
           const { state, result } = change(current);
           if (!state) return { result };
           const { records, ...value } = state;
-          assertCheckoutCustody(tx, scope, records, before);
+          assertCheckoutCustody(db.$client, this.agentId, tx, scope, records, before);
           const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)
             .values(row)
@@ -1419,7 +1482,7 @@ class SqliteAgentStore extends SqliteDatabase {
           return { result };
         },
         { behavior: 'immediate' },
-      ).result,
+      ).result, true,
     );
   }
 

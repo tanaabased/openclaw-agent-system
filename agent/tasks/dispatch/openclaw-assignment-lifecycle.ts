@@ -534,7 +534,8 @@ export default async function reconcileOpenClawLifecycle(input: {
                   throw error;
                 },
               ));
-            if (!absent) throw new Error('retirement-worktree-observation-required');
+            if (!absent || record.retirement?.worktreeRemovalAttemptedAt !== undefined)
+              throw new Error('retirement-worktree-observation-required');
             await recheck();
             record.retirement!.worktreeRemovalObserved = {
               at: now,
@@ -664,6 +665,10 @@ export default async function reconcileOpenClawLifecycle(input: {
               try {
               const result = await cleanup.call(service.dependencies.worktrees, {
                 ...worktreeInput,
+                ...(deferRemoval ? {confirmRemoved: async () => {
+                  await current.journal.contract.persistence.agentStorage.settleCheckoutRemoval(
+                    current.journal.scope, snapshot.resetGeneration, record.id, worktree.path, now);
+                }} : {}),
                 worktree,
                 purge: discard,
               });

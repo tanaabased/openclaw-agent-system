@@ -465,14 +465,17 @@ describe('agent/openclaw task-retirement', () => {
     const {journal} = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
     const store = journal.contract.persistence.agentStorage;
     const path = task.worktree!;
-    let verified = false;
+    let removals = 0;
     fixtureState.service.dependencies.worktrees.cleanupGitHub = async input => {
       if (!input.verifyOnly) {
         await journal.reset('during-removal');
         await assert.rejects(store.claimCheckoutPreparation(path,'contender'), /worktree-custody-pending/);
         await store.claimCheckoutPreparation(path+'-other','independent');
         await store.releaseCheckout(path+'-other','independent','prepare');
-        verified = true;
+        removals++;
+        assert.ok(input.confirmRemoved);
+        await input.confirmRemoved();
+        throw new Error('cleanup reply lost after Git exited');
       }
       return {...input.worktree, repositoryId:'github-10', workId:'issue-20', status:input.verifyOnly?'preserved':'removed'};
     };
@@ -481,7 +484,7 @@ describe('agent/openclaw task-retirement', () => {
     await poll('closed');
     fixtureState.service.dependencies.now = () => (baseline + 24*60*60_000);
     await assert.rejects(poll('remove'), /notification-reset-stale-operation/);
-    assert.ok(verified);
+    assert.equal(removals, 1);
     await store.claimCheckoutPreparation(path,'after-confirmed-removal');
     await store.releaseCheckout(path,'after-confirmed-removal','prepare');
   });
@@ -707,7 +710,7 @@ describe('agent/openclaw task-retirement', () => {
     });
   }
 
-  it('should reconcile interrupted worktree removal without repeating native archival or removal', async () => {
+  it('should retain an unconfirmed removal even when the checkout has disappeared', async () => {
     await fixtureState.prepare(await fixtureState.next());
     const inspect = fixtureState.service.dependencies.worktrees.inspectGitHub;
     let removed = false;
@@ -755,7 +758,7 @@ describe('agent/openclaw task-retirement', () => {
       { ...fixtureState.coordinator, runId: 'recover' },
       { action: 'next' },
     );
-    assert.equal(await fixtureState.record(), undefined);
+    assert.equal((await fixtureState.record()).retirement?.code, 'retirement-worktree-observation-required');
     assert.equal(removals, 1);
     assert.equal(fixtureState.calls.filter((call) => call.method === 'sessions.patch').length, 1);
   });
@@ -979,6 +982,8 @@ describe('agent/openclaw task-retirement', () => {
         removals++;
         await rm(input.worktree.path, { recursive: true });
         removed = true;
+        assert.ok(input.confirmRemoved);
+        await input.confirmRemoved();
         throw new Error('lost-cleanup-response');
       }
       return {
@@ -1003,7 +1008,7 @@ describe('agent/openclaw task-retirement', () => {
       { ...fixtureState.coordinator, runId: 'lost' },
       { action: 'next' },
     );
-    assert.equal((await fixtureState.record()).retirement?.code, 'lost-cleanup-response');
+    assert.equal((await fixtureState.record()).retirement?.worktreeRemovedAt, deadline);
     assert.ok(await fixtureState.record());
     fixtureState.service = new OpenClawDispatch({
       ...fixtureState.service.dependencies,

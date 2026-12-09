@@ -231,7 +231,8 @@ describe('agent database', () => {
       id,
       JSON.stringify(record),
     );
-    const { agent } = bind(root, 'receiver');
+    const { agent, installation } = bind(root, 'receiver');
+    await installation.install();
     await agent.install();
     const row = db.prepare('SELECT owner, kind FROM checkout_claims WHERE path=?').get(path);
     assert.equal(row?.owner, JSON.stringify([scope, id, 37]));
@@ -246,6 +247,16 @@ describe('agent database', () => {
       row,
     );
     assert.equal((await agent.inspect()).status, 'healthy');
+
+    // A second agent on the same installation must honor the upgraded claim too.
+    const peer = bind(root, 'peer');
+    await peer.installation.install();
+    await peer.agent.install();
+    await peer.agent.claimCheckoutPreparation(join(root, 'elsewhere'), 'unrelated');
+    await assert.rejects(
+      peer.agent.claimCheckoutPreparation(path, 'contender'),
+      /worktree-custody-pending/,
+    );
   });
 
   it('should block inspection and install for unknown migrations and checksum mismatches', async () => {

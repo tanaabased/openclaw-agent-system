@@ -57,6 +57,14 @@ export const managedRepositories = sqliteTable(
   (t) => [primaryKey({ columns: [t.root, t.id] })],
 );
 
+// A checkout path can be shared by several agents in one installation.
+export const checkoutCustody = sqliteTable('checkout_custody', {
+  path: text().primaryKey(),
+  agent: text().notNull(),
+  owner: text().notNull(),
+  kind: text().notNull(),
+});
+
 export const codexLaunchers = sqliteTable('codex_launchers', {
   id: text().primaryKey(),
   path: text().notNull(),
