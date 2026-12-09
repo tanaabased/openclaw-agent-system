@@ -760,6 +760,11 @@ describe('agent/implementation-entry', () => {
         await entered.promise;
         const pending = (await store().inspect())[0]!.delivery;
         assert.ok(pending?.pendingPush);
+        assert.equal((await call('result', { result: ready })).status, 'native');
+        const originalInput = deps.inputId;
+        deps.inputId = 'different-input';
+        await assert.rejects(call('result', { result: ready }), /implementation-context-required/);
+        deps.inputId = originalInput;
         const preview = await call('delivery', { deliveryOperation: 'prepare' });
         assert.equal(preview.status, 'prepared');
         await assert.rejects(
@@ -820,6 +825,26 @@ describe('agent/implementation-entry', () => {
       assert.equal(pushes, 2);
       assert.equal(creates, 1);
     });
+
+  it('should reject a result when its entry disappears during provider lookup', async () => {
+    await call('context');
+    const store = new DirectEntryStore(
+      deps.binding,
+      implementationEntriesSchema,
+      'implementation',
+      deps.sessionStorage,
+    );
+    const connect = deps.connectProvider;
+    deps.connectProvider = async () => {
+      await store.exclusive(async (entries, save) => {
+        entries.splice(0);
+        await save();
+      });
+      return connect();
+    };
+    await assert.rejects(call('result', { result: ready }), /implementation-context-required/);
+    assert.deepEqual(await store.inspect(), []);
+  });
 
   it('should reject invalid explicit overrides without falling back to the default', async () => {
     deps.manifest.github = {

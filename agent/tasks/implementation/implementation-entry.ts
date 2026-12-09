@@ -44,7 +44,7 @@ export default async function implementationEntry(
   const target = selectedTarget ?? retained?.target;
   if (!target)
     return {
-      status: 'clarification-needed',
+      status: 'clarification-needed' as const,
       questions: ['Which GitHub issue URL should be implemented?'],
     };
   const locator = replyLocator(target);
@@ -81,7 +81,7 @@ export default async function implementationEntry(
   const path = input.path ?? retained?.checkout.path;
   if (!path)
     return {
-      status: 'clarification-needed',
+      status: 'clarification-needed' as const,
       questions: ['Which existing local checkout root belongs to this issue?'],
     };
   const checkout = await assessmentCheckout(path, repository, deps.git);
@@ -123,12 +123,7 @@ export default async function implementationEntry(
     throw new Error('implementation-target-identity-mismatch');
   const canonical = `https://github.com/${repo.owner.login}/${repo.name}/issues/${issue.number}`;
   const source = { turnId: deps.turnId, inputId: deps.inputId };
-  // A restriction can land between publication checkpoints. Never recreate a retired entry here.
-  const restrict = retained && input.operation === 'context' && input.scope === 'local';
-  const edit = restrict ? store.checkpoint.bind(store) : store.exclusive.bind(store);
-  return edit(async (entries, save) => {
-    let entry = entries.find((record) => record.target === canonical);
-    if (restrict && entry?.id !== retained.id) throw new Error('implementation-entry-unavailable');
+  const checkBinding = (entry: typeof retained | undefined) => {
     if (
       entry &&
       (entry.repositoryId !== repo.nodeId ||
@@ -136,92 +131,15 @@ export default async function implementationEntry(
         entry.checkout.path !== checkout.path)
     )
       throw new Error('implementation-entry-context-changed');
+  };
+  if (input.operation === 'result') {
     if (await deps.managed({ repository, number: locator.number }))
       throw new Error('implementation-managed-context-changed');
     await deps.assertCurrent();
-    if (input.operation === 'context') {
-      if (input.material && (!entry?.progression || !entry.selection))
-        throw new Error('implementation-material-context-required');
-      if (!entry) {
-        entry = {
-          id: automationHash({ binding: deps.binding, canonical }),
-          target: canonical,
-          repositoryId: repo.nodeId,
-          subjectId: issue.nodeId,
-          checkout,
-          scope: input.scope ?? 'local',
-          authorization: source,
-          scopeSource: source,
-          caller: source,
-        };
-        entries.push(entry);
-      }
-      if (input.scope && input.scope !== entry.scope) {
-        if (
-          input.scope === 'pull-request' &&
-          automationHash(entry.scopeSource) === automationHash(source)
-        )
-          throw new Error('implementation-scope-new-input-required');
-        entry.scope = input.scope;
-        entry.scopeSource = source;
-      }
-      // The supplied plan already belongs to native tool history. Do not retain it
-      // or make a historical plan a prerequisite for an admitted implementation.
-      if (!entry.progression && !input.plan?.trim()) {
-        await save();
-        return {
-          status: 'clarification-needed',
-          id: entry.id,
-          questions: [
-            'Supply the actionable implementation plan, including intended behavior and validation. No assessment will be invented.',
-          ],
-        };
-      }
-      if (!input.material) {
-        const transition = issueProgression(entry, {
-          mode: 'plan',
-          operator: true,
-        });
-        if (transition.status !== 'ready') throw new Error(transition.reason);
-        await save();
-        entry.selection = (
-          await selectWorkflowStage({
-            stage: 'implementation',
-            configuration: deps.manifest.github?.notifications?.issueAssignment?.implementation,
-            workspace: deps.binding.workspace,
-            observedAt: deps.now,
-            resolveSkill: deps.resolveSkill,
-          })
-        ).selection;
-        entry.progression = transition.progression;
-        entry.caller = source;
-        await deps.assertCurrent();
-        await save();
-      }
-      const response = {
-        ...implementationContext({
-          runtime: deps.binding.runtime,
-          id: entry.id,
-          path: checkout.path,
-          implementation: entry.selection,
-          scope: entry.scope,
-        }),
-        entry: 'direct',
-        target: canonical,
-        evidence: { source: canonical },
-        instructions:
-          taskScopeInstructions +
-          ' ' +
-          implementationReviewInstructions +
-          ' ' +
-          'Read evidence.source through normal GitHub tools for current requirements and relevant discussion, following pagination and recovering truncated reads. Execute the selected implementation body once using this verified context; never invoke its bootstrap again. Preserve partial files and follow the latest native plan and user direction. The plan supplied to this tool stays in native conversation; Agent System does not save or reload it. Do not assess, create another chat/worktree, activate notifications or change session settings. Respect the retained publicationAuthorized scope. Local scope forbids push and PR publication. A plan and skill composition grant no publication authority; pull-request scope is collected only from an explicit operator publication request, not inferred from the plan. When the authorized work is complete and verified, use dispatch implementation delivery publish with authored title and body and optional base. The native caller and selected issue determine the retained work; do not supply IDs or digests. Result formatting keeps output in native context and is never a delivery prerequisite. Report ordinary substantive output and ask questions directly in native chat. Keep partial files and questions in the native conversation; an answer is ordinary input and needs no clarification checkpoint. Existing publication effects must resume through their original owner and receipts, never a substitute publication.',
-      };
-      return implementationMaterial(
-        response,
-        { action: 'implementation', operation: 'context', target: canonical },
-        input.material,
-      );
-    }
+    const entry = (await store.inspect()).find(
+      (record) => record.target === canonical && record.id === retained?.id,
+    );
+    checkBinding(entry);
     if (
       !entry?.progression ||
       !entry.selection ||
@@ -231,9 +149,8 @@ export default async function implementationEntry(
     if (!input.result) throw new Error('implementation-result-required');
     if (input.result.outcome === 'clarification-needed')
       return nativeClarification(entry.id, implementationPresentation(input.result));
-    await deps.assertCurrent();
     return {
-      status: 'native',
+      status: 'native' as const,
       id: entry.id,
       outcome: input.result.outcome,
       presentation: implementationPresentation(input.result),
@@ -244,5 +161,97 @@ export default async function implementationEntry(
       instruction:
         'Show this complete result and follow its scope-aware host handoff. Preserve the result and do not repeat completed work.',
     };
+  }
+  // A restriction can land between publication checkpoints. Never recreate a retired entry here.
+  const restrict = retained && input.operation === 'context' && input.scope === 'local';
+  const edit = restrict ? store.checkpoint.bind(store) : store.exclusive.bind(store);
+  return edit(async (entries, save) => {
+    let entry = entries.find((record) => record.target === canonical);
+    if (restrict && entry?.id !== retained.id) throw new Error('implementation-entry-unavailable');
+    checkBinding(entry);
+    if (await deps.managed({ repository, number: locator.number }))
+      throw new Error('implementation-managed-context-changed');
+    await deps.assertCurrent();
+    if (input.material && (!entry?.progression || !entry.selection))
+      throw new Error('implementation-material-context-required');
+    if (!entry) {
+      entry = {
+        id: automationHash({ binding: deps.binding, canonical }),
+        target: canonical,
+        repositoryId: repo.nodeId,
+        subjectId: issue.nodeId,
+        checkout,
+        scope: input.scope ?? 'local',
+        authorization: source,
+        scopeSource: source,
+        caller: source,
+      };
+      entries.push(entry);
+    }
+    if (input.scope && input.scope !== entry.scope) {
+      if (
+        input.scope === 'pull-request' &&
+        automationHash(entry.scopeSource) === automationHash(source)
+      )
+        throw new Error('implementation-scope-new-input-required');
+      entry.scope = input.scope;
+      entry.scopeSource = source;
+    }
+    // The supplied plan already belongs to native tool history. Do not retain it
+    // or make a historical plan a prerequisite for an admitted implementation.
+    if (!entry.progression && !input.plan?.trim()) {
+      await save();
+      return {
+        status: 'clarification-needed' as const,
+        id: entry.id,
+        questions: [
+          'Supply the actionable implementation plan, including intended behavior and validation. No assessment will be invented.',
+        ],
+      };
+    }
+    if (!input.material) {
+      const transition = issueProgression(entry, {
+        mode: 'plan',
+        operator: true,
+      });
+      if (transition.status !== 'ready') throw new Error(transition.reason);
+      await save();
+      entry.selection = (
+        await selectWorkflowStage({
+          stage: 'implementation',
+          configuration: deps.manifest.github?.notifications?.issueAssignment?.implementation,
+          workspace: deps.binding.workspace,
+          observedAt: deps.now,
+          resolveSkill: deps.resolveSkill,
+        })
+      ).selection;
+      entry.progression = transition.progression;
+      entry.caller = source;
+      await deps.assertCurrent();
+      await save();
+    }
+    const response = {
+      ...implementationContext({
+        runtime: deps.binding.runtime,
+        id: entry.id,
+        path: checkout.path,
+        implementation: entry.selection,
+        scope: entry.scope,
+      }),
+      entry: 'direct',
+      target: canonical,
+      evidence: { source: canonical },
+      instructions:
+        taskScopeInstructions +
+        ' ' +
+        implementationReviewInstructions +
+        ' ' +
+        'Read evidence.source through normal GitHub tools for current requirements and relevant discussion, following pagination and recovering truncated reads. Execute the selected implementation body once using this verified context; never invoke its bootstrap again. Preserve partial files and follow the latest native plan and user direction. The plan supplied to this tool stays in native conversation; Agent System does not save or reload it. Do not assess, create another chat/worktree, activate notifications or change session settings. Respect the retained publicationAuthorized scope. Local scope forbids push and PR publication. A plan and skill composition grant no publication authority; pull-request scope is collected only from an explicit operator publication request, not inferred from the plan. When the authorized work is complete and verified, use dispatch implementation delivery publish with authored title and body and optional base. The native caller and selected issue determine the retained work; do not supply IDs or digests. Result formatting keeps output in native context and is never a delivery prerequisite. Report ordinary substantive output and ask questions directly in native chat. Keep partial files and questions in the native conversation; an answer is ordinary input and needs no clarification checkpoint. Existing publication effects must resume through their original owner and receipts, never a substitute publication.',
+    };
+    return implementationMaterial(
+      response,
+      { action: 'implementation', operation: 'context', target: canonical },
+      input.material,
+    );
   });
 }
