@@ -305,6 +305,8 @@ export async function acceptAssignmentClaim(input: {
   client: ClaimClient;
   source: ClaimSource;
   nativeReceipt: string;
+  expectedCommentId?: number;
+  assertReserved?: () => Promise<void>;
 }) {
   if (!input.nativeReceipt) throw new Error('claim-native-receipt-required');
   return input.store.exclusive(async (state, save, signal) => {
@@ -316,6 +318,9 @@ export async function acceptAssignmentClaim(input: {
       !record.commentId
     )
       throw new Error('claim-owner-required');
+    if (input.expectedCommentId !== undefined && input.expectedCommentId !== record.commentId)
+      throw new Error('claim-winner-changed');
+    await input.assertReserved?.();
     if (record.recovery && record.recovery.successorReceipt !== input.nativeReceipt)
       throw new Error('claim-recovery-reserved');
     if (record.nativeReceipt && record.nativeReceipt !== input.nativeReceipt)

@@ -17,6 +17,8 @@ import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
 import NotificationResetStore from '../agent/notification-reset-state.ts';
+import reviewClaimSource from '../agent/tasks/review/review-claim-source.ts';
+import { selectAssignmentClaim } from '../agent/tasks/dispatch/assignment-claim.ts';
 import DiscoveryBudget from '../agent/discovery-budget.ts';
 import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
@@ -311,7 +313,9 @@ describe('openclaw independent review', () => {
     assert.equal(f.sends().length, 3);
   });
 
-  it('finishes an overlapping assignment pass while preserving one waiting notice and review', async () => {
+  for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first']) it(raceAcceptance
+    ? `orders review claim acceptance and retirement: ${raceAcceptance}`
+    : 'finishes an overlapping assignment pass while preserving one waiting notice and review', async () => {
     const assignedIssue = structuredClone(f.fixture.item);
     const pr = fixturePullRequest(f.fixture);
     f.fixture.item.number = 6;
@@ -826,6 +830,66 @@ describe('openclaw independent review', () => {
     assert.ok(originalSession);
     assert.equal(f.sends().length, 0);
     f.lost = false;
+    if (raceAcceptance) {
+      const claim = {
+        mode: 'swarm' as const, hasCapacity: true,
+        source: reviewClaimSource((await f.record()).reviewAdmission!),
+        client: claimClient, store: deps.claims!.store,
+      };
+      await selectAssignmentClaim({ ...claim, passId: 'first' });
+      const owner = await selectAssignmentClaim({ ...claim, passId: 'second' });
+      assert.equal(owner.status, 'owned');
+      await journal.transaction(async (state, save) => {
+        state.records.find((r) => r.reviewAdmission)!.claimId = owner.winnerId;
+        await save();
+      });
+      if (raceAcceptance === 'retirement-first') {
+        await journal.transaction(async (state, save) => {
+          const review = state.records.find((r) => r.reviewAdmission)!;
+          review.retirement = { reason: 'operator-requested', at, checkedAt: at, eligibleAt: at, intakeId: review.id };
+          await save();
+        });
+        let edits = 0;
+        claimClient.update = async () => { edits++; };
+        await call('next');
+        assert.equal(edits, 0);
+        assert.equal(f.sends().length, 0);
+        return;
+      }
+      const update = claimClient.update.bind(claimClient);
+      let edits = 0;
+      claimClient.update = async (...args) => {
+        await journal.exclusive(async (state, save) => {
+          state.records.find((r) => !r.reviewAdmission)!.context = 'assignment during claim edit';
+          await save();
+        }, false, 'dispatch-commit');
+        const store = new NotificationResetStore(journal.scope, journal.contract.persistence.agentStorage);
+        await assert.rejects(store.exclusive(async (_record, save) => {
+          await save({ version: 1, id: 'reset', runtime: 'openclaw', agentId: f.manifest.agent.id,
+            workspace: f.root, scope: journal.scope, purge: false, createdAt: at,
+            phase: 'pause', automation: '{}', inventory: '{}', resources: [] }, await store.inventoryCheckpoint());
+        }), /notification-reset-claim-acceptance-unresolved/);
+        await journal.transaction(async (state, save) => {
+          const review = state.records.find((r) => r.reviewAdmission)!;
+          review.retirement = { reason: 'operator-requested', at, checkedAt: at, eligibleAt: at, intakeId: review.id };
+          await save();
+        });
+        await update(...args);
+        edits++;
+        throw new Error('acceptance-reply-lost');
+      };
+      await assert.rejects(call('prepare', { target, assessment: { complexity: 'medium', reason: 'Review CI failure.' } }),
+        /acceptance-reply-lost/);
+      assert.ok((await f.record()).claimAcceptancePending);
+      assert.equal((await call('next')).status, 'reconciled');
+      assert.equal(edits, 1);
+      assert.ok((await f.record()).retirement);
+      assert.equal((await f.record()).claimAccepted, true);
+      assert.equal((await f.record()).claimAcceptancePending, undefined);
+      assert.equal((await journal.read()).records.find((r) => !r.reviewAdmission)?.context, 'assignment during claim edit');
+      assert.equal(f.sends().length, 0);
+      return;
+    }
     const started = await call('prepare', {
       target,
       assessment: { complexity: 'medium', reason: 'Review CI failure.' },

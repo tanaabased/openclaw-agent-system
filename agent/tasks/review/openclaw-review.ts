@@ -204,6 +204,43 @@ export default async function openClawReview(
       )
         throw new Error('review-policy-changed');
     };
+    type ReviewRecord = OpenClawDispatchState['records'][number];
+    const finishAcceptance = async (reserved: ReviewRecord) => {
+      const sessionId = reserved.claimAcceptancePending?.sessionId;
+      const commentId = reserved.claimAcceptancePending?.commentId;
+      if (!sessionId || !commentId || !reserved.reviewAdmission || !deps.claims)
+        throw new Error('review-claim-reservation-invalid');
+      const source = reviewClaimSource(reserved.reviewAdmission);
+      const select = (latest: OpenClawDispatchState) => {
+        const live = latest.records.find((entry) => entry.id === reserved.id);
+        if (latest.resetGeneration !== state.resetGeneration || !live || !isDeepStrictEqual(live.claimAcceptancePending, reserved.claimAcceptancePending) ||
+            live.claimId !== commentId || live.threadId !== reserved.threadId ||
+            !live.sessionCreation?.verified || live.sessionCreation.sessionId !== sessionId ||
+            !live.reviewAdmission || !isDeepStrictEqual(reviewClaimSource(live.reviewAdmission), source))
+          throw new Error('review-claim-reservation-changed');
+        return live;
+      };
+      await acceptAssignmentClaim({
+        store: deps.claims.store, client: deps.claims.connect(client), source,
+        expectedCommentId: commentId, nativeReceipt: sessionId,
+        assertReserved: async () => { await fresh(); select(await journal.read()); },
+      });
+      return journal.transaction(async (latest, commit) => {
+        const live = select(latest);
+        live.claimAccepted = true;
+        delete live.claimAcceptancePending;
+        await commit();
+        return latest.records.find((entry) => entry.id === reserved.id)!;
+      }, { signal, reconcile: (_before, _proposed, latest) => { select(latest); } });
+    };
+    // A previous edit may have landed even if retirement now excludes its review from routing.
+    if (observing && input.operation === 'next') {
+      const pending = state.records.find((entry) => entry.claimAcceptancePending);
+      if (pending) {
+        await finishAcceptance(pending);
+        return { status: 'reconciled', target: reviewTarget(pending) };
+      }
+    }
     const binding = {
       scope: journal.scope,
       workspaceDir: current.workspace,
@@ -276,7 +313,7 @@ export default async function openClawReview(
       };
       // Reserve an unstarted review before taking the native creation path.
       const firstHandoff = !record.request && stage === 'review-action';
-      if (stage === 'review-creation' || firstHandoff || (record.request && record.sessionCreation?.verified &&
+      if (stage === 'review-acceptance' || stage === 'review-creation' || firstHandoff || (record.request && record.sessionCreation?.verified &&
           (!record.claimId || record.claimAccepted || stage === 'feedback-delivery'))) {
         return journal.transaction(async (latest, commit) => {
           const live = structuredClone(check(latest));
@@ -968,6 +1005,19 @@ export default async function openClawReview(
             await create(live, commit, current);
             return live;
           });
+        }
+        if (observing && reserved.claimId && !reserved.claimAccepted) {
+          if (!reserved.claimAcceptancePending)
+            reserved = await withCurrentReview(reserved, 'review-acceptance', async (_latest, live, commit) => {
+              if (live.retirement || live.reset || live.supersededBy || !live.sessionCreation?.verified)
+                throw new Error('review-claim-reservation-changed');
+              live.claimAcceptancePending = { commentId: live.claimId!, sessionId: live.sessionCreation.sessionId! };
+              await commit();
+              return live;
+            });
+          reserved = await finishAcceptance(reserved);
+          if (reserved.retirement || reserved.reset || reserved.supersededBy)
+            return { status: 'retirement-pending', target: url };
         }
         const result = observing
           ? await withCurrentReview(reserved, 'review-delivery', deliver)

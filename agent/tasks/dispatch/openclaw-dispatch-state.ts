@@ -37,6 +37,9 @@ export const openclawDispatchRecordSchema = Type.Object(
     feedback: Type.Optional(openclawFeedbackSchema),
     request: Type.Optional(sessionCreationRequestSchema),
     claimId: Type.Optional(Type.Integer({ minimum: 1 })),
+    claimAcceptancePending: Type.Optional(Type.Object({
+      commentId: Type.Integer({ minimum: 1 }), sessionId: text,
+    }, { additionalProperties: false })),
     claimAccepted: Type.Optional(Type.Boolean()),
     sessionCreation: Type.Optional(
       Type.Object(

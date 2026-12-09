@@ -186,7 +186,7 @@ export default async function reconcileOpenClawLifecycle(input: {
     const target = input.targetId && state.records.find((record) => record.id === input.targetId);
     if (input.targetId && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
       throw new Error('dispatch-retire-target-mismatch');
-    await reconcileAssignmentLifecycle({
+    if (!target || !target.claimAcceptancePending) await reconcileAssignmentLifecycle({
       observed,
       workflow: input.reviewOwner ? 'review-request' : 'issue-assignment',
       configuration,
@@ -723,6 +723,7 @@ export default async function reconcileOpenClawLifecycle(input: {
     const workflow = input.reviewOwner ? 'review-request' : 'issue-assignment';
     for (const candidate of lifecycleCandidates({ records: snapshot.records, now, workflow })) {
       if (input.budget?.exhausted) break;
+      if (candidate.claimAcceptancePending) continue;
       let expected = candidate;
       // Each iteration can submit only one previously unattempted archive. Re-enter
       // locked cleanup with fresh membership/custody before touching another resource.

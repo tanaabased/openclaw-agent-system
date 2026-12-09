@@ -536,6 +536,25 @@ describe('agent/assignment-claim', () => {
     assert.throws(() => stores[0]!.rename('bad<!--name'), /instance-name-invalid/u);
   });
 
+  it('reconciles a lost acceptance reply only for the original chat without a second edit', async () => {
+    await pass(0, 'first');
+    await pass(0, 'second');
+    const update = client.update.bind(client);
+    let edits = 0;
+    client.update = async (...args) => {
+      edits++;
+      await update(...args);
+      throw new Error('acceptance-reply-lost');
+    };
+    const accept = (nativeReceipt: string) =>
+      acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt });
+    await assert.rejects(accept('review-chat'), /acceptance-reply-lost/);
+    stores[0] = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    await assert.rejects(accept('different-chat'), /claim-native-receipt-conflict/);
+    await accept('review-chat');
+    assert.equal(edits, 1);
+  });
+
   it('should detach copied work on explicit rotation and reject a stale rotation', async () => {
     const original = await stores[0]!.identity();
     await pass(0, 'first');

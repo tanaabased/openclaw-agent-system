@@ -1271,6 +1271,8 @@ class SqliteAgentStore extends SqliteDatabase {
           // A missing native chat is not proof that an admitted create cannot still arrive.
           if (expected.records.some((entry) => 'sessionCreation' in entry && entry.sessionCreation?.resetFence))
             throw new Error('notification-reset-session-creation-unresolved');
+          if (expected.records.some((entry) => 'claimAcceptancePending' in entry && entry.claimAcceptancePending))
+            throw new Error('notification-reset-claim-acceptance-unresolved');
           tx.insert(notificationResets).values(resetRow(record)).run();
           saveResetResources(tx, record);
         },
