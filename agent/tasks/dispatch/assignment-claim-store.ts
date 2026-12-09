@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import withWorkflowLock from '../../storage/workflow-lock.ts';
 import { randomInt, randomUUID } from 'node:crypto';
 
@@ -94,6 +95,8 @@ export const assignmentClaimSchema = Type.Object(
     cleanupPending: Type.Optional(Type.Boolean()),
     cleaned: Type.Optional(Type.Boolean()),
     nativeReceipt: Type.Optional(text),
+    automaticPostPending: Type.Optional(Type.Literal(true)),
+    cleanupRunning: Type.Optional(Type.Literal(true)),
     manualPostPending: Type.Optional(Type.Literal(true)),
     acceptanceEditPending: Type.Optional(Type.Literal(true)),
     recovery: Type.Optional(
@@ -160,6 +163,13 @@ export default class AssignmentClaimStore {
       if (!previous) await save();
       return operation(state, save, lock.signal);
     });
+  }
+
+  async assertClaimCurrent(expected: AssignmentClaimState, key: string) {
+    const current = await this.read();
+    if (!current || current.instanceId !== expected.instanceId || current.displayName !== expected.displayName ||
+        !isDeepStrictEqual(current.claims[key], expected.claims[key]))
+      throw new Error('claim-checkpoint-conflict');
   }
 
   /** SQLite compares the installation identity and each changed claim on every save. */

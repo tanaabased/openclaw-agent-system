@@ -504,6 +504,40 @@ describe('agent/assignment-claim', () => {
     assert.equal(writes, 1);
   });
 
+  for (const change of ['rotate', 'transfer', 'unrelated']) it('checks final ownership after ' + change, async () => {
+    await pass(0, 'first');
+    await pass(0, 'second');
+    await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'old' });
+    const peer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    let reads = 0;
+    const result = pass(0, 'third', { verify: async () => {
+      if (++reads !== 2) return;
+      if (change === 'rotate') await peer.rotate((await peer.identity()).instanceId);
+      else if (change === 'transfer') {
+        const input = { store: peer, client, source, predecessorReceipt: 'old', recoveryId: 'transfer' };
+        await recoverAssignmentClaim({ ...input, operation: 'reserve' });
+        await recoverAssignmentClaim({ ...input, operation: 'accept', successorReceipt: 'new' });
+      } else await claimManualAssignment({ store: peer, client, source: { ...source, issueNodeId: 'other', assignmentEventId: 'other' }, requestId: 'independent' });
+    } });
+    if (change === 'unrelated') assert.equal((await result).status, 'owned');
+    else await assert.rejects(result, /claim-checkpoint-conflict/);
+    assert.equal(reads, 2);
+  });
+
+  it('keeps a pending automatic post scoped to its event and installation identity', async () => {
+    const identity = await stores[0]!.identity();
+    const result = await pass(0, 'first', { create: async (...args) => {
+      assert.equal((await pass(0, 'second')).code, 'claim-publication-unconfirmed');
+      await assert.rejects(stores[0]!.rotate(identity.instanceId), /claim-publication-unconfirmed/);
+      const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
+      assert.equal((await pass(0, 'independent', {}, true, undefined, other)).status, 'pending');
+      return client.create(...args);
+    } });
+    assert.equal(result.status, 'pending');
+    assert.equal((await pass(0, 'second')).status, 'owned');
+    assert.equal(writes, 2);
+  });
+
   it('should retry failed losing cleanup without blocking the winner', async () => {
     await race();
     const winnerId = parseAssignmentClaim(comments[0]!)!.instanceId;

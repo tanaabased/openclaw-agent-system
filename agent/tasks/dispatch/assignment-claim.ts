@@ -11,7 +11,7 @@ import type {
 } from './assignment-claim-store.ts';
 import type { RepositoryScopeDecision } from '../../../channels/github/repository-scope.ts';
 
-export type ClaimStore = Pick<AssignmentClaimStore, 'exclusive' | 'inspect' | 'assertUnclaimed' | 'checkpoint' | 'identity'>;
+export type ClaimStore = Pick<AssignmentClaimStore, 'assertClaimCurrent' | 'inspect' | 'assertUnclaimed' | 'checkpoint' | 'identity'>;
 
 /** reject new participation before a workflow reserves capacity or selects work. */
 export async function claimRouteEligibility(
@@ -174,9 +174,7 @@ export async function claimAssignment(input: {
   const select = async (
     state: AssignmentClaimState,
     save: () => Promise<void>,
-    signal: AbortSignal,
   ): Promise<ClaimDecision> => {
-    signal.throwIfAborted();
     await client.verify(source);
     const claims = await readAssignmentClaims(client, source);
     const eligible =
@@ -215,11 +213,11 @@ export async function claimAssignment(input: {
         instanceId: state.instanceId,
         firstPass: passId,
         attempted: true,
+        automaticPostPending: true,
       };
       state.claims[assignmentClaimKey(source)] = record;
       await save();
       await client.verify(source);
-      signal.throwIfAborted();
       record.commentId = await client.create(
         source,
         claimBody(
@@ -230,16 +228,18 @@ export async function claimAssignment(input: {
           state.displayName,
         ),
       );
+      delete record.automaticPostPending;
       await save();
       return { status: 'pending' };
     }
     if (!record.attempted) return { status: 'other-owner', winnerId: record.winnerId };
     if (record.firstPass === passId) return { status: 'pending' };
     if (!record.commentId) {
-      record.commentId = claims.find(({ claim }) => claim!.instanceId === record.instanceId)
-        ?.comment.databaseId;
+      const matches = claims.filter(({ claim }) => claim!.instanceId === record.instanceId);
+      record.commentId = matches.length === 1 ? matches[0]!.comment.databaseId : undefined;
       if (!record.commentId)
         return { status: 'recovery-required', code: 'claim-publication-unconfirmed' };
+      delete record.automaticPostPending;
       await save();
     }
     const winner = claims[0];
@@ -253,25 +253,30 @@ export async function claimAssignment(input: {
       if (own) {
         if (own.claim!.instanceId !== state.instanceId)
           return { status: 'recovery-required', code: 'claim-comment-changed' };
+        if (record.cleanupRunning) return { status: 'other-owner', winnerId: record.winnerId, code: 'claim-cleanup-pending' };
+        record.cleanupRunning = true;
         record.cleanupPending = true;
         await save();
         try {
           await client.verify(source);
-          signal.throwIfAborted();
           await client.remove(source, own.comment.databaseId, own.comment.body);
         } catch {
+          delete record.cleanupRunning;
+          await save();
           return {
             status: 'other-owner',
             winnerId: record.winnerId,
             code: 'claim-cleanup-pending',
           };
         }
+        delete record.cleanupRunning;
         record.cleaned = true;
         record.cleanupPending = false;
         await save();
       } else if (!record.cleaned && !record.cleanupPending) {
         return { status: 'recovery-required', code: 'claim-comment-missing' };
       } else if (record.cleanupPending) {
+        delete record.cleanupRunning;
         record.cleaned = true;
         record.cleanupPending = false;
         await save();
@@ -291,10 +296,11 @@ export async function claimAssignment(input: {
       };
     if (!input.hasCapacity) return { status: 'at-capacity' };
     await client.verify(source);
-    signal.throwIfAborted();
+    await store.assertClaimCurrent(state, assignmentClaimKey(source));
     return { status: 'owned', winnerId: record.winnerId };
   };
-  const decision = await store.exclusive(select);
+  await store.identity();
+  const decision = await store.checkpoint(select);
   if (!routing) return decision;
   const instructions =
     decision.code === 'claim-route-owner-ineligible'

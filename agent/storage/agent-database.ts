@@ -1658,7 +1658,7 @@ class SqliteInstallationStore extends SqliteDatabase {
             )
               throw new Error('claim-checkpoint-conflict');
             if (!isDeepStrictEqual(identity, expected) && tx.select({ id: assignmentClaims.id }).from(assignmentClaims)
-              .where(sql`json_extract(${assignmentClaims.data}, '$.manualPostPending') = 1`).limit(1).get())
+              .where(sql`json_extract(${assignmentClaims.data}, '$.manualPostPending') = 1 OR json_extract(${assignmentClaims.data}, '$.automaticPostPending') = 1 OR json_extract(${assignmentClaims.data}, '$.cleanupRunning') = 1`).limit(1).get())
               throw new Error('claim-publication-unconfirmed');
             if (!isDeepStrictEqual(identity, expected) && tx.select({ id: assignmentClaims.id }).from(assignmentClaims)
               .where(sql`json_extract(${assignmentClaims.data}, '$.acceptanceEditPending') = 1`).limit(1).get())
