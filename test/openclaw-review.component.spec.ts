@@ -226,7 +226,22 @@ describe('openclaw independent review', () => {
       });
       return comments(...args);
     };
+    const use = deps.credential.use;
+    let assignmentFinished = false;
+    deps.credential.use = (authority, callback) => use(authority, (request) =>
+      callback(async (...args) => {
+        if (args[0] === 'chat.send') {
+          await journal.exclusive(async () => {
+            assignmentFinished = true;
+          }, false, 'assignment-next');
+        }
+        return request(...args);
+      }),
+    );
     assert.equal((await call('next')).status, 'feedback-completed');
+    deps.credential.use = use;
+    assert.ok(assignmentFinished, 'assignment acquired the lock during reviewer delivery');
+    assert.equal(f.sends().length, 2, 'only the original review and one feedback input');
     assert.equal(
       (await journal.read()).records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)
         ?.context,
@@ -762,7 +777,7 @@ describe('openclaw independent review', () => {
     ci.passing = true;
     // A PR with no checks can have identical CI evidence on two different commits.
     assert.equal((await check()).changed, true);
-    await call('next', { target });
+    await call('next');
     assert.equal(f.sends().length, 3);
     assert.equal((await f.record()).threadId, owner);
     assert.equal((await f.record()).reviewAdmission!.head, ci.head);
@@ -784,7 +799,24 @@ describe('openclaw independent review', () => {
     provider.getIssueComment = async () => comment;
     const before = f.sends().length;
     assert.equal((await check()).changed, true);
-    assert.equal((await call('next')).status, 'feedback-completed');
+    const use = deps.credential.use;
+    let attempts = 0;
+    deps.credential.use = (authority, callback) => use(authority, (request) =>
+      callback(async (...args) => {
+        if (args[0] === 'chat.send' && ++attempts === 1) await call('next');
+        return request(...args);
+      }),
+    );
+    const sent = await call('next');
+    deps.credential.use = use;
+    // The overlapping pass may checkpoint the same review after reservation.
+    // In that case only receipt reconciliation, never a second send, is permitted.
+    if (sent.status === 'obstacles') {
+      assert.ok('presentation' in sent);
+      assert.match(String(sent.presentation), /review-next.*feedback-delivery.*review record changed/);
+      assert.equal((await call('next')).status, 'feedback-completed');
+    } else assert.equal(sent.status, 'feedback-completed');
+    assert.equal(attempts, 1, 'overlapping polls must reconcile the retained feedback attempt');
     assert.equal((await call('next')).status, 'unchanged');
     assert.equal(f.sends().length, before + 1);
     assert.equal(

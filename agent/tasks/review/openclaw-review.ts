@@ -250,18 +250,41 @@ export default async function openClawReview(
         save: () => Promise<void>,
         current: () => Promise<void>,
       ) => Promise<T>,
-    ) =>
-      journal.exclusive(
+    ) => {
+      let expected = structuredClone(record);
+      const check = (latest: OpenClawDispatchState) => {
+        const live = latest.records.find((r) => r.id === record.id);
+        const reset = latest.resetGeneration !== state.resetGeneration;
+        if (reset || !live || !isDeepStrictEqual(live, expected))
+          throw new ReviewCheckpointConflict(
+            reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
+            'review-next',
+            stage,
+            reviewTarget(record),
+          );
+        return live;
+      };
+      // A verified destination needs only its own record to reserve and reconcile input.
+      // Keep capacity, claim acceptance and session creation under the original lock.
+      if (record.request && record.sessionCreation?.verified &&
+          (!record.claimId || record.claimAccepted || stage === 'feedback-delivery')) {
+        return journal.transaction(async (latest, commit) => {
+          const live = structuredClone(check(latest));
+          const current = async () => {
+            await fresh();
+            check(await journal.read());
+          };
+          await current();
+          return action(latest, live, async () => {
+            latest.records[latest.records.findIndex((r) => r.id === live.id)] = structuredClone(live);
+            await commit();
+            expected = structuredClone(live);
+          }, current);
+        }, { signal, reconcile: (_before, _proposed, latest) => { check(latest); } });
+      }
+      return journal.exclusive(
         async (latest, commit, held) => {
-          const live = latest.records.find((r) => r.id === record.id);
-          const reset = latest.resetGeneration !== state.resetGeneration;
-          if (reset || !live || !isDeepStrictEqual(live, record))
-            throw new ReviewCheckpointConflict(
-              reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
-              'review-next',
-              stage,
-              reviewTarget(record),
-            );
+          const live = check(latest);
           const assertCurrent = async () => {
             held.throwIfAborted();
             await fresh();
@@ -274,6 +297,7 @@ export default async function openClawReview(
         'review-next',
         signal,
       );
+    };
     const retain = async (admission: ReviewAdmission) => {
       const previous = active.find((r) => r.issueKey === reviewKey(admission));
       if (previous?.request || state.records.some((r) => r.id === admission.id)) return;
