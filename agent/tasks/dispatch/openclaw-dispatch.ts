@@ -754,24 +754,14 @@ export default class OpenClawDispatch {
       if (!before.openclawOccurrence || !sameIntakeRun(before.openclawOccurrence, caller)) {
         const code = await this.dependencies.intake.readiness(manifest, current.workspace);
         if (code) throw new Error(code);
-        await authority.assertCurrent?.();
-        await current.journal.exclusive(
-          async (state, save) => {
-            await authority.assertCurrent?.();
-            if (state.resetGeneration !== before.resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            if (state.openclawOccurrence && sameIntakeRun(state.openclawOccurrence, caller)) return;
-            if (!isDeepStrictEqual(state.openclawOccurrence, before.openclawOccurrence))
-              throw new Error('dispatch-occurrence-mismatch');
-            state.openclawOccurrence = {
-              sessionKey: caller.sessionKey,
-              sessionId: caller.sessionId,
-              runId: caller.runId,
-            };
-            await save();
+        await current.journal.registerOccurrence(
+          before,
+          {
+            sessionKey: caller.sessionKey,
+            sessionId: caller.sessionId,
+            runId: caller.runId,
           },
-          true,
-          'occurrence-registration',
+          authority.assertCurrent,
         );
       }
     }

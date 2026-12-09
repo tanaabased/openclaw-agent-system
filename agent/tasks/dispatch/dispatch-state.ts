@@ -264,6 +264,10 @@ export interface DispatchPersistence<R extends SharedDispatchRecord> {
   saveDiscovery(checkpoint: import('../../storage/dispatch-backend.ts').DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
   lockPath: string;
   agentStorage: BoundStorage['agent'];
+  registerOccurrence(
+    expected: Pick<DispatchState<R>, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+    occurrence: NonNullable<DispatchState<R>['openclawOccurrence']>,
+  ): Promise<void>;
   changeRecord(scope: string, change: (current: unknown) => R): Promise<void>;
   read(): Promise<unknown>;
   readThread(threadId: string): Promise<unknown[]>;
@@ -673,6 +677,20 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     });
   }
 
+  async registerOccurrence(
+    before: DispatchState<R>,
+    occurrence: NonNullable<DispatchState<R>['openclawOccurrence']>,
+    assertCurrent?: () => Promise<void>,
+  ) {
+    if (
+      this.contract.runtime !== 'openclaw' ||
+      !Value.Check(this.envelopeSchema.properties.openclawOccurrence, occurrence)
+    )
+      throw new Error('dispatch-state-invalid');
+    await this.assertManagement();
+    await assertCurrent?.();
+    await this.contract.persistence.registerOccurrence(before, occurrence);
+  }
   async inspectIntake() {
     const state = await this.readEnvelope();
     return {
@@ -902,6 +920,15 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
           await this.assertManagement();
           const freshSnapshot = await snapshotForOperation();
           const current = freshSnapshot.state;
+          // A record-only checkpoint does not own the independently registered scan.
+          if (
+            current.openclawOccurrence &&
+            !isDeepStrictEqual(current.openclawOccurrence, committed.openclawOccurrence) &&
+            isDeepStrictEqual({ ...state, records: committed.records }, committed)
+          ) {
+            for (const copy of [committed, state, snapshot.raw, snapshot.state])
+              copy.openclawOccurrence = current.openclawOccurrence;
+          }
           if (current.resetGeneration !== committed.resetGeneration)
             throw new Error('notification-reset-stale-operation');
           if (

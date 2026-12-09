@@ -122,6 +122,36 @@ describe('agent/shared dispatch state', () => {
     assert.equal((await pickup.read()).resetGeneration, 'pickup');
   });
 
+  it('should register a scan without the journal lock and preserve an overlapping record checkpoint', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const persistence = () =>
+      sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope);
+    const store = new OpenClawDispatchStore(scope, persistence());
+    const peer = new OpenClawDispatchStore(scope, persistence());
+    const before = await store.read();
+    const occurrence = { sessionKey: 'coordinator', sessionId: 'session', runId: 'one' };
+    await store.exclusive(async (state, save) => {
+      await peer.registerOccurrence(before, occurrence);
+      await peer.registerOccurrence(before, occurrence);
+      await assert.rejects(
+        peer.registerOccurrence(before, { ...occurrence, runId: 'two' }),
+        /dispatch-occurrence-mismatch/,
+      );
+      state.records.push(pending());
+      await save();
+    });
+    assert.deepEqual((await store.read()).records, [pending()]);
+    assert.deepEqual((await store.read()).openclawOccurrence, occurrence);
+    await store.exclusive(async (state, save) => {
+      state.resetGeneration = 'new';
+      await save();
+    });
+    await assert.rejects(
+      peer.registerOccurrence(before, occurrence),
+      /notification-reset-stale-operation/,
+    );
+  });
+
   it('rejects a stale task checkpoint after a peer records retirement', async () => {
     const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
     const open = () =>

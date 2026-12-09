@@ -31,6 +31,10 @@ export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: s
       journalScope: string,
       change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
     ) => agent.changeDispatchRecord(scope, journalScope, change),
+    registerOccurrence: (
+      expected: Pick<DispatchEnvelope, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+      occurrence: NonNullable<DispatchEnvelope['openclawOccurrence']>,
+    ) => agent.registerDispatchOccurrence(scope, expected, occurrence),
     read: () => agent.readDispatch(scope),
     saveDiscovery: (checkpoint: DiscoveryCheckpoint) => agent.saveDiscovery(scope, checkpoint),
     readThread: (threadId: string) => agent.readDispatchThread(scope, threadId),

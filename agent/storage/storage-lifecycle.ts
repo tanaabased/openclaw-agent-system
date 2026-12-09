@@ -139,6 +139,11 @@ export interface BoundStorage {
         journalScope: string,
         change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
       ): Promise<void>;
+      registerDispatchOccurrence(
+        scope: string,
+        expected: Pick<DispatchEnvelope, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+        occurrence: NonNullable<DispatchEnvelope['openclawOccurrence']>,
+      ): Promise<void>;
       changeDispatch<T>(
         scope: string,
         journalScope: string,

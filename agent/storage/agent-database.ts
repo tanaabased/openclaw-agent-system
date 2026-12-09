@@ -1212,6 +1212,50 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  registerDispatchOccurrence(
+    scope: string,
+    expected: Pick<DispatchEnvelope, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+    occurrence: NonNullable<DispatchEnvelope['openclawOccurrence']>,
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, expected.scope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const { records, ...state } = readDispatch(tx, scope) ?? {
+            version: 4 as const,
+            scope: expected.scope,
+            resetGeneration: 'initial',
+            records: [],
+            openclawOccurrence: undefined,
+          };
+          if (state.version !== 4 || state.scope !== expected.scope)
+            throw new Error('dispatch-state-invalid');
+          if (state.resetGeneration !== expected.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          if (isDeepStrictEqual(state.openclawOccurrence, occurrence)) return;
+          if (!isDeepStrictEqual(state.openclawOccurrence, expected.openclawOccurrence))
+            throw new Error('dispatch-occurrence-mismatch');
+          const next = { ...state, openclawOccurrence: occurrence };
+          assertDispatchStorage({ ...next, records }, false);
+          const row = { scope, ...dispatchStateRow(next) };
+          tx.insert(dispatchState)
+            .values(row)
+            .onConflictDoUpdate({ target: dispatchState.scope, set: row })
+            .run();
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   saveDispatch(
     scope: string,
     { records, ...value }: DispatchEnvelope,
@@ -1221,6 +1265,15 @@ class SqliteAgentStore extends SqliteDatabase {
     return this.changeDispatch(scope, expected.scope, resetOwner, (current) => {
       if (current.resetGeneration !== expected.resetGeneration)
         throw new Error('notification-reset-stale-operation');
+      // Registration can also land after the file-locked writer's final read.
+      if (
+        current.openclawOccurrence &&
+        !isDeepStrictEqual(current.openclawOccurrence, expected.openclawOccurrence) &&
+        isDeepStrictEqual({ ...value, records: expected.records }, expected)
+      ) {
+        expected = { ...expected, openclawOccurrence: current.openclawOccurrence };
+        value = { ...value, openclawOccurrence: current.openclawOccurrence };
+      }
       if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
         throw new Error(stateSnapshotConflictCode);
       return { state: { ...value, records }, result: undefined };
