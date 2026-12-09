@@ -138,9 +138,24 @@ describe('agent/openclaw manual dispatch discovery', () => {
 
   it('should discover and route feedback in a manual run without a trigger check', async () => {
     const { id } = await fixture.feedbackOwner(true, false);
-    await fixture.service.run(fixture.manifest, fixture.root, fixture.coordinator, {
-      action: 'next',
+    const caller = { ...fixture.coordinator, jobId: undefined };
+    const { journal } = await fixture.service.scope(fixture.manifest, fixture.root);
+    await journal.transaction(async (state, save) => {
+      delete state.discoveryCheckedAt;
+      await save();
     });
+    const claimed = Promise.withResolvers<boolean>();
+    fixture.service.dependencies.discoveryTrace = (event) => {
+      if (event.phase === 'feedback') claimed.resolve(event.scan === true);
+    };
+    let next: ReturnType<typeof fixture.service.run> | undefined;
+    await journal.exclusive(async () => {
+      next = fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
+      assert.equal(await Promise.race([claimed.promise, next.then(() => false)]), true);
+      assert.equal((await journal.read()).discoveryRun?.runId, caller.runId);
+    }, true, 'review-next');
+    await next;
+    await fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
     const event = (await fixture.record()).feedback?.events[0];
     assert.equal(event?.turn?.status, 'accepted');
     assert.match(event?.turn?.message ?? '', /issuecomment-99/);

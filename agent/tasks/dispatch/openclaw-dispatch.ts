@@ -872,16 +872,21 @@ export default class OpenClawDispatch {
             (record.feedback?.discoveryPending ||
               Object.keys(record.feedback?.discovery ?? {}).length > 0),
         )) &&
-      (await current.journal.exclusive(async (state, save) => {
-        if (state.discoveryRun && sameIntakeRun(state.discoveryRun, caller)) return false;
-        state.discoveryRun = {
-          sessionKey: caller.sessionKey,
-          sessionId: caller.sessionId,
-          runId: caller.runId,
-        };
-        await save();
-        return true;
-      }, true, 'feedback-run-claim'));
+      (await current.journal.checkpoint(
+        snapshot.resetGeneration,
+        (state) => {
+          if (state.discoveryRun && sameIntakeRun(state.discoveryRun, caller)) return false;
+          if (!isDeepStrictEqual(state.discoveryRun, snapshot.discoveryRun))
+            throw new Error('dispatch-occurrence-mismatch');
+          state.discoveryRun = {
+            sessionKey: caller.sessionKey,
+            sessionId: caller.sessionId,
+            runId: caller.runId,
+          };
+          return true;
+        },
+        authority.signal,
+      ));
     if (input.action === 'next')
       this.dependencies.discoveryTrace?.({
         runId: caller.runId,
