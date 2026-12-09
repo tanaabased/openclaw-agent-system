@@ -21,6 +21,8 @@ export default async function publishIssueDelivery(input: {
   push?(head: string, ref: string, remotes: string[]): Promise<void>;
   authorize(): Promise<void>;
   beforeCreate?(): Promise<void>;
+  beforeUpdate?(): void;
+  beforeLink?(): Promise<void>;
   save(): Promise<void>;
 }) {
   const { delivery, publication, provider, git, authorize, save } = input;
@@ -41,9 +43,13 @@ export default async function publishIssueDelivery(input: {
     ...publication,
     expectedPullRequest: delivery.pullRequest,
     contentUpdate: delivery.contentUpdate,
-    beforeLink: authorize,
+    beforeLink: async () => {
+      await authorize();
+      await input.beforeLink?.();
+    },
     async beforeUpdate(content) {
       await authorize();
+      input.beforeUpdate?.();
       delivery.contentUpdate = content;
       delivery.contentUpdateAttempted = true;
       await save();

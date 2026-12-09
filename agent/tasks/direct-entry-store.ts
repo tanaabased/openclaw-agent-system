@@ -47,18 +47,19 @@ export class DirectEntryStore<S extends typeof implementationEntriesSchema | typ
   async inspect() {
     return (await this.validated()).entries;
   }
+  async checkpoint<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>) {
+    const state = await this.validated();
+    let expected = structuredClone(state.entries);
+    return run(state.entries, async () => {
+      if (!Value.Check(this.schema, state)) throw new Error(`${this.kind}-state-invalid`);
+      if (Buffer.byteLength(JSON.stringify(state)) > maximumEntryBytes)
+        throw new Error(`The direct ${this.kind} entries exceeds its size limit.`);
+      await this.storage.saveDirectEntries(this.scope, this.kind, state.entries, expected);
+      expected = structuredClone(state.entries);
+    });
+  }
   async exclusive<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>) {
-    const edit = async () => {
-      const state = await this.validated();
-      let expected = structuredClone(state.entries);
-      return run(state.entries, async () => {
-        if (!Value.Check(this.schema, state)) throw new Error(`${this.kind}-state-invalid`);
-        if (Buffer.byteLength(JSON.stringify(state)) > maximumEntryBytes)
-          throw new Error(`The direct ${this.kind} entries exceeds its size limit.`);
-        await this.storage.saveDirectEntries(this.scope, this.kind, state.entries, expected);
-        expected = structuredClone(state.entries);
-      });
-    };
+    const edit = () => this.checkpoint(run);
     if (this.kind === 'native-retirement') return edit();
     const path = this.storage.workflowLockPath('implementation', this.scope);
     return withWorkflowLock(path, `direct ${this.kind} entries`, edit);

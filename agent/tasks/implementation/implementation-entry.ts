@@ -92,12 +92,26 @@ export default async function implementationEntry(
   )
     throw new Error('implementation-entry-context-changed');
   // delivery recovery uses its original effect owner.
-  if (retained && input.operation === 'delivery')
+  if (retained && input.operation === 'delivery') {
+    // The SQLite receipt already identifies the only edit this retry may recover.
+    if (
+      input.deliveryOperation === 'publish' &&
+      retained.delivery?.contentUpdate &&
+      retained.delivery.contentUpdateAttempted !== false &&
+      !retained.delivery.reconciled
+    )
+      throw new Error('delivery-content-update-uncertain: reconcile the original PR edit');
+    if (input.deliveryOperation === 'prepare' || input.deliveryOperation === 'present') {
+      const entry = (await store.inspect()).find((record) => record.id === retained.id);
+      if (!entry) throw new Error('implementation-entry-unavailable');
+      return implementationEntryDelivery({ entry, action: input, deps });
+    }
     return store.exclusive(async (entries, save) => {
       const entry = entries.find((record) => record.id === retained.id);
       if (!entry) throw new Error('implementation-entry-unavailable');
       return implementationEntryDelivery({ entry, action: input, deps, save });
     });
+  }
   const provider = await deps.connectProvider();
   const repo = await provider.getRepository(locator.owner, locator.name);
   const issue = await provider.getItem(locator.owner, locator.name, locator.number);
@@ -109,8 +123,12 @@ export default async function implementationEntry(
     throw new Error('implementation-target-identity-mismatch');
   const canonical = `https://github.com/${repo.owner.login}/${repo.name}/issues/${issue.number}`;
   const source = { turnId: deps.turnId, inputId: deps.inputId };
-  return store.exclusive(async (entries, save) => {
+  // A restriction can land between publication checkpoints. Never recreate a retired entry here.
+  const restrict = retained && input.operation === 'context' && input.scope === 'local';
+  const edit = restrict ? store.checkpoint.bind(store) : store.exclusive.bind(store);
+  return edit(async (entries, save) => {
     let entry = entries.find((record) => record.target === canonical);
+    if (restrict && entry?.id !== retained.id) throw new Error('implementation-entry-unavailable');
     if (
       entry &&
       (entry.repositoryId !== repo.nodeId ||

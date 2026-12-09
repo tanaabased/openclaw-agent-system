@@ -587,8 +587,9 @@ describe('agent/implementation-entry', () => {
       });
     });
   });
-  for (const base of [undefined, 'release'])
-    it(`should recover lost publication responses on the ${base ? 'explicit' : 'default'} base without repeated effects`, async () => {
+  for (const scenario of ['default', 'explicit', 'restrict-before', 'restrict-after'] as const)
+    it(`should preserve publication custody during ${scenario} delivery`, async () => {
+      const base = scenario === 'explicit' ? 'release' : undefined;
       const sqlite = await sqliteAgentFixture(root, 'receiver');
       deps.sessionStorage = sqlite.agent;
       const entered = Promise.withResolvers<void>();
@@ -621,12 +622,17 @@ describe('agent/implementation-entry', () => {
           if (argv[0] === 'rev-list') return '1';
           if (argv[0] === 'remote') return 'git@github.com:owner/repo.git';
           if (argv[0] === 'for-each-ref') return '';
-          if (argv[0] === 'ls-remote')
+          if (argv[0] === 'ls-remote') {
+            if (scenario === 'restrict-before' && lostPush) {
+              entered.resolve();
+              await resume.promise;
+            }
             return argv.at(-1) === 'refs/heads/release'
               ? `${'c'.repeat(40)} refs/heads/release`
               : remote
                 ? `${remote} refs/heads/task`
                 : '';
+          }
           if (argv[0] === 'push') {
             if (lostPush) {
               entered.resolve();
@@ -672,6 +678,10 @@ describe('agent/implementation-entry', () => {
               title: publication.contentUpdate.title ?? publication.title!,
               body: publication.contentUpdate.body,
             });
+            await assert.rejects(
+              call('delivery', { deliveryOperation: 'publish', title: 'Implement handler', body }),
+              /delivery-content-update-uncertain/,
+            );
             updates++;
             publishedBody = publication.contentUpdate.body;
             if (lostUpdate) {
@@ -720,10 +730,43 @@ describe('agent/implementation-entry', () => {
             provider,
           }),
         );
-      const firstPush = assert.rejects(publishPrepared(), /lost-push-response/);
+      const firstPush = assert.rejects(
+        publishPrepared(),
+        scenario === 'restrict-before' ? /implementation-entry-conflict/ : /lost-push-response/,
+      );
+      if (scenario.startsWith('restrict-')) {
+        try {
+          await entered.promise;
+          deps.turnId = 'restrict-publication';
+          deps.inputId = 'local-only';
+          const stopped = await call('context', { scope: 'local' });
+          assert.equal('publicationAuthorized' in stopped && stopped.publicationAuthorized, false);
+        } finally {
+          resume.resolve();
+          await firstPush;
+        }
+        if (scenario === 'restrict-after') {
+          assert.equal(
+            (await call('delivery', { deliveryOperation: 'reconcile' })).status,
+            'push-verified',
+          );
+        }
+        await assert.rejects(publishPrepared(), /implementation-publication-not-authorized/);
+        assert.equal(pushes, scenario === 'restrict-before' ? 0 : 1);
+        assert.equal(creates, 0);
+        return;
+      }
       try {
         await entered.promise;
-        assert.ok((await store().inspect())[0]!.delivery?.pendingPush);
+        const pending = (await store().inspect())[0]!.delivery;
+        assert.ok(pending?.pendingPush);
+        const preview = await call('delivery', { deliveryOperation: 'prepare' });
+        assert.equal(preview.status, 'prepared');
+        await assert.rejects(
+          call('delivery', { deliveryOperation: 'present' }),
+          /delivery-reconciliation-required/,
+        );
+        assert.deepEqual((await store().inspect())[0]!.delivery, pending);
         await assert.rejects(publishPrepared(), { code: 'private-state-file-lock-busy' });
       } finally {
         resume.resolve();
@@ -745,6 +788,11 @@ describe('agent/implementation-entry', () => {
       body = 'Updated verified change. Closes #3';
       assert.equal((await perform('prepare')).status, 'prepared');
       await assert.rejects(perform('publish'), /lost-update-response/);
+      // GitHub's first readback can still show the pre-edit body.
+      const appliedBody = publishedBody;
+      publishedBody = 'Verified change. Closes #3';
+      await assert.rejects(perform('reconcile'), /delivery-content-update-uncertain/);
+      publishedBody = appliedBody;
       body = 'A different update must wait';
       await assert.rejects(perform('publish'), /delivery-content-changed/);
       body = 'Updated verified change. Closes #3';
