@@ -18,7 +18,6 @@ import workflowStatus from '../workflow-status.ts';
 
 import type { Static } from 'typebox';
 
-import { privateStateFileLockBusyErrorCode } from '../../../core/private-state-file-lock.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import type { dispatchParameters } from '../../../tools/dispatch/tool-schema.ts';
@@ -721,13 +720,10 @@ export default class OpenClawDispatchIssue {
     authority: DispatchAuthority,
     current: Pick<Awaited<ReturnType<OpenClawDispatchContext['scope']>>, 'admitted' | 'journal'>,
   ) {
-    let stage: 'snapshot' | 'verification' = 'snapshot';
-    let enteredJournal = false;
     const signal = authority.signal ?? new AbortController().signal;
     try {
       signal.throwIfAborted();
-      const record = await current.journal.exclusive(async (state) => {
-        enteredJournal = true;
+      const record = await current.journal.transaction(async (state) => {
         signal.throwIfAborted();
         const retained = state.records.find((entry) => entry.id === action.id);
         if (!retained) throw new Error('dispatch-receipt-missing');
@@ -738,8 +734,7 @@ export default class OpenClawDispatchIssue {
         )
           throw new Error('dispatch-assessment-caller-mismatch');
         return structuredClone(retained);
-      }, false, 'delivery-present');
-      stage = 'verification';
+      }, { signal });
       const assertCurrent = async () => {
         signal.throwIfAborted();
         await authority.assertCurrent?.();
@@ -756,17 +751,6 @@ export default class OpenClawDispatchIssue {
     } catch (error) {
       signal.throwIfAborted();
       const code = openClawDispatchFailureCode(error);
-      if (stage !== 'verification' && !enteredJournal && code === privateStateFileLockBusyErrorCode)
-        return {
-          status: 'busy' as const,
-          id: action.id,
-          ...workflowFailure(error, code),
-          operation: 'present' as const,
-          retryable: true,
-          stage,
-          instructions:
-            'Retry delivery present in this issue chat to show the existing PR. Publication state is unchanged. Do not publish or create a replacement PR.',
-        };
       return {
         status: 'blocked' as const,
         id: action.id,

@@ -1766,7 +1766,7 @@ describe('agent/openclaw task-continuation', () => {
     });
   }
 
-  it('should release the presentation lock during native reads and recover the same complete card', async () => {
+  it('should allow journal writes during native presentation reads and recover the same complete card', async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const { journal, present, effects } = await fixtureState.publishedFollowup(async () => {
@@ -1820,7 +1820,7 @@ describe('agent/openclaw task-continuation', () => {
     assert.doesNotMatch(shown.presentation, /feedback delivery is not available/);
   });
 
-  it('should report retryable snapshot contention without changing the publication receipt', async () => {
+  it('should present while the dispatch lock is held without changing the publication receipt', async () => {
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const setup = await fixtureState.publishedFollowup();
@@ -1832,13 +1832,7 @@ describe('agent/openclaw task-continuation', () => {
     const before = await fixtureState.record();
     try {
       const result = await setup.present();
-      assert.equal(result.status, 'busy');
-      assert.ok(
-        'retryable' in result &&
-          result.retryable &&
-          'stage' in result &&
-          result.stage === 'snapshot',
-      );
+      assert.equal(result.status, 'presented');
       assert.deepEqual(
         { ...(await fixtureState.record()), lifecycleCheckedAt: 0 },
         { ...before, lifecycleCheckedAt: 0 },
