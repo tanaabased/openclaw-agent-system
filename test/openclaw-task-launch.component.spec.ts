@@ -249,9 +249,7 @@ describe('agent/openclaw task-launch', () => {
       assert.equal(successor.delivery, undefined);
       assert.equal(fixtureState.creates().length, 2);
       if (claimed) {
-        const claims = await fixtureState.service.dependencies.claimStore!.exclusive(
-          async (state) => structuredClone(state),
-        );
+        const claims = await fixtureState.service.dependencies.claimStore!.read();
         assert.equal(
           Object.values(claims!.claims)[0]!.nativeReceipt,
           successor.sessionCreation!.sessionId,

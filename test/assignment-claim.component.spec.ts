@@ -234,6 +234,14 @@ describe('agent/assignment-claim', () => {
     assert.ok(results.every((result) => result.winnerId === comments[0]!.databaseId));
   });
 
+  it('initializes one identity across simultaneous first uses', async () => {
+    const location = codexStoragePaths(root);
+    await bindSqliteInstallation(location).install();
+    const ids = await Promise.all(Array.from({ length: 4 }, () => bindInstanceStore(location).identity()));
+    for (const id of ids) assert.deepEqual(id, ids[0]);
+    assert.deepEqual(await bindInstanceStore(location).inspect(), ids[0]);
+  });
+
   it('should reserve once and reject a stale checkpoint on independent connections to the same database', async () => {
     const location = codexStoragePaths(root);
     const first = bindSqliteInstallation(location);

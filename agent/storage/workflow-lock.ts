@@ -17,10 +17,6 @@ export function agentWorkflowLockPath(database: string, family: AgentLockFamily,
   return join(dirname(database), family + '-' + automationHash([basename(database), scope]));
 }
 
-export function assignmentClaimLockPath(installationRoot: string) {
-  return join(installationRoot, 'assignment-claims');
-}
-
 /** Hold ownership through an external effect and its receipt. */
 export default async function withWorkflowLock<T>(
   path: string,
