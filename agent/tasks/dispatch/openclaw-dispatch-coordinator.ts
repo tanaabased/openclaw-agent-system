@@ -126,7 +126,7 @@ export default class OpenClawDispatchCoordinator {
     if (intake.status === 'ready') {
       if (selector) {
         const admitted = (await reporting.store.read())?.records ?? [];
-        await reporting.journal.exclusive(
+        await reporting.journal.transaction(
           async (state, save) => {
             let changed = false;
             for (const record of state.records) {
@@ -153,9 +153,7 @@ export default class OpenClawDispatchCoordinator {
             }
             if (changed) await save();
           },
-          true,
-          'discovery-invalidate',
-          budget.signal,
+          { signal: budget.signal },
         );
       }
       // share the remaining time with feedback rather than letting lifecycle consume it all.
