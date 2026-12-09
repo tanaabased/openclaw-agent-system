@@ -486,6 +486,29 @@ describe('agent/openclaw task-retirement', () => {
     await store.releaseCheckout(path,'after-confirmed-removal','prepare');
   });
 
+  it('should settle only the confirmed removal receipt when reset immediately precedes settlement', async () => {
+    await fixtureState.prepare(await fixtureState.next());
+    const task = await fixtureState.record();
+    const {journal} = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const store = journal.contract.persistence.agentStorage;
+    fixtureState.fixture.item.state = 'closed';
+    await fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {action:'next'});
+    const snapshot = await journal.read();
+    await journal.checkpoint(snapshot.resetGeneration, state => {
+      state.records.find(r => r.id === task.id)!.retirement!.worktreeRemovalAttemptedAt = baseline;
+    });
+    await journal.reset('before-settlement');
+    const settle = (failure?: string) => store.settleCheckoutRemoval(journal.scope,
+      snapshot.resetGeneration, task.id, task.worktree!, baseline, failure);
+    assert.equal(await settle('unconfirmed'), 'reset');
+    await assert.rejects(store.claimCheckoutPreparation(task.worktree!, 'later'), /worktree-custody-pending/);
+    assert.equal(await settle(), 'reset');
+    await store.claimCheckoutPreparation(task.worktree!, 'later');
+    await settle();
+    await assert.rejects(store.claimCheckoutPreparation(task.worktree!, 'other'), /worktree-custody-pending/);
+    assert.equal((await journal.read()).records.length, 0);
+  });
+
   for (const removalClaimed of [false, true]) {
     it(`should protect checkout ownership when removal is ${removalClaimed ? 'claimed' : 'not yet claimed'}`, async () => {
       const { items } = await fixtureState.assignments(2, 2);

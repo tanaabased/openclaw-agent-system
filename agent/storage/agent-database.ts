@@ -492,7 +492,18 @@ function readIdentityPins(
 }
 
 // Both checks run in the same SQLite write transaction as the dispatch record update.
-function assertCheckoutCustody(tx: Transaction, scope: string, records: DispatchEnvelope['records']) {
+function custodyInputs(records: DispatchEnvelope['records']) {
+  return new Map(records.map(r => [r.id, [r.worktree, r.retirement?.worktreeRemovalAttemptedAt,
+    r.retirement?.worktreeRemovedAt] as const]));
+}
+function assertCheckoutCustody(tx: Transaction, scope: string, records: DispatchEnvelope['records'],
+  before: ReturnType<typeof custodyInputs>) {
+  const affected = records.filter(r => {
+    const old = before.get(r.id);
+    return r.worktree && (!old || old[0] !== r.worktree ||
+      old[1] !== r.retirement?.worktreeRemovalAttemptedAt || old[2] !== r.retirement?.worktreeRemovedAt);
+  });
+  if (!affected.length) return;
   const claimed = new Map<string, string>();
   for (const record of records) {
     if (record.worktree && record.retirement?.worktreeRemovalAttemptedAt !== undefined &&
@@ -500,11 +511,10 @@ function assertCheckoutCustody(tx: Transaction, scope: string, records: Dispatch
       claimed.set(record.worktree, record.id);
   }
   const claims = agentTables.checkoutClaims;
-  const durable = new Map(tx.select().from(claims).all().map(row => [row.path, row]));
-  for (const record of records) {
+  for (const record of affected) {
     const path = record.worktree;
     if (!path) continue;
-    const saved = durable.get(path);
+    const saved = tx.select().from(claims).where(eq(claims.path, path)).get();
     const at = record.retirement?.worktreeRemovalAttemptedAt;
     const owner = JSON.stringify([scope, record.id, at]);
     if (saved?.kind === 'remove' && saved.owner !== owner)
@@ -653,6 +663,37 @@ class SqliteAgentStore extends SqliteDatabase {
       'agent-storage',
       join(location.schemaRoot, 'migrations'),
     );
+  }
+
+  settleCheckoutRemoval(scope: string, generation: string | undefined, id: string,
+    path: string, attemptedAt: number, failure?: string) {
+    return this.use(false, db => db.transaction(tx => {
+      const claims = agentTables.checkoutClaims;
+      const owner = JSON.stringify([scope, id, attemptedAt]);
+      const exact = and(eq(claims.path, path), eq(claims.owner, owner), eq(claims.kind, 'remove'));
+      const header = tx.select({generation: dispatchState.resetGeneration}).from(dispatchState)
+        .where(eq(dispatchState.scope, scope)).get();
+      if ((header?.generation ?? undefined) !== generation) {
+        if (!failure) tx.delete(claims).where(exact).run();
+        return 'reset' as const;
+      }
+      if (!tx.select({owner:claims.owner}).from(claims).where(exact).get()) return 'changed' as const;
+      const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
+      const row = tx.select().from(dispatchRecords).where(key).get();
+      if (!row) return 'changed' as const;
+      const record = dispatchRecordValue(row);
+      if (record.worktree !== path || record.retirement?.worktreeRemovalAttemptedAt !== attemptedAt)
+        return 'changed' as const;
+      if (failure) {
+        record.retirement.code = failure;
+        record.retirement.worktreeRemovalCode = failure;
+      } else {
+        record.retirement.worktreeRemovedAt = attemptedAt;
+        tx.delete(claims).where(exact).run();
+      }
+      tx.update(dispatchRecords).set(dispatchRecordRow(record)).where(key).run();
+      return 'settled' as const;
+    }, {behavior:'immediate'}));
   }
 
   claimCheckoutPreparation(path: string, owner: string) {
@@ -1246,8 +1287,9 @@ class SqliteAgentStore extends SqliteDatabase {
           const current = readDispatch(tx, scope);
           if (!current || current.scope !== journalScope)
             throw new Error(stateSnapshotConflictCode);
+          const before = custodyInputs(current.records);
           const record = change(current);
-          assertCheckoutCustody(tx, scope, current.records.map(entry => entry.id === record.id ? record : entry));
+          assertCheckoutCustody(tx, scope, current.records.map(entry => entry.id === record.id ? record : entry), before);
           const written = tx
             .update(dispatchRecords)
             .set(dispatchRecordRow(record))
@@ -1353,10 +1395,11 @@ class SqliteAgentStore extends SqliteDatabase {
             resetGeneration: 'initial',
             records: [],
           };
+          const before = custodyInputs(current.records);
           const { state, result } = change(current);
           if (!state) return { result };
           const { records, ...value } = state;
-          assertCheckoutCustody(tx, scope, records);
+          assertCheckoutCustody(tx, scope, records, before);
           const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)
             .values(row)

@@ -133,6 +133,8 @@ export interface BoundStorage {
       listIntakeScopes(): Promise<string[]>;
       readIntake(scope: string): Promise<IntakeState | undefined>;
       readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
+      settleCheckoutRemoval(scope: string, generation: string | undefined, id: string, path: string,
+        attemptedAt: number, failure?: string): Promise<'reset' | 'settled' | 'changed'>;
       claimCheckoutPreparation(path: string, owner: string): Promise<void>;
       releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove'): Promise<void>;
       readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;

@@ -769,24 +769,16 @@ export default async function reconcileOpenClawLifecycle(input: {
         if (!intent) break;
         if (intent.remove) {
           const failure = await intent.remove();
+          const outcome = await current.journal.contract.persistence.agentStorage.settleCheckoutRemoval(
+            current.journal.scope, snapshot.resetGeneration, expected.id, expected.worktree!, now, failure);
+          if (outcome === 'reset') throw new Error('notification-reset-stale-operation');
+          if (outcome !== 'settled' || failure) break;
           const after = await current.journal.read();
-          if (after.resetGeneration !== snapshot.resetGeneration) {
-            if (!failure && expected.worktree)
-              await current.journal.contract.persistence.agentStorage.releaseCheckout(
-                expected.worktree, JSON.stringify([current.journal.scope, expected.id, now]), 'remove');
-            throw new Error('notification-reset-stale-operation');
-          }
-          const live = await current.journal.checkpoint(snapshot.resetGeneration, state => {
-            const record = state.records.find(entry => entry.id === expected.id);
-            if (!record?.retirement || record.worktree !== expected.worktree ||
-                record.retirement.worktreeRemovalAttemptedAt !== now) return;
-            if (failure) {
-              record.retirement.worktreeRemovalCode = failure;
-              record.retirement.code = failure;
-            } else record.retirement.worktreeRemovedAt = now;
-            return structuredClone(record);
-          }, authority.signal);
-          if (!live || failure) break;
+          if (after.resetGeneration !== snapshot.resetGeneration) throw new Error('notification-reset-stale-operation');
+          const live = after.records.find(record => record.id === expected.id && !record.reset &&
+            !record.supersededBy && record.worktree === expected.worktree &&
+            record.retirement?.worktreeRemovedAt === now);
+          if (!live) break;
           expected = live;
           continue;
         }
