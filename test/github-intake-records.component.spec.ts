@@ -666,6 +666,27 @@ describe('channels/github/intake/records', () => {
     });
   }
 
+  it('should resume from durable progress when the read deadline aborts during an issue lookup', async () => {
+    const { input, store, client, events } = setup('openclaw');
+    const assignments = events.splice(0);
+    await scanAssignments({ ...input, activate: true });
+    events.push(...assignments);
+    const timer = new AbortController();
+    const read = client.getItem;
+    client.getItem = async (...args) => {
+      timer.abort(new DOMException('fixture deadline', 'TimeoutError'));
+      return read(...args);
+    };
+    const partial = await scanAssignments({
+      ...input, now: baseline + 120000, budget: new DiscoveryBudget(20000, timer.signal),
+    });
+    assert.equal(partial.more, true);
+    assert.equal(partial.diagnostic?.reason, 'discovery-budget-exhausted');
+    assert.equal((await store.read())!.records.length, 0);
+    client.getItem = read;
+    assert.equal((await scanAssignments({ ...input, now: baseline + 240000 })).admitted, 1);
+  });
+
   it('should propagate local save failures without inventing a provider outage', async () => {
     const { input, store } = setup();
     await scanAssignments({ ...input, activate: true });

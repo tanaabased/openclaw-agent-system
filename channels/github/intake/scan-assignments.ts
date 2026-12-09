@@ -452,7 +452,10 @@ export default async function scanAssignments(
     } catch (error) {
       if (error === persistenceError) throw error;
       if (error instanceof DiscoveryPaused || budget.exhausted) {
-        if (state) {
+        // A timed-out read cannot use that same expired signal to save again.
+        // Resume from the last durable checkpoint; never mask a failed persist above.
+        const expired = previous && signal.aborted && signal.reason?.name === 'TimeoutError';
+        if (state && !expired) {
           state.lastAttemptAt = input.now;
           await save(state);
         } else if (!previous) throw error;
