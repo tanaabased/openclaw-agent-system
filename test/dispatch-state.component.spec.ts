@@ -1,4 +1,5 @@
 import { seedDispatchRows, readDispatchRows } from './dispatch-record-fixture.ts';
+import { reconcileStoredRetirementEffects } from '../agent/tasks/retirement/openclaw-retirement-effects.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import {
@@ -120,6 +121,45 @@ describe('agent/shared dispatch state', () => {
     });
     assert.equal((await peer.read()).resetGeneration, 'issue');
     assert.equal((await pickup.read()).resetGeneration, 'pickup');
+  });
+
+  it('lets assignment proceed during retirement observation and does not resurrect a settled receipt', async () => {
+    const store = openclawStore(scope);
+    const receipt = { id: 'c'.repeat(64), kind: 'delivery' as const, accountId: 'account', publication: '{}' };
+    const seed = () => store.transaction(async (state, save) => {
+      state.retirementEffects = [receipt];
+      await save();
+    });
+    const observe = (read: () => Promise<boolean>) => reconcileStoredRetirementEffects(store, {
+      comments: async () => { throw new Error('unexpected-comment'); },
+      delivery: async () => ({
+        client: { identity: { nodeId: 'account', login: 'receiver' }, execute: async () => { throw new Error('unexpected-write'); } },
+        retirementOutcome: read,
+      } as Awaited<ReturnType<Parameters<typeof reconcileStoredRetirementEffects>[1]['delivery']>>),
+    }, new AbortController().signal);
+    await seed();
+    let peerFinished = false;
+    await observe(async () => {
+      await store.exclusive(async (state, save) => {
+        state.records.push(pending());
+        await save();
+      }, false, 'assignment-next');
+      await observe(async () => true);
+      peerFinished = true;
+      return false;
+    });
+    assert.ok(peerFinished);
+    assert.deepEqual((await store.read()).records, [pending()]);
+    assert.equal((await store.read()).retirementEffects?.length ?? 0, 0);
+    await seed();
+    await assert.rejects(observe(async () => {
+      await store.exclusive(async (state, save) => {
+        state.resetGeneration = 'new';
+        await save();
+      });
+      return true;
+    }), /notification-reset-stale-operation/);
+    assert.deepEqual((await store.read()).retirementEffects, [receipt]);
   });
 
   it('should register a scan without the journal lock and preserve an overlapping record checkpoint', async () => {
