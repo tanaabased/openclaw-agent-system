@@ -439,20 +439,32 @@ describe('agent/openclaw dispatch', () => {
     assert.equal(fixtureState.creates().length, 0);
   });
 
-  it('should defer reporting during an overlapping journal operation without changing work', async () => {
-    const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
-    await current.journal.exclusive(async (state) => {
-      const before = structuredClone(state);
-      const busy = await fixtureState.service.run(
-        fixtureState.manifest,
-        fixtureState.root,
-        fixtureState.coordinator,
-        { action: 'report' },
-      );
-      assert.equal(busy.status, 'busy');
-      assert.deepEqual(state, before);
+  it('prepares one durable report for six overlapping requests while the file lock is held', async () => {
+    await fixtureState.prepare(await fixtureState.next());
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const report = () => fixtureState.service.run(fixtureState.manifest, fixtureState.root,
+      fixtureState.coordinator, { action: 'report' });
+    await journal.exclusive(async (state, save) => {
+      state.discoveryCheckedAt = baseline;
+      await save();
+      const reports = await Promise.all(Array.from({ length: 6 }, report));
+      const saved = await journal.read();
+      assert.match(saved.intakeReport?.response ?? '', /1 ISSUE STARTED/);
+      for (const result of reports)
+        assert.ok('response' in result && result.response === saved.intakeReport?.response);
+      assert.equal(saved.discoveryCheckedAt, baseline);
     });
-    assert.equal(fixtureState.calls.length, 0);
+  });
+
+  it('rejects an assignment report observed before a reset', async () => {
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    fixtureState.fixtureIntake.readiness = async () => {
+      await journal.reset('new-generation');
+      return undefined;
+    };
+    await assert.rejects(fixtureState.service.run(fixtureState.manifest, fixtureState.root,
+      fixtureState.coordinator, { action: 'report' }), /notification-reset-stale-operation/);
+    assert.equal((await journal.read()).intakeReport, undefined);
   });
 
   it('should report scheduler drift and its recovery without creating issue sessions', async () => {

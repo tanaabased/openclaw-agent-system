@@ -400,7 +400,8 @@ export default class OpenClawDispatchCoordinator {
       pendingAssignments(current.dispatchState, intake).length
         ? await this.context.dependencies.claimStore?.read()
         : undefined;
-    return current.journal.exclusive(async (state, save) => {
+    await authority.assertCurrent?.();
+    return current.journal.checkpoint(current.dispatchState.resetGeneration, (state) => {
       if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
       const report = openclawIntakeReport({
         state,
@@ -428,16 +429,13 @@ export default class OpenClawDispatchCoordinator {
             report.delivered.some((entry) => entry.id === record.id && entry.eventId === event.id)
           )
             event.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
-      authority.signal?.throwIfAborted();
-      await authority.assertCurrent?.();
-      await save();
       return {
         status: 'reported' as const,
         response,
         instructions:
           'Reproduce response unchanged. An empty response means no card. This receipt records report preparation, not verified visible delivery.',
       };
-    }, true, 'assignment-report');
+    }, authority.signal);
   }
   async next(tx: OpenClawDispatchTransaction) {
     const {

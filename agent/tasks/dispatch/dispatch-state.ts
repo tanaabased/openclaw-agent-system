@@ -797,6 +797,28 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     return { raw, retained };
   }
 
+  /** Make a local decision from the same SQLite snapshot that retains its result. */
+  async checkpoint<T>(
+    generation: DispatchState<R>['resetGeneration'],
+    change: (state: DispatchState<R>) => T,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    await this.assertManagement();
+    return this.contract.persistence.checkpoint(this.scope, (stored) => {
+      signal?.throwIfAborted();
+      const raw = normalizeDispatchPickup(stored);
+      this.validateEnvelope(raw);
+      const current = this.project(raw);
+      if (current.resetGeneration !== generation)
+        throw new Error('notification-reset-stale-operation');
+      const state = structuredClone(current);
+      const result = change(state);
+      if (isDeepStrictEqual(current, state)) return { result };
+      const saved = this.prepareSave(state, { raw, state: current }, current, false, this.restore.bind(this));
+      return { state: saved.raw, result };
+    });
+  }
+
   /** external work runs unlocked; each save commits only checked changes to fresh state. */
   async transaction<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
