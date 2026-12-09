@@ -42,6 +42,7 @@ export const openclawDispatchRecordSchema = Type.Object(
       Type.Object(
         {
           attempted: Type.Boolean(),
+          resetFence: Type.Optional(Type.Literal(true)),
           sourceSessionId: text,
           sourceRunId: text,
           sourceToolCallId: text,

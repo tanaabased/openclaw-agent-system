@@ -16,6 +16,7 @@ import type { GitHubPullRequestReview } from '../channels/github/provider/review
 import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
+import NotificationResetStore from '../agent/notification-reset-state.ts';
 import DiscoveryBudget from '../agent/discovery-budget.ts';
 import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
@@ -789,10 +790,48 @@ describe('openclaw independent review', () => {
       delete state.issuePickup;
       await save();
     });
+    let resetFenceEntered = false;
+    let resetFenceError: unknown;
+    f.onCreate = async () => {
+      try {
+        const reset = new NotificationResetStore(journal.scope, journal.contract.persistence.agentStorage);
+        await journal.exclusive(async () => {
+          resetFenceEntered = true;
+          await reset.exclusive(async (_record, save) => {
+            await save({
+              version: 1, id: 'reset-test', runtime: 'openclaw', agentId: f.manifest.agent.id,
+              workspace: f.root, scope: journal.scope, purge: false, fresh: true,
+              createdAt: Date.now(), phase: 'pause', automation: '{}', inventory: '{}', resources: [],
+            }, await reset.inventoryCheckpoint());
+          });
+        }, false, 'notification-reset-fence');
+      } catch (error) {
+        resetFenceError = error;
+      }
+      await journal.transaction(async (state, save) => {
+        state.records.find((r) => !r.reviewAdmission)!.context = 'updated during native create';
+        await save();
+      });
+    };
+    f.lost = true;
+    await assert.rejects(call('prepare', {
+      target, assessment: { complexity: 'medium', reason: 'Review CI failure.' },
+    }), /session-dispatch-create-request-unverified/);
+    f.onCreate = undefined;
+    assert.equal(resetFenceEntered, true);
+    assert.equal((resetFenceError as Error)?.message, 'notification-reset-session-creation-unresolved');
+    assert.equal((await journal.read()).records.find((r) => !r.reviewAdmission)?.context,
+      'updated during native create');
+    const originalSession = f.session?.sessionId;
+    assert.ok(originalSession);
+    assert.equal(f.sends().length, 0);
+    f.lost = false;
     const started = await call('prepare', {
       target,
       assessment: { complexity: 'medium', reason: 'Review CI failure.' },
     });
+    assert.equal((await f.record()).sessionCreation?.sessionId, originalSession);
+    assert.equal((await f.record()).sessionCreation?.resetFence, undefined);
     assert.ok(
       'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
     );

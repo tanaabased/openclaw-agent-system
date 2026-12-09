@@ -1268,6 +1268,9 @@ class SqliteAgentStore extends SqliteDatabase {
             !isDeepStrictEqual(readDispatch(tx, record.scope)?.records ?? [], expected.records)
           )
             throw new Error('notification-reset-preview-changed');
+          // A missing native chat is not proof that an admitted create cannot still arrive.
+          if (expected.records.some((entry) => 'sessionCreation' in entry && entry.sessionCreation?.resetFence))
+            throw new Error('notification-reset-session-creation-unresolved');
           tx.insert(notificationResets).values(resetRow(record)).run();
           saveResetResources(tx, record);
         },

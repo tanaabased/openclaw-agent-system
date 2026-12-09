@@ -124,7 +124,7 @@ export async function verifyEmptyIssueSession(
   return sessionId;
 }
 
-/** caller holds the dispatch journal lock; uncertain creation is read back, never resent. */
+/** Caller serializes the attempt checkpoint; uncertain creation is read back, never resent. */
 export default async function createIssueSession(input: {
   credential: Pick<SessionDispatchCredential, 'use'>;
   record: OpenClawDispatchRecord;
@@ -168,6 +168,7 @@ export default async function createIssueSession(input: {
     creation.sessionId = await verifyEmptyIssueSession(request, record, input.config);
     await guard();
     creation.verified = true;
+    delete creation.resetFence;
     record.threadId = params.key;
 
     delete record.blocker;

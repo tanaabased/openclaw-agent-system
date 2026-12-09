@@ -276,7 +276,7 @@ export default async function openClawReview(
       };
       // Reserve an unstarted review before taking the native creation path.
       const firstHandoff = !record.request && stage === 'review-action';
-      if (firstHandoff || (record.request && record.sessionCreation?.verified &&
+      if (stage === 'review-creation' || firstHandoff || (record.request && record.sessionCreation?.verified &&
           (!record.claimId || record.claimAccepted || stage === 'feedback-delivery'))) {
         return journal.transaction(async (latest, commit) => {
           const live = structuredClone(check(latest));
@@ -846,14 +846,8 @@ export default async function openClawReview(
             await save();
           }
         };
-        const deliver = async (
-          _state: OpenClawDispatchState,
-          record: NoticeRecord,
-          save: () => Promise<void>,
-          fresh: () => Promise<void>,
-        ) => {
-          const admission = record.reviewAdmission!;
-          const assertEvidence = async () => {
+        const evidenceGuard = (record: NoticeRecord, fresh: () => Promise<void>) => async () => {
+            const admission = record.reviewAdmission!;
             await fresh();
             const live = await observeReview(
               admission,
@@ -864,15 +858,20 @@ export default async function openClawReview(
             if (live.status !== 'ready' || live.fingerprint !== observed.fingerprint)
               throw new Error('review-evidence-changed');
           };
+        const create = (record: NoticeRecord, save: () => Promise<void>, fresh: () => Promise<void>) =>
+          createIssueSession({ record, save, authority, config: deps.config(),
+            credential: new OpenClawDispatchContext(deps).guardedCredential(evidenceGuard(record, fresh)),
+          });
+        const deliver = async (
+          _state: OpenClawDispatchState,
+          record: NoticeRecord,
+          save: () => Promise<void>,
+          fresh: () => Promise<void>,
+        ) => {
+          const admission = record.reviewAdmission!;
+          const assertEvidence = evidenceGuard(record, fresh);
           const resumed = !!record.reviewObservation;
-          if (!record.sessionCreation?.verified)
-            await createIssueSession({
-              record,
-              save,
-              credential: new OpenClawDispatchContext(deps).guardedCredential(assertEvidence),
-              authority,
-              config: deps.config(),
-            });
+          if (!record.sessionCreation?.verified) await create(record, save, fresh);
           if (record.claimId && !record.claimAccepted && deps.claims) {
             await acceptAssignmentClaim({
               store: deps.claims.store,
@@ -961,6 +960,14 @@ export default async function openClawReview(
             : await reserve(state, record, save, fresh);
           if (result) return finish(result);
           if (!reserved.request) continue;
+        }
+        if (observing && !reserved.sessionCreation?.verified) {
+          reserved = await withCurrentReview(reserved, 'review-creation', async (_latest, live, commit, current) => {
+            // Persist the fence with attempted=true, before the native request can escape.
+            live.sessionCreation!.resetFence = true;
+            await create(live, commit, current);
+            return live;
+          });
         }
         const result = observing
           ? await withCurrentReview(reserved, 'review-delivery', deliver)

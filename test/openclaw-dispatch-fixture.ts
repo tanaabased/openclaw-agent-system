@@ -276,7 +276,7 @@ export default function openclawDispatchFixture(options: { discover?: boolean } 
                     record.request && 'key' in record.request && record.request.key === params.key,
                 )!;
                 assert.equal(persisted.sessionCreation?.attempted, true);
-                fixtureState.onCreate?.();
+                await fixtureState.onCreate?.();
                 if (!fixtureState.absent)
                   fixtureState.session = {
                     key: params.key,
