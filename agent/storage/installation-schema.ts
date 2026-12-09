@@ -82,6 +82,11 @@ export const replyPublications = sqliteTable(
 );
 
 // Each GoG home can have only one active agent within an installation.
+export const repositoryPreparations = sqliteTable('repository_preparations', {
+  path: text().primaryKey(),
+  owner: text().notNull(),
+});
+
 export const googleActivations = sqliteTable('google_activations', {
   home: text().primaryKey(),
   value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
