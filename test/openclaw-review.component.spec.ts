@@ -9,6 +9,7 @@ import AutomationLifecycleAuthority from '../agent/automations/automation-lifecy
 import registerAutomationLifecycleHooks from '../core/automation-lifecycle-hook.ts';
 import createDispatchTool from '../tools/dispatch/tool.ts';
 import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
+import { reservedIssuePickup } from './issue-pickup-fixture.ts';
 import { reviewFixture } from './github-review-fixtures.ts';
 import { reviewEventState } from '../channels/github/provider/review-draft.ts';
 import type { GitHubPullRequestReview } from '../channels/github/provider/review-types.ts';
@@ -749,10 +750,45 @@ describe('openclaw independent review', () => {
       });
       return getItem(...args);
     };
+    const routingContext = provider.getReviewRoutingContext;
+    provider.getReviewRoutingContext = async (...args) => {
+      await journal.transaction(async (state, save) => {
+        state.records.find((r) => !r.reviewAdmission)!.lifecycleCheckedAt = 123;
+        await save();
+      });
+      return routingContext(...args);
+    };
     const routed = await call('next');
+    assert.equal((await journal.read()).records.find((r) => !r.reviewAdmission)?.lifecycleCheckedAt, 123);
     assert.equal(routed.status, 'routing-required', JSON.stringify(routed));
     assert.equal((await journal.read()).records.find((record) => !record.reviewAdmission)?.context,
       'independent assignment write');
+    const { store } = await f.service.scope(f.manifest, f.root);
+    const pickup = await store.exclusive(async (state) => reservedIssuePickup(structuredClone(state!.records[0]!), 'openclaw'));
+    const operation = pickup.operations[0]!;
+    operation.phase = 'attempted';
+    operation.attemptedAt = Date.now();
+    delete operation.receipt;
+    const claimClient = deps.claims!.connect(provider);
+    const verifyClaim = claimClient.verify;
+    claimClient.verify = async (...args) => {
+      await verifyClaim(...args);
+      await journal.transaction(async (state, save) => {
+        state.issuePickup = pickup;
+        await save();
+      });
+    };
+    const full = await call('prepare', {
+      target, assessment: { complexity: 'medium', reason: 'Review CI failure.' },
+    });
+    assert.equal(full.status, 'at-capacity');
+    assert.equal(f.creates().length, 0);
+    assert.equal((await journal.read()).records.find((r) => r.reviewAdmission)?.request, undefined);
+    claimClient.verify = verifyClaim;
+    await journal.transaction(async (state, save) => {
+      delete state.issuePickup;
+      await save();
+    });
     const started = await call('prepare', {
       target,
       assessment: { complexity: 'medium', reason: 'Review CI failure.' },

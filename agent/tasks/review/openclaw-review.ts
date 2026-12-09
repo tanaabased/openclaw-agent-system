@@ -64,6 +64,8 @@ import observeIssueActivity from '../../openclaw-session-activity.ts';
 import deliverOpenClawTaskInput from '../context/openclaw-task-input.ts';
 import { assertNotificationManagement } from '../../notification-reset-state.ts';
 
+class ReviewCapacityTaken extends Error {}
+
 export default async function openClawReview(
   deps: OpenClawDispatchDependencies,
   manifest: AgentManifest,
@@ -272,10 +274,10 @@ export default async function openClawReview(
           );
         return live;
       };
-      // A verified destination needs only its own record to reserve and reconcile input.
-      // Keep capacity, claim acceptance and session creation under the original lock.
-      if (record.request && record.sessionCreation?.verified &&
-          (!record.claimId || record.claimAccepted || stage === 'feedback-delivery')) {
+      // Reserve an unstarted review before taking the native creation path.
+      const firstHandoff = !record.request && stage === 'review-action';
+      if (firstHandoff || (record.request && record.sessionCreation?.verified &&
+          (!record.claimId || record.claimAccepted || stage === 'feedback-delivery'))) {
         return journal.transaction(async (latest, commit) => {
           const live = structuredClone(check(latest));
           const current = async () => {
@@ -288,7 +290,12 @@ export default async function openClawReview(
             await commit();
             expected = structuredClone(live);
           }, current);
-        }, { signal, reconcile: (_before, _proposed, latest) => { check(latest); } });
+        }, { signal, reconcile: (_before, _proposed, latest) => {
+          check(latest);
+          if (firstHandoff && record.reviewAdmission?.origin.kind === 'request' &&
+              openClawCapacity(latest, policy.maxConcurrentItems, latest.issuePickup).available < 1)
+            throw new ReviewCapacityTaken();
+        } });
       }
       return journal.exclusive(
         async (latest, commit, held) => {
@@ -726,7 +733,7 @@ export default async function openClawReview(
           if (target) return { status: 'unchanged', target: url };
           continue;
         }
-        const act = async (
+        const reserve = async (
           state: OpenClawDispatchState,
           record: NoticeRecord,
           save: () => Promise<void>,
@@ -838,6 +845,14 @@ export default async function openClawReview(
             await fresh();
             await save();
           }
+        };
+        const deliver = async (
+          _state: OpenClawDispatchState,
+          record: NoticeRecord,
+          save: () => Promise<void>,
+          fresh: () => Promise<void>,
+        ) => {
+          const admission = record.reviewAdmission!;
           const assertEvidence = async () => {
             await fresh();
             const live = await observeReview(
@@ -935,12 +950,29 @@ export default async function openClawReview(
           }
           return delivery;
         };
+        let reserved = record;
+        if (!record.request) {
+          const result = observing
+            ? await withCurrentReview(record, 'review-action', async (latest, live, commit, current) => {
+                const result = await reserve(latest, live, commit, current);
+                reserved = latest.records.find((r) => r.id === live.id)!;
+                return result;
+              })
+            : await reserve(state, record, save, fresh);
+          if (result) return finish(result);
+          if (!reserved.request) continue;
+        }
         const result = observing
-          ? await withCurrentReview(record, 'review-action', act)
-          : await act(state, record, save, fresh);
+          ? await withCurrentReview(reserved, 'review-delivery', deliver)
+          : await deliver(state, reserved, save, fresh);
         if (result) return finish(result);
       } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof ReviewCapacityTaken) {
+          waiting.push({ target: reviewTarget(record), code: 'at-capacity' });
+          if (target) return { status: 'at-capacity', target, presentation: reviewIntake('waiting', waiting) };
+          continue;
+        }
         if (target) throw error;
         recordReviewRead(
           obstacles,
@@ -973,7 +1005,8 @@ export default async function openClawReview(
       : input.operation === 'next'
         ? 'review-next'
         : 'review-dispatch';
-  if (['next', 'scan'].includes(input.operation) && coordinator && !input.target)
+  if (coordinator && ((['next', 'scan'].includes(input.operation) && !input.target) ||
+      (input.operation === 'prepare' && !!input.target)))
     return journal.transaction((state, save, signal) => run(state, save, signal, true), {
       signal: authority.signal,
     });
