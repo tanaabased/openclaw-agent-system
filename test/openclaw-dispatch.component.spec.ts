@@ -691,6 +691,7 @@ describe('agent/openclaw dispatch', () => {
     await writeFile(join(fixtureState.root, 'routing.md'), 'Prefer small contained work.');
     const input = await fixtureState.next();
     assert.ok('routing' in input && 'instructions' in input.routing);
+    assert.ok(input.routing.instructions);
     assert.equal(input.routing.instructions.requestedSkill, 'custom-routing');
     await fixtureState.prepare(input);
     const saved = await fixtureState.record();

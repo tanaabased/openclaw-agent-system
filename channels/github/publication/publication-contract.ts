@@ -67,7 +67,11 @@ function safeText(
     publicationIntent === 'initial-acknowledgment'
       ? maximumAcknowledgmentLength
       : maximumGitHubNotificationReplyLength;
-  if (!text || text.length > maximumLength || /\0/u.test(text)) {
+  if (
+    !text ||
+    (publicationIntent !== 'formal-review' && text.length > maximumLength) ||
+    /\0/u.test(text)
+  ) {
     reject('github-notification-publication-text-invalid');
   }
   if (publicationIntent === 'initial-acknowledgment') {

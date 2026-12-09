@@ -1,17 +1,28 @@
 import { publishedReview } from '../presentation/review.ts';
-import { Value } from 'typebox/value';
-
 import { automationHash } from '../../../agent/automation-hash.ts';
+import { defaultMaximumCommentCharacters } from '../provider/comment-limit.ts';
 import type GitHubWorkEventClient from '../provider/work-event-client.ts';
-import { reviewDraftSchema, reviewEventState, type ReviewDraft } from '../provider/review-draft.ts';
+import {
+  assertReviewDraft,
+  assertReviewReadback,
+  ReviewDraftValidationError,
+  reviewEventState,
+  type ReviewDraft,
+} from '../provider/review-draft.ts';
 import type { GitHubPullRequestReview } from '../provider/review-types.ts';
 import GitHubNotificationCommentPublisher, {
   type GitHubNotificationCommentPublisherDependencies,
 } from './comment-publisher.ts';
 import {
+  GitHubNotificationPublicationError,
   githubNotificationPublicationText,
   type GitHubNotificationPublicationItem,
 } from './publication-contract.ts';
+
+export type ReviewPublicationProvider = {
+  readonly maximumCommentCharacters?: number;
+  reviews: Pick<GitHubWorkEventClient['reviews'], 'getReviewComments' | 'listReviews' | 'submit'>;
+};
 
 /** formal reviews share authorization, sanitization, serialization and uncertain-write reconciliation. */
 export default function reviewPublisher(
@@ -23,37 +34,57 @@ export default function reviewPublisher(
   },
   dependencies: Omit<GitHubNotificationCommentPublisherDependencies, 'connect'> & {
     connect(): Promise<
-      Pick<GitHubWorkEventClient, 'identity' | 'getItem' | 'getReviewCI'> & {
-        reviews: Pick<
-          GitHubWorkEventClient['reviews'],
-          'getReviewComments' | 'listReviews' | 'submit'
-        >;
-      }
+      Pick<GitHubWorkEventClient, 'identity' | 'getItem' | 'getReviewCI'> &
+        ReviewPublicationProvider
     >;
   },
 ) {
-  if (!Value.Check(reviewDraftSchema, input.draft)) throw new Error('review-draft-invalid');
+  assertReviewDraft(input.draft);
+  const reviewText = (text: string, field: string) => {
+    try {
+      return githubNotificationPublicationText(
+        'formal-review',
+        [{ text }],
+        dependencies.redactText,
+      );
+    } catch (error) {
+      if (!(error instanceof GitHubNotificationPublicationError)) throw error;
+      const reason = error.safetyCategory
+        ? 'remove text that resembles credentials or would be redacted'
+        : error.code === 'github-notification-publication-commenter-token-invalid'
+          ? 'omit the {{commenter}} placeholder from formal reviews'
+          : 'use nonblank text without NUL characters';
+      throw new ReviewDraftValidationError(`Correct ${field}: ${reason}.`);
+    }
+  };
   const draft = structuredClone(input.draft);
-  for (const comment of draft.comments) {
-    comment.body = githubNotificationPublicationText(
-      'formal-review',
-      [{ text: comment.body }],
-      dependencies.redactText,
-    );
+  draft.body = reviewText(draft.body, 'draft.body');
+  for (const [index, comment] of draft.comments.entries()) {
+    const field = `draft.comments.${index}`;
+    if ((comment.startLine === undefined) !== (comment.startSide === undefined))
+      throw new ReviewDraftValidationError(
+        `Correct ${field}.startLine and ${field}.startSide: provide both or omit both.`,
+      );
     if (
-      (comment.startLine === undefined) !== (comment.startSide === undefined) ||
-      (comment.startLine !== undefined &&
-        comment.startSide === comment.side &&
-        comment.startLine > comment.line)
+      comment.startLine !== undefined &&
+      comment.startSide === comment.side &&
+      comment.startLine > comment.line
     )
-      throw new Error('review-draft-range-invalid');
+      throw new ReviewDraftValidationError(
+        `Correct ${field}.startLine: it must not exceed ${field}.line on the same side.`,
+      );
+    comment.body = reviewText(comment.body, `${field}.body`);
   }
   const { repositoryOwner: owner, repositoryName: name, number } = input.item;
   let connected: Awaited<ReturnType<typeof dependencies.connect>> | undefined;
   const publisher = new GitHubNotificationCommentPublisher({
     ...dependencies,
-    beforeCreate: async () => {
+    beforeCreate: async (body) => {
       const client = connected!;
+      assertReviewReadback(
+        { ...draft, body },
+        client.maximumCommentCharacters ?? defaultMaximumCommentCharacters,
+      );
       const item = await client.getItem(owner, name, number);
       if (
         item.itemType !== 'pull-request' ||
@@ -71,7 +102,7 @@ export default function reviewPublisher(
         (draft.event === 'APPROVE' && ci.state !== 'absent' && !ci.passing)
       )
         throw new Error('review-publication-ci-not-ready');
-      await dependencies.beforeCreate?.();
+      await dependencies.beforeCreate?.(body);
     },
     connect: async () => {
       const client = (connected = await dependencies.connect());

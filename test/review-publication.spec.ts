@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import { parseReviewRequest } from '../tools/dispatch/review-schema.ts';
+import { assertDispatchModelRequest } from '../tools/dispatch/tool-schema.ts';
 import reviewPublisher from '../channels/github/publication/review-publisher.ts';
 import { reviewEventState, type ReviewDraft } from '../channels/github/provider/review-draft.ts';
 import type { GitHubPullRequestReview } from '../channels/github/provider/review-types.ts';
@@ -32,6 +34,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
     allowed: true,
     drop: false,
     inlineChanged: false,
+    readbackLimit: 8_000,
   };
   const publisher = () =>
     reviewPublisher(
@@ -56,6 +59,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
         },
         connect: async () => ({
           identity: account,
+          maximumCommentCharacters: state.readbackLimit,
           getItem: f.client.getItem,
           getReviewCI: async () => state.ci,
           reviews: {
@@ -93,6 +97,41 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
 }
 
 describe('channels/github/publication/formal review', () => {
+  it('should accept long review bodies at both runtime ingresses and the publisher', async () => {
+    const f = fixture('REQUEST_CHANGES');
+    f.draft.body = 's'.repeat(900);
+    f.draft.comments[0]!.body = 'a'.repeat(807);
+    f.draft.comments[1]!.body = 'b'.repeat(572);
+    const request = { action: 'review', operation: 'publish', draft: f.draft };
+    assertDispatchModelRequest(request);
+    parseReviewRequest(request);
+    assert.equal((await f.publisher().publish()).status, 'published');
+    assert.equal(f.state.writes, 1);
+  });
+
+  it('should name the affected field before attempting a review that would truncate readback', async () => {
+    const f = fixture();
+    f.state.readbackLimit = 1_000;
+    f.draft.body = 's'.repeat(1_000);
+    await assert.rejects(f.publisher().publish(), /draft\.body.*readback.*1000 characters/u);
+    f.draft.body = 'Synthetic summary.';
+    f.draft.comments[0]!.body = 'a'.repeat(1_001);
+    await assert.rejects(f.publisher().publish(), /draft\.comments\.0\.body.*readback/u);
+    assert.equal(f.state.attempts, 0);
+    assert.equal(f.state.writes, 0);
+  });
+
+  it('should identify an invalid inline anchor at both runtime ingresses', () => {
+    const f = fixture();
+    f.draft.comments[0]!.path = 'first.ts\nsecond.ts';
+    const request = { action: 'review', operation: 'publish', draft: f.draft };
+    for (const validate of [
+      () => assertDispatchModelRequest(request),
+      () => parseReviewRequest(request),
+    ])
+      assert.throws(validate, /draft\.comments\.0\.path.*single-line path/u);
+  });
+
   it('should publish first-pass approval with grouped inline findings and verify the readback', async () => {
     const f = fixture('APPROVE');
     const published = await f.publisher().publish();

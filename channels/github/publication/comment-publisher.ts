@@ -65,7 +65,7 @@ export interface GitHubNotificationCommentPublicationConnection {
 }
 
 export interface GitHubNotificationCommentPublisherDependencies {
-  beforeCreate?(): Promise<void>;
+  beforeCreate?(body: string): Promise<void>;
   onCreateRejected?(): Promise<void>;
   redactText(text: string): string;
   authorize(
@@ -189,7 +189,7 @@ export default class GitHubNotificationCommentPublisher {
         return { receipt: existing, status: 'reconciled', target };
       }
       if (!create) return undefined;
-      await this.#dependencies.beforeCreate?.();
+      await this.#dependencies.beforeCreate?.(expectedBody);
       const receipt = await connection.client
         .createIssueComment(
           input.item.repositoryOwner,

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import {
+  githubNotificationPublicationComment,
+  githubNotificationPublicationMarker,
+} from '../channels/github/publication/publication-contract.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 
 function rawReview() {
@@ -54,13 +58,15 @@ function rawReviewMember(id = 82) {
 }
 function fixture() {
   const requests: string[][] = [];
+  const submissions: unknown[] = [];
   let body: unknown = [rawReview()];
   let more = false;
   let exact: unknown;
   const client = new GitHubWorkEventClient({
     identity: { login: 'tanaabot', nodeId: 'U_bot' },
-    async execute(argv) {
+    async execute(argv, stdin) {
       requests.push(argv);
+      if (argv.includes('POST')) submissions.push(JSON.parse(stdin ?? 'null'));
       return {
         exitCode: 0,
         stderr: '',
@@ -86,6 +92,7 @@ function fixture() {
   return {
     client: client.reviews,
     requests,
+    submissions,
     setExact(value: unknown) {
       exact = value;
     },
@@ -97,6 +104,38 @@ function fixture() {
 }
 
 describe('channels/github/provider/review-client', () => {
+  it('should preserve long review text and the hidden marker in the POST and readback', async () => {
+    const h = fixture();
+    const marker = githubNotificationPublicationMarker(
+      'github:pull-request-review:synthetic:45:publication:formal-review:' + 'a'.repeat(32),
+    );
+    const body = githubNotificationPublicationComment('s'.repeat(900), marker);
+    const head = 'a'.repeat(40);
+    const comments = [
+      { path: 'example.ts', side: 'RIGHT' as const, line: 1, body: 'a'.repeat(807) },
+      { path: 'fixture.ts', side: 'RIGHT' as const, line: 2, body: 'b'.repeat(572) },
+    ];
+    h.set({
+      ...rawReview(),
+      user: { login: 'tanaabot', nodeId: 'U_bot', type: 'Bot' },
+      state: 'CHANGES_REQUESTED',
+      body,
+      bodyLength: body.length,
+    });
+    const draft = { event: 'REQUEST_CHANGES' as const, body, comments };
+    const receipt = await h.client.submit('tanaabased', 'example', 45, head, draft);
+    assert.equal(receipt.body, body);
+    assert.deepEqual(h.submissions, [{ commit_id: head, event: draft.event, body, comments }]);
+    await assert.rejects(
+      h.client.submit('tanaabased', 'example', 45, head, {
+        ...draft,
+        body: githubNotificationPublicationComment('s'.repeat(8_000), marker),
+      }),
+      /draft\.body.*readback.*8000 characters/u,
+    );
+    assert.equal(h.submissions.length, 1);
+  });
+
   it('should normalize bot authors on reviews and inline review comments', async () => {
     const h = fixture();
     const author = { login: 'netlify[bot]', nodeId: 'BOT_netlify', type: 'Bot' };
