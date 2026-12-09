@@ -175,6 +175,22 @@ describe('agent/workflow-notice', () => {
     assert.match(unresolved.message, /\*\*Next step:/);
   });
 
+  it('should preserve the database update card and workflow on scans awaiting migration', () => {
+    for (const scan of ['Issue assignments', 'Review requests', 'Issue pickup'] as const) {
+      for (const [code, scope] of [
+        ['agent-storage-migrations-pending', 'Agent database'],
+        ['agent-system-storage-migrations-pending', 'Installation database'],
+      ] as const) {
+        const notice = workflowNotice({ event: 'failure', scan, code, changed: true });
+        assert.equal(notice.severity, 'warning');
+        assert.ok(notice.message.startsWith('> ## ✨ UPDATE REQUIRED'));
+        assert.ok(notice.message.includes(scan));
+        assert.ok(notice.summary.startsWith(scope));
+        assert.match(notice.next, /Run Agent System Install/);
+      }
+    }
+  });
+
   it('should retain the specific operator action on a blocked scan', () => {
     for (const [code, action] of [
       ['intake-automation-paused', /Resume the native job/],

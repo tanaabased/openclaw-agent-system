@@ -411,9 +411,10 @@ export default function workflowNotice(input: {
     input.event === 'failure'
       ? failure(code ?? 'unknown', diagnostic, input.scan)
       : events[input.event];
-  const copy: NoticeCopy = input.scan
-    ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
-    : reason;
+  const copy: NoticeCopy =
+    input.scan && !storageMigrationNotice(code)
+      ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
+      : reason;
   const facts = [
     ...(input.scan ? [{ label: 'Workflow', value: text(input.scan) }] : []),
     ...(input.issue
