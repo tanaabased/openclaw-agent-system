@@ -722,7 +722,37 @@ describe('openclaw independent review', () => {
     };
     const scheduled = await scan(run);
     assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
-    assert.equal((await call('next')).status, 'routing-required');
+    // Force a due review lifecycle check, then interleave an assignment checkpoint
+    // during its provider read, before the lifecycle bookkeeping is saved.
+    await journal.transaction(async (state, save) => {
+      delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
+      await save();
+    });
+    provider.getItem = async (...args) => {
+      provider.getItem = getItem;
+      await journal.transaction(async (state, save) => {
+        state.records.find((record) => record.reviewAdmission)!.context = 'newer review write';
+        await save();
+      });
+      return getItem(...args);
+    };
+    await assert.rejects(call('next'), /private-state-snapshot-conflict/);
+    const changed = (await journal.read()).records.find((record) => record.reviewAdmission)!;
+    assert.equal(changed.context, 'newer review write');
+    assert.equal(changed.lifecycleCheckedAt, undefined);
+    assert.equal(f.creates().length, 0);
+    provider.getItem = async (...args) => {
+      provider.getItem = getItem;
+      await journal.transaction(async (state, save) => {
+        state.records.find((record) => !record.reviewAdmission)!.context = 'independent assignment write';
+        await save();
+      });
+      return getItem(...args);
+    };
+    const routed = await call('next');
+    assert.equal(routed.status, 'routing-required', JSON.stringify(routed));
+    assert.equal((await journal.read()).records.find((record) => !record.reviewAdmission)?.context,
+      'independent assignment write');
     const started = await call('prepare', {
       target,
       assessment: { complexity: 'medium', reason: 'Review CI failure.' },
@@ -823,5 +853,17 @@ describe('openclaw independent review', () => {
       (await f.record()).feedback!.events.find((e) => e.sourceId === comment.nodeId)?.phase,
       'delivered',
     );
+    await journal.transaction(async (state, save) => {
+      delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
+      await save();
+    });
+    provider.getItem = async (...args) => {
+      provider.getItem = getItem;
+      await journal.reset('a'.repeat(64));
+      return getItem(...args);
+    };
+    await assert.rejects(call('next'), /notification-reset-stale-operation/);
+    assert.deepEqual((await journal.read()).records, []);
+    assert.equal(f.creates().length, 1);
   });
 });

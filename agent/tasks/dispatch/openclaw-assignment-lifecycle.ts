@@ -719,8 +719,9 @@ export default async function reconcileOpenClawLifecycle(input: {
   };
   // Scheduled observations do not authorize cleanup. Apply one only to the same
   // live record; cleanup's final provider and native checks still run under the lock.
-  if (!input.targetId && !input.reviewOwner) {
-    for (const candidate of lifecycleCandidates({ records: snapshot.records, now })) {
+  if (!input.targetId) {
+    const workflow = input.reviewOwner ? 'review-request' : 'issue-assignment';
+    for (const candidate of lifecycleCandidates({ records: snapshot.records, now, workflow })) {
       if (input.budget?.exhausted) break;
       let expected = candidate;
       // Each iteration can submit only one previously unattempted archive. Re-enter
@@ -747,12 +748,44 @@ export default async function reconcileOpenClawLifecycle(input: {
             throw error;
           };
         }
+        if (input.reviewOwner && admission && !expected.retirement && !expected.cleanupPending) {
+          // Normal review polls only record when we checked and the session's activity.
+          // Closure or archive still needs the locked retirement path and its custody checks.
+          let routine = false;
+          try {
+            if (!apply(copy)) {
+              const native = await service.dependencies.credential.use(authority, (request) =>
+                observe(request, copy, false),
+              );
+              if (native?.unavailableSession) delete copy.nativeInactive;
+              routine = !native?.archived;
+            }
+          } catch {
+            // Let the lifecycle owner classify an unavailable observation.
+          }
+          if (routine) {
+            await current.journal.checkpoint(snapshot.resetGeneration, (state) => {
+              const record = state.records.find((entry) => entry.id === expected.id);
+              if (!record || !isDeepStrictEqual(record, expected))
+                throw new Error('private-state-snapshot-conflict');
+              record.lifecycleCheckedAt = now;
+              delete record.lifecyclePending;
+              if (copy.nativeInactive === undefined) delete record.nativeInactive;
+              else record.nativeInactive = copy.nativeInactive;
+            }, authority.signal);
+            break;
+          }
+        }
         const intent = await current.journal.exclusive(
           async (state, save) => {
             if (state.resetGeneration !== snapshot.resetGeneration)
               throw new Error('notification-reset-stale-operation');
             const record = state.records.find((entry) => entry.id === expected.id);
             if (!record || !isDeepStrictEqual(record, expected)) return;
+            if (input.reviewOwner) {
+              await reconcile(state, save, { record, apply });
+              return;
+            }
             let target: ArchiveTarget | undefined;
             let remove: (() => Promise<string | undefined>) | undefined;
             await reconcile(state, save, { record, apply }, (value) => {
