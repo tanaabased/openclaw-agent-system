@@ -74,6 +74,19 @@ describe('tools/git/worktree cleanup repository boundary', () => {
     await store.releaseCheckout(path,'other','prepare');
   });
 
+  it('should not reclaim an abandoned preparation from age or a new process identity', async () => {
+    const location = codexStoragePaths(fixture.workspaceDir);
+    const original = await bindAgentStore('fixture', location);
+    await original.install();
+    const path = join(fixture.layout.worktreeRoot, 'abandoned');
+    await original.claimCheckoutPreparation(path, 'original-attempt');
+    // A new binding knows the path but has no evidence that the Git operation ended.
+    const successor = await bindAgentStore('fixture', location);
+    await successor.releaseCheckout(path, 'different-attempt', 'prepare');
+    await assert.rejects(successor.claimCheckoutPreparation(path, 'different-attempt'), /worktree-custody-pending/);
+    await successor.claimCheckoutPreparation(path + '-other', 'different-attempt');
+  });
+
   for (const operation of ['cleanup', 'remove'] as const) {
     const invoke = async () => {
       if (operation === 'remove') {

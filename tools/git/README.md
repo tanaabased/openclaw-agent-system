@@ -299,6 +299,38 @@ The packaged command automatically uses managed Git in agent context and
 sanitized host execution outside it. See the
 [command-routing contract](../../CLI.md#trust-boundary).
 
+## Recover an interrupted checkout preparation
+
+This is an offline procedure for the host operator, not an intake retry. Never clear
+a claim because of its age, a missing parent PID, or a Gateway restart.
+
+1. Quiesce **all** clients of the affected checkout, including standalone workers,
+   and prevent them from starting again during inspection. Verify the original Git
+   process and its descendants can no longer write. If process custody is unknown,
+   leave the claim in place. A controlled host shutdown with clients kept disabled
+   on return is an alternative when all writers run on that host.
+2. Take a consistent SQLite backup of the affected agent database. Inspect the
+   claim at the exact canonical checkout path and retain its original owner value.
+   Stop unless its kind is `prepare`. This procedure does not settle removals.
+3. Compare the path with the source repository's registered worktrees, branch and
+   expected task ownership, without preparing or pruning anything. An absent directory
+   with no registration is an uncompleted preparation. A registered checkout with
+   matching identity is existing work: preserve it. If only one exists, the branch
+   or owner differs, or the state is otherwise ambiguous, preserve the files **and**
+   the claim for inspection. Do not replay Git to learn what happened.
+4. In the affected agent database, bind `:path` and `:owner` to the values from
+   step 2. Under the same downtime, run this single conditional write:
+
+   ```sql
+   DELETE FROM checkout_claims
+   WHERE path = :path AND owner = :owner AND kind = 'prepare';
+   ```
+
+   Check the affected-row count. Exactly one releases the abandoned attempt; zero
+   means nothing was released. Do not substitute a newer owner or broaden the
+   predicate. No dispatch record, worktree registration, branch or file is removed.
+   Restore normal clients only after accounting for the checkout and the result.
+
 ## Launcher Bindings
 
 Agent-bound Gateway and setup children receive `AGENT_SYSTEM_GIT` when Git is
