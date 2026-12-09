@@ -34,6 +34,7 @@ export interface TrustedGitHubWorktreeResult extends GitWorktreeResult {
 }
 
 export interface TrustedGitHubWorktreePrepareInput extends TrustedGitHubWorktreeInput {
+  reserveCheckout?(path: string): Promise<void>;
   title: string;
   startingCommit?: string;
 }
@@ -212,6 +213,7 @@ export default class TrustedGitWorktreeService {
         ? {
             number: itemNumber,
             title: input.title,
+            ...(input.reserveCheckout ? { reserveCheckout: input.reserveCheckout } : {}),
             ...(attemptId === undefined ? {} : { attemptId }),
             ...(input.startingHead ? { startingHead: input.startingHead } : {}),
           }
@@ -359,6 +361,7 @@ export default class TrustedGitWorktreeService {
     toolInput: GitWorktreeToolInput,
     signal?: AbortSignal,
     issueBranch?: {
+      reserveCheckout?(path: string): Promise<void>;
       number: number;
       title: string;
       attemptId?: string;

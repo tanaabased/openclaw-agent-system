@@ -491,6 +491,38 @@ function readIdentityPins(
   );
 }
 
+// Both checks run in the same SQLite write transaction as the dispatch record update.
+function assertCheckoutCustody(tx: Transaction, scope: string, records: DispatchEnvelope['records']) {
+  const claimed = new Map<string, string>();
+  for (const record of records) {
+    if (record.worktree && record.retirement?.worktreeRemovalAttemptedAt !== undefined &&
+        record.retirement.worktreeRemovedAt === undefined)
+      claimed.set(record.worktree, record.id);
+  }
+  const claims = agentTables.checkoutClaims;
+  const durable = new Map(tx.select().from(claims).all().map(row => [row.path, row]));
+  for (const record of records) {
+    const path = record.worktree;
+    if (!path) continue;
+    const saved = durable.get(path);
+    const at = record.retirement?.worktreeRemovalAttemptedAt;
+    const owner = JSON.stringify([scope, record.id, at]);
+    if (saved?.kind === 'remove' && saved.owner !== owner)
+      throw new Error('retirement-worktree-removal-pending');
+    if (at === undefined) continue;
+    if (record.retirement?.worktreeRemovedAt !== undefined) {
+      if (saved?.owner === owner) tx.delete(claims).where(eq(claims.path, path)).run();
+    } else if (!saved) {
+      tx.insert(claims).values({path, owner, kind: 'remove'}).run();
+    } else if (saved.owner !== owner) throw new Error('retirement-worktree-acquisition-pending');
+  }
+  if (!claimed.size) return;
+  for (const record of records) {
+    const owner = record.worktree && claimed.get(record.worktree);
+    if (owner && owner !== record.id) throw new Error('retirement-worktree-removal-pending');
+  }
+}
+
 function readDispatch(tx: Transaction, scope: string) {
   const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
   const rows = tx
@@ -621,6 +653,21 @@ class SqliteAgentStore extends SqliteDatabase {
       'agent-storage',
       join(location.schemaRoot, 'migrations'),
     );
+  }
+
+  claimCheckoutPreparation(path: string, owner: string) {
+    return this.use(false, db => {
+      const table = agentTables.checkoutClaims;
+      if (!db.insert(table).values({path, owner, kind: 'prepare'}).onConflictDoNothing().run().changes)
+        throw new Error('worktree-custody-pending');
+    });
+  }
+
+  releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove') {
+    return this.use(false, db => {
+      const table = agentTables.checkoutClaims;
+      db.delete(table).where(and(eq(table.path,path), eq(table.owner, owner), eq(table.kind, kind))).run();
+    });
   }
 
   readAutomationLedger(scope: string, nativeId?: string) {
@@ -1200,6 +1247,7 @@ class SqliteAgentStore extends SqliteDatabase {
           if (!current || current.scope !== journalScope)
             throw new Error(stateSnapshotConflictCode);
           const record = change(current);
+          assertCheckoutCustody(tx, scope, current.records.map(entry => entry.id === record.id ? record : entry));
           const written = tx
             .update(dispatchRecords)
             .set(dispatchRecordRow(record))
@@ -1308,6 +1356,7 @@ class SqliteAgentStore extends SqliteDatabase {
           const { state, result } = change(current);
           if (!state) return { result };
           const { records, ...value } = state;
+          assertCheckoutCustody(tx, scope, records);
           const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)
             .values(row)

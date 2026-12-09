@@ -56,6 +56,7 @@ export type GitWorktreeToolDefinition = GitWorktreeToolDefinitionBase & {
     configuration: ResolvedGitWorktreeToolConfiguration,
     scope: GitWorktreeToolExecutionScope,
     issueBranch?: {
+      reserveCheckout?(path: string): Promise<void>;
       number: number;
       suffix: string;
       title: string;
@@ -182,6 +183,7 @@ export function createGitWorktreeToolDefinition(
     scope: GitWorktreeToolExecutionScope,
     reconcileOrigin: boolean,
     issueBranch?: {
+      reserveCheckout?(path: string): Promise<void>;
       number: number;
       suffix: string;
       title: string;
@@ -202,6 +204,7 @@ export function createGitWorktreeToolDefinition(
       { authentication: input.action === 'prepare' },
     );
     const context = {
+      agentId: scope.agentId,
       configuration: configuration.worktrees,
       git: lease.git,
       ...(scope.signal === undefined ? {} : { signal: scope.signal }),

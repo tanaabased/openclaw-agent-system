@@ -459,6 +459,113 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(fixtureState.calls.filter((call) => call.method === 'sessions.patch').length, 0);
   });
 
+  it('should retain checkout custody across reset while git removal is in flight', async () => {
+    await fixtureState.prepare(await fixtureState.next());
+    const task = await fixtureState.record();
+    const {journal} = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const store = journal.contract.persistence.agentStorage;
+    const path = task.worktree!;
+    let verified = false;
+    fixtureState.service.dependencies.worktrees.cleanupGitHub = async input => {
+      if (!input.verifyOnly) {
+        await journal.reset('during-removal');
+        await assert.rejects(store.claimCheckoutPreparation(path,'contender'), /worktree-custody-pending/);
+        await store.claimCheckoutPreparation(path+'-other','independent');
+        await store.releaseCheckout(path+'-other','independent','prepare');
+        verified = true;
+      }
+      return {...input.worktree, repositoryId:'github-10', workId:'issue-20', status:input.verifyOnly?'preserved':'removed'};
+    };
+    fixtureState.fixture.item.state = 'closed';
+    const poll = (runId:string) => fixtureState.service.run(fixtureState.manifest,fixtureState.root,{...fixtureState.coordinator,runId},{action:'next'});
+    await poll('closed');
+    fixtureState.service.dependencies.now = () => (baseline + 24*60*60_000);
+    await assert.rejects(poll('remove'), /notification-reset-stale-operation/);
+    assert.ok(verified);
+    await store.claimCheckoutPreparation(path,'after-confirmed-removal');
+    await store.releaseCheckout(path,'after-confirmed-removal','prepare');
+  });
+
+  for (const removalClaimed of [false, true]) {
+    it(`should protect checkout ownership when removal is ${removalClaimed ? 'claimed' : 'not yet claimed'}`, async () => {
+      const { items } = await fixtureState.assignments(2, 2);
+      const first = await fixtureState.next();
+      await fixtureState.prepare(first);
+      const second = await fixtureState.next();
+      await fixtureState.prepare(second);
+      const task = await fixtureState.record(fixtureState.assessor(first.id).sessionKey);
+      const { journal } = await fixtureState.service.scope(
+        fixtureState.manifest,
+        fixtureState.root,
+      );
+      let observedClaim = false;
+      let adopted = false;
+      let removals = 0;
+      fixtureState.service.dependencies.worktrees.cleanupGitHub = async (input) => {
+        if ((removalClaimed ? !input.verifyOnly : input.verifyOnly) && !adopted) {
+          const current = await journal.read();
+          observedClaim =
+            current.records.find((record) => record.id === first.id)?.retirement
+              ?.worktreeRemovalAttemptedAt !== undefined;
+          const acquire = (path: string) => journal.checkpoint(current.resetGeneration, (state) => {
+            const peer = state.records.find((record) => record.id === second.id)!;
+            peer.worktree = path;
+            peer.request!.cwd = path;
+          });
+          if (removalClaimed) {
+            await assert.rejects(acquire(task.worktree!), /retirement-worktree-removal-pending/);
+            await acquire(join(fixtureState.root, 'independent-checkout'));
+          } else {
+            await acquire(task.worktree!);
+            adopted = true;
+          }
+          // The mock never deletes a directory, even if unsafe adoption succeeds.
+          if (removalClaimed) throw new Error('test-removal-interrupted');
+        } else if (!input.verifyOnly) removals++;
+        return {
+          ...input.worktree,
+          repositoryId: 'github-10',
+          workId: 'issue-20',
+          status: input.verifyOnly ? 'preserved' : 'removed',
+        };
+      };
+      items[0]!.state = 'closed';
+      const poll = (runId: string) =>
+        fixtureState.service.run(
+          fixtureState.manifest,
+          fixtureState.root,
+          { ...fixtureState.coordinator, runId },
+          { action: 'next' },
+        );
+      fixtureState.service.dependencies.now = () => baseline + 180_001;
+      await poll('closed');
+      // Exercise removal itself, not the earlier archive claim.
+      fixtureState.sessions.get(task.threadId!)!.archived = true;
+      fixtureState.service.dependencies.now = () => baseline + 24 * 60 * 60_000;
+      try {
+        await poll('adopt');
+      } catch (error) {
+        assert.match(String(error), /private-state-snapshot-conflict/);
+      }
+      assert.equal(observedClaim, removalClaimed);
+      if (removalClaimed) {
+        const peer = (await journal.read()).records.find(record => record.id === second.id);
+        assert.equal(peer?.worktree, join(fixtureState.root, 'independent-checkout'));
+        assert.equal(adopted, false);
+        return;
+      }
+      assert.ok(adopted);
+      assert.equal(removals, 0);
+      const records = (await journal.read()).records;
+      assert.equal(records.find((record) => record.id === second.id)?.worktree, task.worktree);
+      assert.equal(
+        records.find((record) => record.id === first.id)?.retirement?.worktreeRemovalAttemptedAt,
+        undefined,
+      );
+      assert.ok((await stat(task.worktree!)).isDirectory());
+    });
+  }
+
   for (const leftover of ['renamed', 'modified', 'untracked'] as const) {
     it(`should archive and retire a closed checkout with ${leftover} leftovers`, async () => {
       const { items } = await fixtureState.assignments(1, 1);

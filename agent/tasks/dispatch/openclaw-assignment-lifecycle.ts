@@ -167,6 +167,7 @@ export default async function reconcileOpenClawLifecycle(input: {
     save: () => Promise<void>,
     observed?: Observed,
     deferArchive?: (target: ArchiveTarget) => void,
+    deferRemoval?: (remove: () => Promise<string | undefined>) => void,
   ) => {
     // older retirements retained patch failures before archive requests had their own receipt.
     const archiveHolds = new Map(
@@ -647,7 +648,7 @@ export default async function reconcileOpenClawLifecycle(input: {
                 code: 'retirement-shared-archive-pending',
               };
           }
-          if (worktree) {
+          if (worktree && !record.retirement!.worktreeRemovedAt) {
             await recheck();
             if (record.retirement!.worktreeRemovalAttemptedAt)
               return {
@@ -659,7 +660,8 @@ export default async function reconcileOpenClawLifecycle(input: {
               };
             record.retirement!.worktreeRemovalAttemptedAt ??= now;
             await save();
-            try {
+            const remove = async () => {
+              try {
               const result = await cleanup.call(service.dependencies.worktrees, {
                 ...worktreeInput,
                 worktree,
@@ -668,12 +670,19 @@ export default async function reconcileOpenClawLifecycle(input: {
               if (result.status !== 'removed')
                 throw new Error('retirement-worktree-' + result.status);
             } catch (error) {
-              record.retirement!.worktreeRemovalCode = workflowFailure(
-                error,
-                'retirement-worktree-removal-unverified',
-              ).code;
+                return workflowFailure(error, 'retirement-worktree-removal-unverified').code;
+              }
+              return undefined;
+            };
+            if (deferRemoval) {
+              deferRemoval(remove);
+              return { ...settled, worktreeRemoved: false };
+            }
+            const failure = await remove();
+            if (failure) {
+              record.retirement!.worktreeRemovalCode = failure;
               await save();
-              throw error;
+              throw new Error(failure);
             }
             record.retirement!.worktreeRemovedAt = now;
             await save();
@@ -740,9 +749,11 @@ export default async function reconcileOpenClawLifecycle(input: {
             const record = state.records.find((entry) => entry.id === expected.id);
             if (!record || !isDeepStrictEqual(record, expected)) return;
             let target: ArchiveTarget | undefined;
+            let remove: (() => Promise<string | undefined>) | undefined;
             await reconcile(state, save, { record, apply }, (value) => {
               target = value;
-            });
+            }, (effect) => { remove = effect; });
+            if (remove) return { remove };
             // Compare the persisted JSON form (optional undefined fields are not stored).
             return (
               target && {
@@ -756,6 +767,29 @@ export default async function reconcileOpenClawLifecycle(input: {
           authority.signal,
         );
         if (!intent) break;
+        if (intent.remove) {
+          const failure = await intent.remove();
+          const after = await current.journal.read();
+          if (after.resetGeneration !== snapshot.resetGeneration) {
+            if (!failure && expected.worktree)
+              await current.journal.contract.persistence.agentStorage.releaseCheckout(
+                expected.worktree, JSON.stringify([current.journal.scope, expected.id, now]), 'remove');
+            throw new Error('notification-reset-stale-operation');
+          }
+          const live = await current.journal.checkpoint(snapshot.resetGeneration, state => {
+            const record = state.records.find(entry => entry.id === expected.id);
+            if (!record?.retirement || record.worktree !== expected.worktree ||
+                record.retirement.worktreeRemovalAttemptedAt !== now) return;
+            if (failure) {
+              record.retirement.worktreeRemovalCode = failure;
+              record.retirement.code = failure;
+            } else record.retirement.worktreeRemovedAt = now;
+            return structuredClone(record);
+          }, authority.signal);
+          if (!live || failure) break;
+          expected = live;
+          continue;
+        }
         const { target } = intent;
         const generation = snapshot.resetGeneration;
         const receipt: { at: number; sessionId: string; code?: string } = {

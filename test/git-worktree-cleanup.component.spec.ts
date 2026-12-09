@@ -1,3 +1,5 @@
+import { bindAgentStore } from '../agent/storage/backend.ts';
+import { gitWorktreeDirectoryName, gitWorktreeRepositoryDirectoryName } from '../tools/git/worktree-names.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import assert from 'node:assert/strict';
@@ -55,6 +57,21 @@ describe('tools/git/worktree cleanup repository boundary', () => {
 
   afterEach(async () => {
     await rm(fixture.workspaceDir, { recursive: true, force: true });
+  });
+
+  it('should fence both general and task preparation before git while leaving other paths available', async () => {
+    const agentId = 'fixture';
+    const store = await bindAgentStore(agentId, codexStoragePaths(fixture.workspaceDir));
+    await store.install();
+    const context = {...fixture.context, agentId};
+    const input = {baseRef:'HEAD', repositoryId, workId:'fixture', cloneUrl:source};
+    const path = join(fixture.layout.worktreeRoot, gitWorktreeRepositoryDirectoryName(repositoryId).replace(/\.git$/u,''),
+      gitWorktreeDirectoryName(repositoryId, input.workId));
+    await store.claimCheckoutPreparation(path,'other');
+    for (const branch of [undefined,{number:1,title:'test',suffix:'12345'}]) {
+      await assert.rejects(service.prepare(context,{...input,issueBranch:branch}), /worktree-custody-pending/);
+    }
+    await store.releaseCheckout(path,'other','prepare');
   });
 
   for (const operation of ['cleanup', 'remove'] as const) {

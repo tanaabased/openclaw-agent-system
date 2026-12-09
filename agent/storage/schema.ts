@@ -32,6 +32,13 @@ function recordColumns<Value>() {
   };
 }
 
+// Checkout custody outlives notification resets; only the initiating operation releases it.
+export const checkoutClaims = sqliteTable('checkout_claims', {
+  path: text().primaryKey(),
+  owner: text().notNull(),
+  kind: text({ enum: ['prepare', 'remove'] }).notNull(),
+});
+
 export const replyDrafts = sqliteTable(
   'reply_drafts',
   {
