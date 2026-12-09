@@ -27,17 +27,16 @@ export default async function retireOpenClawTask(options: {
   if (!options.operator) throw new Error('dispatch-operator-required');
   await authority.assertCurrent?.();
   const current = await service.scope(manifest, workspace);
-  const snapshot = await current.journal.read();
-  const manualTarget = snapshot.records.find(
-    (record) =>
-      record.manualIssue &&
-      (record.id === input.id || (!input.id && record.threadId === caller.sessionKey)),
-  );
-  const owner =
-    manualTarget?.sourceThreadId ?? (await service.dependencies.coordinator(manifest, workspace));
-  if (!manualTarget && caller.sessionKey === owner)
-    throw new Error('dispatch-operator-caller-required');
-  const selected = await current.journal.exclusive(async (state) => {
+  const selected = await current.journal.transaction(async (state) => {
+    const manualTarget = state.records.find(
+      (record) =>
+        record.manualIssue &&
+        (record.id === input.id || (!input.id && record.threadId === caller.sessionKey)),
+    );
+    const owner =
+      manualTarget?.sourceThreadId ?? (await service.dependencies.coordinator(manifest, workspace));
+    if (!manualTarget && caller.sessionKey === owner)
+      throw new Error('dispatch-operator-caller-required');
     const managedCaller = state.records.find((record) => record.threadId === caller.sessionKey);
     if (managedCaller && managedCaller.sessionCreation?.sessionId !== caller.sessionId)
       throw new Error('dispatch-retire-context-mismatch');
@@ -117,7 +116,7 @@ export default async function retireOpenClawTask(options: {
     });
     await current.journal.recordRetirement(state, { ...record, retirement }, caller.sessionKey);
     return { status: 'retirement-pending', id, retirement };
-  }, true, 'retirement-select');
+  }, { signal: authority.signal });
   if (selected.status !== 'retirement-pending') return selected;
   return (
     (await reconcileOpenClawLifecycle({

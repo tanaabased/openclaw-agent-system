@@ -318,6 +318,56 @@ describe('agent/openclaw task-retirement', () => {
     );
   });
 
+  for (const race of ['sibling', 'target', 'reset'] as const) {
+    it(`should fence manual retirement during the GitHub read: ${race}`, async () => {
+      const { items } = await fixtureState.assignments(2, 2);
+      const first = await fixtureState.next();
+      await fixtureState.prepare(first);
+      await fixtureState.assess(first.id);
+      const second = await fixtureState.next();
+      await fixtureState.prepare(second);
+      const { service, manifest, root } = fixtureState;
+      const { journal } = await service.scope(manifest, root);
+      const caller = fixtureState.assessor(first.id);
+      const retire = (digest?: string) =>
+        service.run(manifest, root, caller, { action: 'retire', id: first.id, digest }, true);
+      const preview = await retire();
+      assert.ok('digest' in preview);
+      items[0]!.state = 'closed';
+      const use = service.dependencies.credential.use;
+      service.dependencies.credential.use = () => {
+        service.dependencies.credential.use = use;
+        throw new Error('native-observation-unavailable');
+      };
+      const client = fixtureState.fixture.client;
+      const original = client.getItem;
+      let interleaved = false;
+      client.getItem = async (...args) => {
+        client.getItem = original;
+        if (race === 'reset') await journal.reset('during-selection');
+        else await journal.exclusive(async (state, save) => {
+          const id = race === 'sibling' ? second.id : first.id;
+          state.records.find((record) => record.id === id)!.lifecycleCheckedAt = baseline + 7;
+          await save();
+        }, false, 'assignment-next');
+        interleaved = true;
+        return original(...args);
+      };
+      const applied = retire(String(preview.digest));
+      if (race === 'sibling') {
+        await applied;
+        const state = await journal.read();
+        assert.ok(state.records.find((record) => record.id === first.id)?.retirement);
+        assert.equal(state.records.find((record) => record.id === second.id)?.lifecycleCheckedAt, baseline + 7);
+      } else {
+        await assert.rejects(applied, race === 'reset' ? /notification-reset-stale-operation/ : /private-state-snapshot-conflict/);
+        assert.equal((await journal.read()).records.find((record) => record.id === first.id)?.retirement, undefined);
+        assert.equal(fixtureState.calls.some((call) => call.method === 'sessions.patch' && call.params.archived), false);
+      }
+      assert.ok(interleaved);
+    });
+  }
+
   it('should allow verified operator retirement of another task from a managed session', async () => {
     await fixtureState.assignments(2, 2);
     const first = await fixtureState.next();
