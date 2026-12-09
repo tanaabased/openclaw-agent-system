@@ -11,7 +11,7 @@ import type {
 } from './assignment-claim-store.ts';
 import type { RepositoryScopeDecision } from '../../../channels/github/repository-scope.ts';
 
-export type ClaimStore = Pick<AssignmentClaimStore, 'exclusive' | 'inspect' | 'assertUnclaimed' | 'acceptance'>;
+export type ClaimStore = Pick<AssignmentClaimStore, 'exclusive' | 'inspect' | 'assertUnclaimed' | 'checkpoint' | 'identity'>;
 
 /** reject new participation before a workflow reserves capacity or selects work. */
 export async function claimRouteEligibility(
@@ -120,18 +120,26 @@ export async function claimManualAssignment(input: {
   requestId: string;
 }) {
   const { store, client, source, requestId } = input;
-  return store.exclusive(async (state, save, signal) => {
+  await store.identity();
+  return store.checkpoint(async (state, save) => {
     await client.verify(source);
     const claims = await readAssignmentClaims(client, source);
     const key = assignmentClaimKey(source);
     const retained = state.claims[key];
+    if (retained?.manualPostPending) {
+      const body = claimBody({ instanceId: state.instanceId, assignmentEventId: source.assignmentEventId }, state.displayName, true);
+      const own = claims.filter(({ comment }) => comment.body === body);
+      if (own.length !== 1) throw new Error('claim-publication-unconfirmed');
+      retained.commentId = own[0]!.comment.databaseId;
+      delete retained.manualPostPending;
+      await save();
+    }
     // preserve any prior automatic or manual acceptance; another deliberate task still starts.
     if (claims.length)
       return { status: 'handled' as const, winnerId: claims[0]!.comment.databaseId };
     if (retained) throw new Error('claim-publication-unconfirmed');
-    state.claims[key] = { instanceId: state.instanceId, firstPass: requestId, attempted: true };
+    state.claims[key] = { instanceId: state.instanceId, firstPass: requestId, attempted: true, manualPostPending: true };
     await save();
-    signal.throwIfAborted();
     const commentId = await client.create(
       source,
       claimBody(
@@ -144,6 +152,7 @@ export async function claimManualAssignment(input: {
       ),
     );
     state.claims[key]!.commentId = commentId;
+    delete state.claims[key]!.manualPostPending;
     await save();
     return { status: 'handled' as const, winnerId: commentId };
   });
@@ -183,6 +192,7 @@ export async function claimAssignment(input: {
     if (record && record.instanceId !== state.instanceId)
       return { status: 'recovery-required', code: 'claim-instance-rotated' };
     if (record?.recovery) return { status: 'recovery-required', code: 'claim-recovery-reserved' };
+    if (record?.manualPostPending) return { status: 'recovery-required', code: 'claim-publication-unconfirmed' };
     const retainedWinner = record?.winnerId;
     if (retainedWinner && !claims.some(({ comment }) => comment.databaseId === retainedWinner))
       return { status: 'recovery-required', code: 'claim-winner-missing' };
@@ -309,7 +319,7 @@ export async function acceptAssignmentClaim(input: {
   assertReserved?: () => Promise<void>;
 }) {
   if (!input.nativeReceipt) throw new Error('claim-native-receipt-required');
-  return input.store.acceptance(async (state, save) => {
+  return input.store.checkpoint(async (state, save) => {
     const record = state.claims[assignmentClaimKey(input.source)];
     if (
       !record ||

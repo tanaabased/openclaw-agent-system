@@ -94,6 +94,7 @@ export const assignmentClaimSchema = Type.Object(
     cleanupPending: Type.Optional(Type.Boolean()),
     cleaned: Type.Optional(Type.Boolean()),
     nativeReceipt: Type.Optional(text),
+    manualPostPending: Type.Optional(Type.Literal(true)),
     acceptanceEditPending: Type.Optional(Type.Literal(true)),
     recovery: Type.Optional(
       Type.Object(
@@ -162,7 +163,7 @@ export default class AssignmentClaimStore {
   }
 
   /** SQLite compares the installation identity and each changed claim on every save. */
-  async acceptance<T>(run: (state: AssignmentClaimState, save: () => Promise<void>) => Promise<T>) {
+  async checkpoint<T>(run: (state: AssignmentClaimState, save: () => Promise<void>) => Promise<T>) {
     const state = await this.read();
     if (!state) throw new Error('claim-owner-required');
     let previous = structuredClone(state);

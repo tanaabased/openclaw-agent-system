@@ -295,14 +295,15 @@ describe('agent/assignment-claim', () => {
         code: 'ENOENT',
       });
       assert.deepEqual(await peer.identity(), identity);
-      await assert.rejects(peer.rotate(identity.instanceId), {
-        code: 'private-state-file-lock-busy',
-      });
+      await assert.rejects(peer.rotate(identity.instanceId), /claim-publication-unconfirmed/);
+      await assert.rejects(claimManualAssignment({ store: peer, client, source, requestId: 'duplicate' }), /claim-publication-unconfirmed/);
+      const other = { ...source, issueNodeId: 'other', assignmentEventId: 'other-event' };
+      await claimManualAssignment({ store: peer, client: { ...client, create }, source: other, requestId: 'independent' });
     } finally {
       resume.resolve();
       await publishing;
     }
-    assert.equal(writes, 1);
+    assert.equal(writes, 2);
     assert.notEqual((await peer.rotate(identity.instanceId)).instanceId, identity.instanceId);
   });
 
