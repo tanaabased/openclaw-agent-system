@@ -101,14 +101,16 @@ export default async function openClawReview(
     let targetId: string | undefined;
     if (input.operation === 'retire') {
       if (!operatorInput || !input.target) throw new Error('review-operator-target-required');
-      targetId = await journal.exclusive(
+      const select = (state: OpenClawDispatchState) => {
+        const found = state.records.filter(
+          (r) => r.reviewAdmission && !r.supersededBy && !r.reset && reviewTarget(r) === input.target,
+        );
+        if (found.length !== 1) throw new Error('review-target-unavailable');
+        return found[0]!;
+      };
+      targetId = await journal.transaction(
         async (state, save) => {
-          const found = state.records.filter(
-            (r) =>
-              r.reviewAdmission && !r.supersededBy && !r.reset && reviewTarget(r) === input.target,
-          );
-          if (found.length !== 1) throw new Error('review-target-unavailable');
-          const record = found[0]!;
+          const record = select(state);
           const now = Date.now();
           record.retirement = assignmentRetirement({
             previous: record.retirement,
@@ -128,8 +130,13 @@ export default async function openClawReview(
           await save();
           return record.id;
         },
-        true,
-        'review-retire',
+        {
+          signal: authority.signal,
+          reconcile: (before, _proposed, latest) => {
+            if (!isDeepStrictEqual(select(before), select(latest)))
+              throw new Error('review-target-unavailable');
+          },
+        },
       );
     }
     const result = await workflowFailureStep('review-lifecycle', () => reconcileOpenClawLifecycle({
