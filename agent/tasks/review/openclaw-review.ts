@@ -10,6 +10,7 @@ import OpenClawDispatchContext, {
   type OpenClawDispatchDependencies,
 } from '../dispatch/openclaw-dispatch-context.ts';
 import reconcileOpenClawLifecycle from '../dispatch/openclaw-assignment-lifecycle.ts';
+import { workflowFailureStep } from '../workflow-failure.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
 import { operatorInputEvent } from '../../openclaw-session-input.ts';
 import { parseReviewRequest } from '../../../tools/dispatch/review-schema.ts';
@@ -131,7 +132,7 @@ export default async function openClawReview(
         'review-retire',
       );
     }
-    const result = await reconcileOpenClawLifecycle({
+    const result = await workflowFailureStep('review-lifecycle', () => reconcileOpenClawLifecycle({
       service: new OpenClawDispatchContext(deps),
       manifest,
       workspace,
@@ -139,7 +140,7 @@ export default async function openClawReview(
       reviewOwner: caller.sessionKey,
       activeSessionKey: caller.sessionKey,
       targetId,
-    });
+    }));
     if (targetId) return result ?? { status: 'retirement-pending', target: input.target };
   }
   const run = async (

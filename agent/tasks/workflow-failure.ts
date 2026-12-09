@@ -10,6 +10,8 @@ import { ContextMaterialError } from './implementation/implementation-material.t
 
 type FailureStep =
   | 'dispatch'
+  | 'review-lifecycle'
+  | 'retirement-effect-checkpoint'
   | 'session-validation'
   | 'input-verification'
   | 'decision-persistence'
@@ -186,6 +188,8 @@ export function workflowFailureScope(runtime: 'codex' | 'openclaw', route: strin
     'assess',
     'feedback',
     'delivery',
+    'review',
+    'scan',
     'implementation-context',
     'implementation-result',
   ]);

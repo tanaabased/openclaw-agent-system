@@ -345,7 +345,7 @@ export default function createDispatchTool(input: {
                       event: 'failure',
                       changed: true,
                       ...failure,
-                      ...(failure.code === 'dispatch-operation-failed' && diagnostic && {
+                      ...(['dispatch-operation-failed', 'private-state-snapshot-conflict'].includes(failure.code) && diagnostic && {
                         facts: [{
                           label: 'Dispatch diagnostic',
                           value: [scope.operation, diagnostic.step, diagnostic.category, diagnostic.code]
