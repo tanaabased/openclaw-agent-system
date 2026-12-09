@@ -174,6 +174,7 @@ export interface BoundStorage {
     };
   installation: StorageDatabase &
     WorkflowRecords<InstallationRows> & {
+      activateGoogle(row: InstallationRows['googleActivations'], previousGeneration?: string): Promise<boolean>;
       readScheduleOwner(
         scope: string,
       ): Promise<InstallationRows['codexScheduleOwners'] | undefined>;

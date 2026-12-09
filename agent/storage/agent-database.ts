@@ -1519,6 +1519,18 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
+  activateGoogle(row: InstallationRows['googleActivations'], previousGeneration?: string) {
+    const table = installationTables.googleActivations;
+    return this.use(false, db => db.transaction(tx => {
+      assertPrivateStateLocksHeld();
+      const current = tx.select().from(table).where(eq(table.home,row.home)).get();
+      if (current?.value.generation !== previousGeneration || (current && current.value.agentId !== row.value.agentId)) return false;
+      if (current) tx.update(table).set({value: row.value}).where(eq(table.home,row.home)).run();
+      else tx.insert(table).values(row).run();
+      return true;
+    }, {behavior:'immediate'}));
+  }
+
   async readScheduleOwner(scope: string) {
     try {
       return await this.use(true, (db) => {
