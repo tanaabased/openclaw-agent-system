@@ -208,6 +208,46 @@ describe('agent database', () => {
     }
   });
 
+  it('should carry an unresolved removal across the checkout custody upgrade', async () => {
+    const prior = join(root, 'prior');
+    const baselineName = '20261130174450_sqlite_v1';
+    await cp(
+      join(schemaRoot, 'migrations', baselineName),
+      join(prior, 'migrations', baselineName),
+      { recursive: true },
+    );
+    await bind(root, 'receiver', prior).agent.install();
+    const scope = 'issue-scope';
+    const path = '/fixture/checkout';
+    const id = 'a'.repeat(64);
+    const record = { id, worktree: path, retirement: { worktreeRemovalAttemptedAt: 37 } };
+    using db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    db.prepare('INSERT INTO dispatch_state(scope,data) VALUES (?,?)').run(
+      scope,
+      JSON.stringify({ scope, version: 4 }),
+    );
+    db.prepare('INSERT INTO dispatch_records(scope,id,data) VALUES (?,?,?)').run(
+      scope,
+      id,
+      JSON.stringify(record),
+    );
+    const { agent } = bind(root, 'receiver');
+    await agent.install();
+    const row = db.prepare('SELECT owner, kind FROM checkout_claims WHERE path=?').get(path);
+    assert.equal(row?.owner, JSON.stringify([scope, id, 37]));
+    assert.equal(row?.kind, 'remove');
+    await assert.rejects(
+      agent.claimCheckoutPreparation(path, 'contender'),
+      /worktree-custody-pending/,
+    );
+    assert.equal((await agent.install()).status, 'unchanged');
+    assert.deepEqual(
+      db.prepare('SELECT owner, kind FROM checkout_claims WHERE path=?').get(path),
+      row,
+    );
+    assert.equal((await agent.inspect()).status, 'healthy');
+  });
+
   it('should block inspection and install for unknown migrations and checksum mismatches', async () => {
     for (const [owner, chain, filename] of [
       ['agent', 'migrations', 'agents/receiver.sqlite'],
