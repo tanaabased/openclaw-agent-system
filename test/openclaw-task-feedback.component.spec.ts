@@ -7,6 +7,7 @@ import OpenClawDispatchStore from '../agent/tasks/dispatch/openclaw-dispatch-sta
 import { runInNewContext } from 'node:vm';
 import { automationHash } from '../agent/automation-hash.ts';
 import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
+import reconcileOpenClawLifecycle from '../agent/tasks/dispatch/openclaw-assignment-lifecycle.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../agent/discovery-budget.ts';
 import { saveFeedbackCheckpoint as discoveryCheckpoint } from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
 import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
@@ -724,6 +725,7 @@ describe('agent/openclaw task-feedback', () => {
             return client.getRepository(...args);
           },
           getItem: async (owner, name, number) => {
+            await current.journal.exclusive(async () => {}, false, 'assignment-next');
             observedItems.push(number);
             wall += readCost;
             const item = await client.getItem(owner, name, number);
@@ -758,6 +760,37 @@ describe('agent/openclaw task-feedback', () => {
       } finally {
         Date.now = realNow;
       }
+    });
+
+  for (const change of ['record', 'reset'] as const)
+    it(`discards a closed-issue observation after a concurrent ${change}`, async () => {
+      const f = fixtureState;
+      await f.feedbackOwner();
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      const connect = f.service.dependencies.connect;
+      let changed = false;
+      f.service.dependencies.now = () => baseline + 300_000;
+      f.service.dependencies.connect = async (...args) => {
+        const client = await connect(...args);
+        return { ...client, getItem: async (...params) => {
+          const item = await client.getItem(...params);
+          if (change === 'reset') await journal.reset('replacement-generation');
+          else await journal.exclusive(async (state, save) => {
+            state.records[0]!.lifecycleCheckedAt = baseline + 1;
+            await save();
+          }, false, 'assignment-next');
+          changed = true;
+          return { ...item, state: 'closed' };
+        }};
+      };
+      const pass = reconcileOpenClawLifecycle({ service: f.service, manifest: f.manifest,
+        workspace: f.root, authority: {} });
+      if (change === 'reset') await assert.rejects(pass, /notification-reset-stale-operation/);
+      else await pass;
+      assert.ok(changed);
+      const state = await journal.read();
+      assert.ok(!state.records.some(record => record.retirement));
+      if (change === 'record') assert.equal(state.records[0]!.lifecycleCheckedAt, baseline + 1);
     });
 
   it('should inspect one saved feedback owner without provider reads or lifecycle changes', async () => {

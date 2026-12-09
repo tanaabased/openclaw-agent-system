@@ -19,7 +19,9 @@ import observeRetirementSession, {
   retirementObject,
 } from '../retirement/openclaw-retirement-observation.ts';
 import pendingRetirement from '../retirement/pending-retirement.ts';
-import reconcileAssignmentLifecycle from './reconcile-assignment-lifecycle.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { taskAdmission } from '../task-admission.ts';
+import reconcileAssignmentLifecycle, { lifecycleCandidates, observeMembership } from './reconcile-assignment-lifecycle.ts';
 import replyOwnPublications from '../feedback/reply-own-publications.ts';
 import retirementConsumption from '../retirement/retirement-consumption.ts';
 import retirementEffects from '../retirement/retirement-effects.ts';
@@ -136,7 +138,8 @@ export default async function reconcileOpenClawLifecycle(input: {
       observed && { ...observed, idle: observed.idle && record.threadId !== input.activeSessionKey }
     );
   };
-  const reconcile = async (state: OpenClawDispatchState, save: () => Promise<void>) => {
+  type Observed = NonNullable<Parameters<typeof reconcileAssignmentLifecycle<OpenClawDispatchRecord>>[0]['observed']>;
+  const reconcile = async (state: OpenClawDispatchState, save: () => Promise<void>, observed?: Observed) => {
     // older retirements retained patch failures before archive requests had their own receipt.
     const archiveHolds = new Map(
       state.records.flatMap((record) => {
@@ -155,6 +158,7 @@ export default async function reconcileOpenClawLifecycle(input: {
     if (input.targetId && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
       throw new Error('dispatch-retire-target-mismatch');
     await reconcileAssignmentLifecycle({
+      observed,
       workflow: input.reviewOwner ? 'review-request' : 'issue-assignment',
       configuration,
       configurationDiagnostic: cleanupConfigurationDiagnostic(
@@ -675,8 +679,36 @@ export default async function reconcileOpenClawLifecycle(input: {
         retirement: target.retirement,
       };
   };
+  // Scheduled observations do not authorize cleanup. Apply one only to the same
+  // live record; cleanup's final provider and native checks still run under the lock.
+  if (!input.targetId && !input.reviewOwner) {
+    for (const expected of lifecycleCandidates({ records: snapshot.records, now })) {
+      if (input.budget?.exhausted) break;
+      const admission = taskAdmission(expected, current.admitted.records);
+      const copy = structuredClone(expected);
+      let apply: Observed['apply'];
+      try {
+        const reason = admission && await observeMembership({ client, policy: current.policy, budget: input.budget, now }, admission, copy);
+        apply = (live) => {
+          if (copy.assignmentObservation) live.assignmentObservation = copy.assignmentObservation;
+          else delete live.assignmentObservation;
+          return reason;
+        };
+      } catch (error) {
+        apply = () => { throw error; };
+      }
+      await current.journal.exclusive(async (state, save) => {
+        if (state.resetGeneration !== snapshot.resetGeneration)
+          throw new Error('notification-reset-stale-operation');
+        const record = state.records.find((entry) => entry.id === expected.id);
+        if (!record || !isDeepStrictEqual(record, expected)) return;
+        await reconcile(state, save, { record, apply });
+      }, true, 'assignment-lifecycle', authority.signal);
+    }
+    return;
+  }
   return current.journal.exclusive(
-    reconcile,
+    (state, save) => reconcile(state, save),
     true,
     'assignment-lifecycle',
     input.budget?.signal ?? authority.signal,
