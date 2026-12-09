@@ -13,6 +13,7 @@ import {
   type default as OpenClawDispatchContext,
   openClawDispatchFailureCode,
 } from '../dispatch/openclaw-dispatch-context.ts';
+import type OpenClawDispatchStore from '../dispatch/openclaw-dispatch-state.ts';
 import type {
   OpenClawDispatchRecord,
   OpenClawDispatchState,
@@ -26,6 +27,23 @@ export interface OpenClawFeedbackScan {
   before: string;
   feedback: NonNullable<OpenClawDispatchRecord['feedback']>;
 }
+type FeedbackCheckpoint = OpenClawFeedbackScan & { resetGeneration: OpenClawDispatchState['resetGeneration'] };
+
+export async function saveFeedbackCheckpoint(
+  journal: OpenClawDispatchStore,
+  scan: FeedbackCheckpoint,
+  assertCurrent?: () => Promise<void>,
+  signal?: AbortSignal,
+) {
+  await assertCurrent?.();
+  await journal.checkpoint(scan.resetGeneration, (state) => {
+    const owner = state.records.find((record) => record.id === scan.id);
+    if (!owner || feedbackDiscoveryOwner(owner) !== scan.before)
+      throw new Error('discovery-checkpoint-changed');
+    owner.feedback = structuredClone(scan.feedback);
+  }, signal);
+}
+
 export function openClawFeedbackRecords(state: OpenClawDispatchState) {
   return state.records
     .filter(
@@ -50,7 +68,7 @@ export async function scanOpenClawFeedback(input: {
   authority: DispatchAuthority;
   now: number;
   budget?: DiscoveryBudget;
-  checkpoint?(scan: OpenClawFeedbackScan): Promise<void>;
+  checkpoint?(scan: FeedbackCheckpoint): Promise<void>;
 }) {
   const { service, manifest, now } = input;
   const budget = input.budget ?? new DiscoveryBudget(20000, input.authority.signal);
@@ -78,7 +96,7 @@ export async function scanOpenClawFeedback(input: {
     };
     const save = async () => {
       if (!input.checkpoint) return;
-      await input.checkpoint({ id: record.id, before, feedback });
+      await input.checkpoint({ id: record.id, before, feedback, resetGeneration: input.state.resetGeneration });
       record.feedback = structuredClone(feedback);
       before = feedbackDiscoveryOwner(record);
     };

@@ -20,7 +20,7 @@ import {
 import assessmentMaterial from '../assessment/assessment-material.ts';
 import renderNativeAssessment, { renderBoundAssessment } from '../assessment/assessment-render.ts';
 import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
-import discoveryCheckpoint from '../../discovery-checkpoint.ts';
+import { saveFeedbackCheckpoint } from '../feedback/openclaw-feedback-scan.ts';
 import discoveryNotice from '../../discovery-notice.ts';
 import dispatchInspection, { dispatchInspectionSummary } from './dispatch-inspection.ts';
 import {
@@ -899,7 +899,7 @@ export default class OpenClawDispatch {
           sourceThreadId,
           authority,
           now: (this.dependencies.now ?? Date.now)(),
-          checkpoint: (scan) => discoveryCheckpoint(current.journal, scan, authority.assertCurrent),
+          checkpoint: (scan) => saveFeedbackCheckpoint(current.journal, scan, authority.assertCurrent, authority.signal),
         })
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {

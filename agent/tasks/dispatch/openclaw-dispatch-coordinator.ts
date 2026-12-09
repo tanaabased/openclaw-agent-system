@@ -1,7 +1,3 @@
-import {
-  PrivateStateFileLockBusyError,
-  type PrivateStateContention,
-} from '../../../core/private-state-file-lock.ts';
 import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +13,7 @@ import { assignmentClaimRoute } from './assignment-claim-source.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { announcementRecoveryAction } from '../delivery/delivery-announcement-recovery.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
-import discoveryCheckpoint from '../../discovery-checkpoint.ts';
+import { saveFeedbackCheckpoint } from '../feedback/openclaw-feedback-scan.ts';
 import dispatchContext from './dispatch-context.ts';
 import pendingAssignments, { issueKey } from './dispatch-pending.ts';
 import { dispatchRetryDue, scheduleDispatchRetry } from './dispatch-retry.ts';
@@ -66,16 +62,6 @@ import taskPullRequest from '../delivery/task-pull-request.ts';
 import workflowFailure from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
-// A busy zero-wait delivery checkpoint can resume from durable state on the next poll.
-function discoveryContention(error: unknown) {
-  if (
-    error instanceof PrivateStateFileLockBusyError &&
-    error.contention?.category === 'dispatch' &&
-    error.contention.operation === 'delivery-checkpoint'
-  )
-    return error.contention;
-  throw error;
-}
 function source(intake: IntakeRecord) {
   return managedTargetUrl(intake);
 }
@@ -220,8 +206,6 @@ export default class OpenClawDispatchCoordinator {
     );
     const issues = state.records.filter(hasIssueTarget(current.admitted.records));
     const issueState = { ...state, records: issues };
-    let contention: PrivateStateContention | undefined;
-    const deferred = new Error('discovery-checkpoint-deferred');
     let scans: OpenClawFeedbackScan[] = [];
     if (openClawFeedbackRecords(issueState).length) {
       const sourceThreadId = await budget.read('coordinator-binding', () =>
@@ -240,17 +224,8 @@ export default class OpenClawDispatchCoordinator {
         authority: { signal: budget.signal },
         budget,
         now: (this.context.dependencies.now ?? Date.now)(),
-        checkpoint: async (scan) => {
-          try {
-            await discoveryCheckpoint(current.journal, scan, undefined, false);
-          } catch (error) {
-            contention = discoveryContention(error);
-            throw deferred;
-          }
-        },
-      }).catch((error: unknown) => {
-        if (error !== deferred) throw error;
-        return [];
+        // Persist bounded scan progress even after the provider read deadline expires.
+        checkpoint: (scan) => saveFeedbackCheckpoint(current.journal, scan),
       });
     }
     applyOpenClawFeedbackScans(state.records, scans);
@@ -267,8 +242,7 @@ export default class OpenClawDispatchCoordinator {
           Object.keys(r.feedback?.discovery ?? {}).length > 0,
       ),
     );
-    if (!contention) {
-      state.discoveryProgress = await current.journal.saveDiscovery({
+    state.discoveryProgress = await current.journal.saveDiscovery({
         scope: reporting.dispatchState.scope,
         resetGeneration: reporting.dispatchState.resetGeneration,
         revision: reporting.dispatchState.discoveryRevision,
@@ -279,9 +253,7 @@ export default class OpenClawDispatchCoordinator {
           feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
         },
       });
-    }
-    if (contention) signal?.throwIfAborted();
-    const more = !!contention || !!state.discoveryProgress?.pending;
+    const more = !!state.discoveryProgress?.pending;
     const feedbackPending = issues.some(
       (record) =>
         !record.reset &&
@@ -342,14 +314,10 @@ export default class OpenClawDispatchCoordinator {
       status: 'ready' as const,
       ...(diagnostic || code || more
         ? {
-            diagnostic: {
-              ...(diagnostic ?? {
-                phase: budget.operation,
-                elapsedMs: Math.max(0, budget.clock() - startedAt),
-                reason:
-                  code ?? (contention ? 'discovery-checkpoint-deferred' : 'discovery-incomplete'),
-              }),
-              ...(contention && { contention, waitLimitMs: 0 }),
+            diagnostic: diagnostic ?? {
+              phase: budget.operation,
+              elapsedMs: Math.max(0, budget.clock() - startedAt),
+              reason: code ?? 'discovery-incomplete',
             },
           }
         : {}),

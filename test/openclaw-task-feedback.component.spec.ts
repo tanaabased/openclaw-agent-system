@@ -8,7 +8,8 @@ import { runInNewContext } from 'node:vm';
 import { automationHash } from '../agent/automation-hash.ts';
 import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../agent/discovery-budget.ts';
-import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
+import { saveFeedbackCheckpoint as discoveryCheckpoint } from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
+import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import openClawConditionCheck from '../agent/openclaw-condition-check.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import { pendingRecoveryFeedback } from '../agent/tasks/dispatch/issue-task-recovery.ts';
@@ -859,64 +860,33 @@ describe('agent/openclaw task-feedback', () => {
     }
   });
 
-  it('should resume a contended delivery checkpoint without repeating feedback', async () => {
+  it('saves feedback under an unrelated lock and rejects a stale owner or reset', async () => {
     const f = fixtureState;
-    const { journal } = await f.service.scope(f.manifest, f.root);
     await f.feedbackOwner(true, false);
+    const { journal } = await f.service.scope(f.manifest, f.root);
     const before = await journal.read();
-    const sends = f.sends().length;
-    const exclusive = OpenClawDispatchStore.prototype.exclusive;
-    const collide: typeof exclusive = async function (
-      this: OpenClawDispatchStore,
-      run,
-      wait,
-      op,
-      signal,
-    ) {
-      if (wait !== false || op !== 'delivery-checkpoint')
-        return exclusive.bind(this)(run, wait, op, signal);
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const holder = journal.exclusive(
-        async () => {
-          entered.resolve();
-          await release.promise;
-        },
-        true,
-        'assignment-lifecycle',
-      );
-      try {
-        await Promise.race([entered.promise, holder]);
-        return await exclusive.bind(this)(run, wait, op, signal);
-      } finally {
-        release.resolve();
-        await holder;
-      }
-    };
-    const intercept = mock.method(OpenClawDispatchStore.prototype, 'exclusive', collide);
-    const check = () => f.service.check(f.manifest, f.root);
-    let partial;
-    try {
-      partial = await check();
-    } finally {
-      intercept.mock.restore();
-    }
-    assert.equal(partial.more, true);
-    assert.equal(partial.code, undefined);
-    assert.equal(partial.diagnostic?.contention?.operation, 'delivery-checkpoint');
-    assert.equal(
-      partial.diagnostic?.contention?.holderOperation,
-      'assignment-lifecycle',
-    );
-    assert.ok(partial.diagnostic!.contention!.waitedMs >= 0);
-    assert.equal(partial.diagnostic?.waitLimitMs, 0);
+    const owner = before.records[0]!;
+    const scan = { id: owner.id, before: feedbackDiscoveryOwner(owner),
+      feedback: { ...owner.feedback!, scannedTime: baseline }, resetGeneration: before.resetGeneration };
+    await journal.exclusive(async () => {
+      await discoveryCheckpoint(journal, scan, () => journal.transaction(async (state, commit) => {
+        state.discoveryCheckedAt = baseline + 1;
+        await commit();
+      }));
+    });
     const saved = await journal.read();
-    assert.equal(saved.discoveryCheckedAt, before.discoveryCheckedAt);
-    assert.equal(f.sends().length, sends);
-    assert.deepEqual(saved.records[0]?.feedback, before.records[0]?.feedback);
-    await check();
-    assert.ok((await journal.read()).discoveryCheckedAt);
-    assert.equal((await f.record()).feedback?.events.length, 1);
+    assert.equal(saved.discoveryCheckedAt, baseline + 1);
+    assert.deepEqual(saved.records[0]!.feedback, scan.feedback);
+    await assert.rejects(discoveryCheckpoint(journal, scan), /discovery-checkpoint-changed/);
+    await journal.reset('new-generation');
+    await assert.rejects(discoveryCheckpoint(journal, scan), /notification-reset-stale-operation/);
+  });
+
+  it('delivers feedback once after checkpointing across repeated polls', async () => {
+    const f = fixtureState;
+    await f.feedbackOwner(true, false);
+    const sends = f.sends().length;
+    await f.service.check(f.manifest, f.root);
     for (let pass = 0; pass < 2; pass++) {
       f.coordinator.runId = 'after-contention-' + pass;
       await f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
