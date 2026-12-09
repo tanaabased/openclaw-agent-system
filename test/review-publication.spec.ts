@@ -13,6 +13,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
   const f = intakeFixture();
   const pr = fixturePullRequest(f);
   pr.draft = false;
+  const reviewedBase = pr.baseRef;
   const draft: ReviewDraft = {
     event,
     body: 'Reviewed the current change.',
@@ -48,6 +49,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
         },
         publicationId: 'first-review',
         head: '1'.repeat(40),
+        baseRef: reviewedBase,
         draft,
       },
       {
@@ -180,6 +182,9 @@ describe('channels/github/publication/formal review', () => {
       },
       (f: ReturnType<typeof fixture>) => {
         f.pr.headSha = '2'.repeat(40);
+      },
+      (f: ReturnType<typeof fixture>) => {
+        f.pr.baseRef = 'main';
       },
       (f: ReturnType<typeof fixture>) => {
         f.pr.author = account;

@@ -371,6 +371,17 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(records[0]?.reviewPublication?.receipt?.databaseId, 81);
   });
 
+  it('should approve the reviewed revision after CI reruns successfully', async () => {
+    await start();
+    const thread = 'issue-thread';
+    assert.equal((await call('context', {}, thread)).status, 'verified');
+    ci = { ...ci, state: 'settled', passing: true, changeFingerprint: 'successful-rerun' };
+    const draft = { event: 'APPROVE', body: 'Reviewed the unchanged revision.', comments: [] };
+    assert.equal((await call('publish', { draft }, thread)).status, 'published');
+    assert.equal(writes, 1);
+    assert.equal(reviews[0]?.commitId, ci.head);
+  });
+
   it('should distinguish a retained validation failure from an unconfirmed provider write', async () => {
     await start();
     const thread = 'issue-thread';

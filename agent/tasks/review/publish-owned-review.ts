@@ -64,6 +64,7 @@ export default async function publishOwnedReview(
           number: admission.issue.number,
         },
         head: publication.head,
+        baseRef: admission.baseRef,
         draft: publication.draft,
         publicationId: publication.turnId
           ? automationHash([owned.id, publication.turnId])
@@ -80,10 +81,10 @@ export default async function publishOwnedReview(
             throw new Error('review-publication-not-ready');
           if (
             !publication.attempted &&
-            owned.reviewObservation !== live.fingerprint &&
-            !live.legacyFingerprints?.includes(owned.reviewObservation ?? '')
+            (live.item.pullRequest?.headSha !== publication.head ||
+              live.item.pullRequest?.baseRef !== admission.baseRef)
           )
-            throw new Error('review-publication-evidence-changed');
+            throw new Error('review-publication-revision-changed');
           return { authorized: true };
         },
         beforeCreate: async () => {

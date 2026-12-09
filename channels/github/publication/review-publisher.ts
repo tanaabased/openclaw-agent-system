@@ -29,6 +29,7 @@ export default function reviewPublisher(
   input: {
     item: GitHubNotificationPublicationItem;
     head: string;
+    baseRef: string;
     draft: ReviewDraft;
     publicationId: string;
   },
@@ -91,7 +92,8 @@ export default function reviewPublisher(
         item.state !== 'open' ||
         item.pullRequest.merged ||
         item.pullRequest.draft ||
-        item.pullRequest.headSha !== input.head
+        item.pullRequest.headSha !== input.head ||
+        item.pullRequest.baseRef !== input.baseRef
       )
         throw new Error('review-publication-revision-changed');
       if (item.pullRequest.author?.nodeId === client.identity.nodeId)
