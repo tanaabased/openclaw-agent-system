@@ -94,6 +94,7 @@ export const assignmentClaimSchema = Type.Object(
     cleanupPending: Type.Optional(Type.Boolean()),
     cleaned: Type.Optional(Type.Boolean()),
     nativeReceipt: Type.Optional(text),
+    acceptanceEditPending: Type.Optional(Type.Literal(true)),
     recovery: Type.Optional(
       Type.Object(
         { id: text, predecessorReceipt: text, successorReceipt: Type.Optional(text) },
@@ -157,6 +158,19 @@ export default class AssignmentClaimStore {
       };
       if (!previous) await save();
       return operation(state, save, lock.signal);
+    });
+  }
+
+  /** SQLite compares the installation identity and each changed claim on every save. */
+  async acceptance<T>(run: (state: AssignmentClaimState, save: () => Promise<void>) => Promise<T>) {
+    const state = await this.read();
+    if (!state) throw new Error('claim-owner-required');
+    let previous = structuredClone(state);
+    return run(state, async () => {
+      if (!Value.Check(schema, state) || Buffer.byteLength(JSON.stringify(state)) > maximumBytes)
+        throw new Error('assignment-claim-state-invalid');
+      await this.persistence.save(state, previous);
+      previous = structuredClone(state);
     });
   }
 

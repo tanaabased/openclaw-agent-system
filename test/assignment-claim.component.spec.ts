@@ -536,6 +536,32 @@ describe('agent/assignment-claim', () => {
     assert.throws(() => stores[0]!.rename('bad<!--name'), /instance-name-invalid/u);
   });
 
+  it('allows another claim while an acceptance edit is pending but fences its chat and identity', async () => {
+    await pass(0, 'first');
+    await pass(0, 'second');
+    const peer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    const identity = await peer.identity();
+    const update = client.update.bind(client);
+    let edits = 0;
+    client.update = async (...args) => {
+      edits++;
+      await assert.rejects(acceptAssignmentClaim({
+        store: peer, client, source, nativeReceipt: 'other-chat',
+      }), /claim-native-receipt-conflict/);
+      await assert.rejects(acceptAssignmentClaim({
+        store: peer, client, source, nativeReceipt: 'same-chat',
+      }), /claim-acceptance-unconfirmed/);
+      await assert.rejects(peer.rotate(identity.instanceId), /claim-acceptance-unconfirmed/);
+      const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
+      await claimManualAssignment({ store: peer, client, source: other, requestId: 'independent' });
+      assert.ok((await peer.read())!.claims[assignmentClaimKey(other)]?.commentId);
+      await update(...args);
+    };
+    await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'same-chat' });
+    assert.equal(edits, 1);
+    await peer.rotate(identity.instanceId);
+  });
+
   it('reconciles a lost acceptance reply only for the original chat without a second edit', async () => {
     await pass(0, 'first');
     await pass(0, 'second');

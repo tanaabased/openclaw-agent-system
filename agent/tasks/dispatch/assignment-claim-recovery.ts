@@ -32,6 +32,7 @@ export default async function recoverAssignmentClaim(input: {
       ({ comment }) => comment,
     );
     const record = state.claims[assignmentClaimKey(input.source)];
+    if (record?.acceptanceEditPending) throw new Error('claim-acceptance-unconfirmed');
     if (!record && !claims.length) return undefined;
     const winner = claims[0];
     if (

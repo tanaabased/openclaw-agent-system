@@ -11,7 +11,7 @@ import type {
 } from './assignment-claim-store.ts';
 import type { RepositoryScopeDecision } from '../../../channels/github/repository-scope.ts';
 
-export type ClaimStore = Pick<AssignmentClaimStore, 'exclusive' | 'inspect' | 'assertUnclaimed'>;
+export type ClaimStore = Pick<AssignmentClaimStore, 'exclusive' | 'inspect' | 'assertUnclaimed' | 'acceptance'>;
 
 /** reject new participation before a workflow reserves capacity or selects work. */
 export async function claimRouteEligibility(
@@ -309,7 +309,7 @@ export async function acceptAssignmentClaim(input: {
   assertReserved?: () => Promise<void>;
 }) {
   if (!input.nativeReceipt) throw new Error('claim-native-receipt-required');
-  return input.store.exclusive(async (state, save, signal) => {
+  return input.store.acceptance(async (state, save) => {
     const record = state.claims[assignmentClaimKey(input.source)];
     if (
       !record ||
@@ -343,8 +343,17 @@ export async function acceptAssignmentClaim(input: {
     )
       throw new Error('claim-comment-changed');
     const body = claimBody(metadata, state.displayName, true);
-    signal.throwIfAborted();
-    if (current.body !== body)
+    if (current.body !== body) {
+      // Only the worker which commits this transition may issue the edit.
+      if (record.acceptanceEditPending) throw new Error('claim-acceptance-unconfirmed');
+      await input.assertReserved?.();
+      record.acceptanceEditPending = true;
+      await save();
       await input.client.update(input.source, current.databaseId, current.body, body);
+    }
+    if (record.acceptanceEditPending) {
+      delete record.acceptanceEditPending;
+      await save();
+    }
   });
 }
