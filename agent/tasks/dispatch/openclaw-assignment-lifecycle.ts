@@ -21,7 +21,10 @@ import observeRetirementSession, {
 import pendingRetirement from '../retirement/pending-retirement.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { taskAdmission } from '../task-admission.ts';
-import reconcileAssignmentLifecycle, { lifecycleCandidates, observeMembership } from './reconcile-assignment-lifecycle.ts';
+import reconcileAssignmentLifecycle, {
+  lifecycleCandidates,
+  observeMembership,
+} from './reconcile-assignment-lifecycle.ts';
 import replyOwnPublications from '../feedback/reply-own-publications.ts';
 import retirementConsumption from '../retirement/retirement-consumption.ts';
 import retirementEffects from '../retirement/retirement-effects.ts';
@@ -138,8 +141,33 @@ export default async function reconcileOpenClawLifecycle(input: {
       observed && { ...observed, idle: observed.idle && record.threadId !== input.activeSessionKey }
     );
   };
-  type Observed = NonNullable<Parameters<typeof reconcileAssignmentLifecycle<OpenClawDispatchRecord>>[0]['observed']>;
-  const reconcile = async (state: OpenClawDispatchState, save: () => Promise<void>, observed?: Observed) => {
+  type Observed = NonNullable<
+    Parameters<typeof reconcileAssignmentLifecycle<OpenClawDispatchRecord>>[0]['observed']
+  >;
+  type ArchiveTarget = { key: string; sessionId: string; revision?: string; child: boolean };
+  const archiveTarget = (
+    key: string,
+    row: Record<string, unknown>,
+    child: boolean,
+  ): ArchiveTarget => ({
+    key,
+    sessionId: String(row.sessionId),
+    child,
+    ...(typeof row.lifecycleRevision === 'string' ? { revision: row.lifecycleRevision } : {}),
+  });
+  const patchArchive = (request: DispatchRequest, target: ArchiveTarget) =>
+    request('sessions.patch', {
+      key: target.key,
+      expectedSessionId: target.sessionId,
+      ...(target.revision !== undefined ? { expectedLifecycleRevision: target.revision } : {}),
+      archived: true,
+    });
+  const reconcile = async (
+    state: OpenClawDispatchState,
+    save: () => Promise<void>,
+    observed?: Observed,
+    deferArchive?: (target: ArchiveTarget) => void,
+  ) => {
     // older retirements retained patch failures before archive requests had their own receipt.
     const archiveHolds = new Map(
       state.records.flatMap((record) => {
@@ -525,17 +553,15 @@ export default async function reconcileOpenClawLifecycle(input: {
             if (attempted && attempted.sessionId !== child.sessionId)
               throw new Error('retirement-session-identity-changed');
             if (child.archived !== true && !child.archivedAt && !attempted) {
+              const target = archiveTarget(key, child, true);
+              if (deferArchive) {
+                deferArchive(target);
+                return { archived: false, worktreeRemoved: false };
+              }
               requests[key] = { at: now, sessionId: String(child.sessionId) };
               await save();
               try {
-                await request('sessions.patch', {
-                  key,
-                  expectedSessionId: child.sessionId,
-                  ...(typeof child.lifecycleRevision === 'string'
-                    ? { expectedLifecycleRevision: child.lifecycleRevision }
-                    : {}),
-                  archived: true,
-                });
+                await patchArchive(request, target);
               } catch (error) {
                 requests[key]!.code = workflowFailure(error, 'retirement-archive-unverified').code;
                 await save();
@@ -571,17 +597,15 @@ export default async function reconcileOpenClawLifecycle(input: {
             )
               throw new Error('retirement-session-identity-changed');
             if (!observed.archived && !retirement.archiveRequest) {
+              const target = archiveTarget(String(observed.row.key), observed.row, false);
+              if (deferArchive) {
+                deferArchive(target);
+                return { archived: false, worktreeRemoved: false };
+              }
               retirement.archiveRequest = { at: now, sessionId: String(observed.row.sessionId) };
               await save();
               try {
-                await request('sessions.patch', {
-                  key: observed.row.key,
-                  expectedSessionId: observed.row.sessionId,
-                  ...(typeof observed.row.lifecycleRevision === 'string'
-                    ? { expectedLifecycleRevision: observed.row.lifecycleRevision }
-                    : {}),
-                  archived: true,
-                });
+                await patchArchive(request, target);
               } catch (error) {
                 retirement.archiveRequest.code = workflowFailure(
                   error,
@@ -682,28 +706,123 @@ export default async function reconcileOpenClawLifecycle(input: {
   // Scheduled observations do not authorize cleanup. Apply one only to the same
   // live record; cleanup's final provider and native checks still run under the lock.
   if (!input.targetId && !input.reviewOwner) {
-    for (const expected of lifecycleCandidates({ records: snapshot.records, now })) {
+    for (const candidate of lifecycleCandidates({ records: snapshot.records, now })) {
       if (input.budget?.exhausted) break;
-      const admission = taskAdmission(expected, current.admitted.records);
-      const copy = structuredClone(expected);
-      let apply: Observed['apply'];
-      try {
-        const reason = admission && await observeMembership({ client, policy: current.policy, budget: input.budget, now }, admission, copy);
-        apply = (live) => {
-          if (copy.assignmentObservation) live.assignmentObservation = copy.assignmentObservation;
-          else delete live.assignmentObservation;
-          return reason;
+      let expected = candidate;
+      // Each iteration can submit only one previously unattempted archive. Re-enter
+      // locked cleanup with fresh membership/custody before touching another resource.
+      while (!input.budget?.exhausted) {
+        const admission = taskAdmission(expected, current.admitted.records);
+        const copy = structuredClone(expected);
+        let apply: Observed['apply'];
+        try {
+          const reason =
+            admission &&
+            (await observeMembership(
+              { client, policy: current.policy, budget: input.budget, now },
+              admission,
+              copy,
+            ));
+          apply = (live) => {
+            if (copy.assignmentObservation) live.assignmentObservation = copy.assignmentObservation;
+            else delete live.assignmentObservation;
+            return reason;
+          };
+        } catch (error) {
+          apply = () => {
+            throw error;
+          };
+        }
+        const intent = await current.journal.exclusive(
+          async (state, save) => {
+            if (state.resetGeneration !== snapshot.resetGeneration)
+              throw new Error('notification-reset-stale-operation');
+            const record = state.records.find((entry) => entry.id === expected.id);
+            if (!record || !isDeepStrictEqual(record, expected)) return;
+            let target: ArchiveTarget | undefined;
+            await reconcile(state, save, { record, apply }, (value) => {
+              target = value;
+            });
+            // Compare the persisted JSON form (optional undefined fields are not stored).
+            return (
+              target && {
+                target,
+                record: JSON.parse(JSON.stringify(record)) as OpenClawDispatchRecord,
+              }
+            );
+          },
+          true,
+          'assignment-lifecycle',
+          authority.signal,
+        );
+        if (!intent) break;
+        const { target } = intent;
+        const generation = snapshot.resetGeneration;
+        const receipt: { at: number; sessionId: string; code?: string } = {
+          at: now,
+          sessionId: target.sessionId,
         };
-      } catch (error) {
-        apply = () => { throw error; };
+        const claimed = await service.dependencies.credential.use(authority, async (request) => {
+          await fresh();
+          input.budget?.check();
+          const won = await current.journal.checkpoint(
+            generation,
+            (state) => {
+              const live = state.records.find((entry) => entry.id === expected.id);
+              if (
+                !live?.retirement ||
+                !isDeepStrictEqual(live, intent.record) ||
+                state.records.some(
+                  (peer) =>
+                    peer.id !== live.id &&
+                    (peer.threadId === target.key ||
+                      peer.request?.key === target.key ||
+                      (live.worktree && peer.worktree === live.worktree)),
+                )
+              )
+                return false;
+              if (target.child) (live.retirement.childArchiveRequests ??= {})[target.key] = receipt;
+              else live.retirement.archiveRequest = receipt;
+              return true;
+            },
+            authority.signal,
+          );
+          if (!won) return;
+          try {
+            await patchArchive(request, target);
+          } catch (error) {
+            receipt.code = workflowFailure(error, 'retirement-archive-unverified').code;
+          }
+          return current.journal.checkpoint(
+            generation,
+            (state) => {
+              const live = state.records.find((entry) => entry.id === expected.id);
+              const saved = target.child
+                ? live?.retirement?.childArchiveRequests?.[target.key]
+                : live?.retirement?.archiveRequest;
+              if (
+                !live ||
+                !saved ||
+                saved.sessionId !== receipt.sessionId ||
+                saved.at !== receipt.at
+              )
+                return;
+              if (receipt.code) saved.code ??= receipt.code;
+              if (
+                live.reset ||
+                live.supersededBy ||
+                live.threadId !== intent.record.threadId ||
+                live.sessionCreation?.sessionId !== intent.record.sessionCreation?.sessionId
+              )
+                return;
+              return structuredClone(live);
+            },
+            authority.signal,
+          );
+        });
+        if (!claimed) break;
+        expected = claimed;
       }
-      await current.journal.exclusive(async (state, save) => {
-        if (state.resetGeneration !== snapshot.resetGeneration)
-          throw new Error('notification-reset-stale-operation');
-        const record = state.records.find((entry) => entry.id === expected.id);
-        if (!record || !isDeepStrictEqual(record, expected)) return;
-        await reconcile(state, save, { record, apply });
-      }, true, 'assignment-lifecycle', authority.signal);
     }
     return;
   }

@@ -160,7 +160,7 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(pending.retirement?.reason, 'issue-closed');
     assert.equal(pending.sourceThreadId, closed.sourceThreadId);
     assert.ok(pending);
-    assert.deepEqual(effects, []);
+    assert.equal(effects.length, 0);
     fixtureState.service.dependencies.now = () => pending.retirement!.eligibleAt;
     await fixtureState.service.run(
       fixtureState.manifest,
@@ -168,10 +168,11 @@ describe('agent/openclaw task-retirement', () => {
       { ...replacement, runId: 'cleanup' },
       { action: 'next' },
     );
-    assert.deepEqual(effects, [
-      ['verify', closed.worktree!],
-      ['remove', closed.worktree!],
-    ]);
+    assert.deepEqual(
+      effects.filter(([action]) => action === 'remove'),
+      [['remove', closed.worktree!]],
+    );
+    assert.deepEqual(effects[0], ['verify', closed.worktree!]);
     assert.equal(fixtureState.sessions.get(closed.threadId!)!.archived, true);
     assert.equal(await fixtureState.record(closed.threadId), undefined);
     await assert.rejects(stat(closed.worktree!), { code: 'ENOENT' });
@@ -188,13 +189,14 @@ describe('agent/openclaw task-retirement', () => {
         .map(({ params }) => params.key),
       [closed.threadId],
     );
+    const afterCleanup = effects.length;
     await fixtureState.service.run(
       fixtureState.manifest,
       fixtureState.root,
       { ...replacement, runId: 'again' },
       { action: 'next' },
     );
-    assert.equal(effects.length, 2);
+    assert.equal(effects.length, afterCleanup);
   });
 
   for (const protection of ['none', 'running', 'pinned', 'dirty', 'invalid-config'] as const) {
@@ -512,6 +514,66 @@ describe('agent/openclaw task-retirement', () => {
       const after = await fixtureState.record();
       assert.equal(after, undefined);
       assert.equal(removed, true);
+    });
+  }
+
+  for (const replace of [false, true]) {
+    it(`should allow overlapping cleanup without archiving twice or following a replacement (replace=${replace})`, async () => {
+      await fixtureState.prepare(await fixtureState.next());
+      fixtureState.fixture.item.state = 'closed';
+      fixtureState.service.dependencies.worktrees.cleanupGitHub = async (input) => ({
+        ...input.worktree,
+        repositoryId: 'github-10',
+        workId: 'issue-20',
+        status: input.verifyOnly ? 'preserved' : 'removed',
+      });
+      const poll = (runId: string) =>
+        fixtureState.service.run(
+          fixtureState.manifest,
+          fixtureState.root,
+          { ...fixtureState.coordinator, runId },
+          { action: 'next' },
+        );
+      await poll('closed');
+      const before = await fixtureState.record();
+      const deadline = before.retirement!.eligibleAt;
+      fixtureState.service.dependencies.now = () => deadline;
+      const { journal } = await fixtureState.service.scope(
+        fixtureState.manifest,
+        fixtureState.root,
+      );
+      const use = fixtureState.service.dependencies.credential.use;
+      let patches = 0;
+      let advanced = false;
+      fixtureState.service.dependencies.credential.use = (authority, callback) =>
+        use(authority, (request) =>
+          callback(async (method, params) => {
+            if (method === 'sessions.patch' && params.archived) {
+              if (++patches !== 1) throw new Error('duplicate-archive-attempt');
+              await journal.exclusive(
+                async (state, save) => {
+                  state.discoveryCheckedAt = deadline + 1;
+                  await save();
+                },
+                false,
+                'assignment-next',
+              );
+              fixtureState.service.dependencies.now = () => deadline + 60_001;
+              await poll('competitor');
+              advanced = true;
+              if (replace) fixtureState.session!.sessionId = 'replacement';
+            }
+            return request(method, params);
+          }),
+        );
+      await poll('archive');
+      assert.ok(advanced);
+      assert.equal(patches, 1);
+      assert.equal(Boolean(fixtureState.session!.archived), !replace);
+      if (replace) {
+        assert.ok(await fixtureState.record());
+        assert.ok((await stat(before.worktree!)).isDirectory());
+      }
     });
   }
 
