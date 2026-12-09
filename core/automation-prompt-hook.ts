@@ -4,6 +4,7 @@ import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 
 import { AutomationVerificationError } from '../agent/automations/automation-errors.ts';
+import workflowNotice from '../agent/workflow-notice.ts';
 import { configuredRuntime } from '../agent/models/model-configuration-plan.ts';
 import type { AutomationLifecycleRun } from '../agent/automations/automation-lifecycle-authority.ts';
 
@@ -53,7 +54,7 @@ export default function registerAutomationPromptHooks(
 ): void {
   const prepared = new Map<
     string,
-    { run: Context; ready: boolean; projected: boolean; prompt?: string }
+    { run: Context; ready: boolean; projected: boolean; prompt?: string; refusal?: string }
   >();
   const selected = async (context: Context) => {
     if (context.trigger !== 'cron') return false;
@@ -113,7 +114,9 @@ export default function registerAutomationPromptHooks(
     else api.logger.debug?.(message);
   };
 
-  const stopped = (context: Context, code?: string) => {
+  const genericRefusal =
+    'Scheduled automation stopped (automation-prompt-load-blocked): its job binding or instructions could not be verified. Check automation configuration and synchronize it before retrying.';
+  const stopped = (context: Context, refusal = genericRefusal) => {
     try {
       if (context.agentId && context.modelProviderId && context.modelId) {
         const runtime = configuredRuntime(readConfig(), context.agentId, {
@@ -132,10 +135,7 @@ export default function registerAutomationPromptHooks(
       reason: 'automation-prompt-load-blocked',
       reply: {
         isError: true,
-        text:
-          code === 'automation-declaration-removed'
-            ? '> ## ❌ AUTOMATION DID NOT START\n>\n> This automation is no longer declared in agent configuration. Run Agent System Install to reconcile saved automations.'
-            : 'Scheduled automation stopped (automation-prompt-load-blocked): its job binding or instructions could not be verified. Check automation configuration and synchronize it before retrying.',
+        text: refusal,
       },
     };
   };
@@ -146,7 +146,9 @@ export default function registerAutomationPromptHooks(
       const prior = context.runId ? prepared.get(context.runId) : undefined;
       if (prior) {
         trace('before_agent_reply', 'reuse', context);
-        return prior.ready && matches(prior.run, context) ? undefined : stopped(context);
+        return prior.ready && matches(prior.run, context)
+          ? undefined
+          : stopped(context, matches(prior.run, context) ? prior.refusal : undefined);
       }
       if (context.trigger !== 'cron') {
         trace('before_agent_reply', 'skip', context, 'not-cron');
@@ -157,6 +159,7 @@ export default function registerAutomationPromptHooks(
         ready: false,
         projected: false,
         prompt: undefined as string | undefined,
+        refusal: undefined as string | undefined,
       };
       if (context.runId) prepared.set(context.runId, entry);
       let phase = 'selection';
@@ -186,7 +189,23 @@ export default function registerAutomationPromptHooks(
           phase,
           check: error instanceof AutomationVerificationError ? error.check : undefined,
         });
-        return stopped(context, reason);
+        if (
+          error instanceof AutomationVerificationError &&
+          error.check === 'declaration-hash-mismatch' &&
+          error.automationId &&
+          ['github-issue-assignment', 'github-review-request', 'github-issue-pickup'].includes(
+            error.automationId,
+          )
+        )
+          entry.refusal = workflowNotice({
+            event: 'failure',
+            changed: true,
+            code: 'intake-automation-update-required',
+          }).message;
+        else if (reason === 'automation-declaration-removed')
+          entry.refusal =
+            '> ## ❌ AUTOMATION DID NOT START\n>\n> This automation is no longer declared in agent configuration. Run Agent System Install to reconcile saved automations.';
+        return stopped(context, entry.refusal);
       }
     },
     { eligibleTriggers: ['cron'] },
@@ -224,8 +243,7 @@ export default function registerAutomationPromptHooks(
     return {
       outcome: 'block',
       reason: 'automation-prompt-load-blocked',
-      message:
-        'Scheduled automation stopped (automation-prompt-load-blocked): its job binding or instructions could not be verified. Check automation configuration and synchronize it before retrying.',
+      message: (entry && matches(entry.run, context, true) && entry.refusal) || genericRefusal,
     };
   });
   api.on('agent_end', (_event, context) => {

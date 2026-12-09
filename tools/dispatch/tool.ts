@@ -335,14 +335,23 @@ export default function createDispatchTool(input: {
                     ...workflowFailure(error, openClawDispatchFailureCode(error), 'dispatch'),
                     code: openClawDispatchFailureCode(error),
                   };
+                  const scope = workflowFailureScope('openclaw', 'dispatch', params);
+                  const diagnostic = failure.failureDiagnostic;
                   return {
                     status: dispatchFailurePhase({}, failure.code, error),
                     ...failure,
-                    ...workflowFailureScope('openclaw', 'dispatch', params),
+                    ...scope,
                     notice: workflowNotice({
                       event: 'failure',
                       changed: true,
                       ...failure,
+                      ...(failure.code === 'dispatch-operation-failed' && diagnostic && {
+                        facts: [{
+                          label: 'Dispatch diagnostic',
+                          value: [scope.operation, diagnostic.step, diagnostic.category, diagnostic.code]
+                            .filter(Boolean).join(' · '),
+                        }],
+                      }),
                       ...(params.action === 'review' &&
                         params.operation === 'scan' && { scan: 'Review requests' }),
                     }),

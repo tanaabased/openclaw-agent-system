@@ -474,6 +474,8 @@ describe('tools/dispatch/tool', () => {
       >;
       assert.ok(notice);
       assert.equal(typeof presentationInstructions, 'string');
+      if (code === 'dispatch-operation-failed')
+        assert.match((notice as { message: string }).message, /dispatch:next · dispatch · error/);
       if (code === 'implementation-material-stale')
         assert.match(
           String((recovery as { instruction: string }).instruction),
