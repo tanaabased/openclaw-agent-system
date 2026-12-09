@@ -114,6 +114,8 @@ export default function createDispatchTool(input: {
     feedbackConnect: input.feedbackConnect,
     retirementDelivery: input.retirementDelivery,
     assessmentGit: input.assessmentGit,
+    deliveryTrace: (call, operation, event) =>
+      api.logger?.debug?.(`code=dispatch-delivery-timing ${JSON.stringify({call,operation,...event})}`),
     discoveryTrace: (event) =>
       api.logger?.debug?.(`code=dispatch-discovery ${JSON.stringify(event)}`),
     reviewBaseline: (manifest, workspace, login) =>

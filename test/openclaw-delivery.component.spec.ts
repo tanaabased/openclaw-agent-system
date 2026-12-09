@@ -324,6 +324,19 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
+  it('should trace publication stages without a failing diagnostic sink interrupting the write', async () => {
+    const events: string[] = [];
+    input.trace = ({ stage, status }) => {
+      events.push(stage + ':' + status);
+      throw new Error('diagnostic-sink-unavailable');
+    };
+    await publish();
+    for (const stage of ['git-push', 'git-readback', 'github-request', 'receipt-save']) {
+      assert.ok(events.indexOf(stage + ':start') >= 0);
+      assert.ok(events.indexOf(stage + ':done') > events.indexOf(stage + ':start'));
+    }
+    assert.equal(creates, 1);
+  });
   it('should deliver through a third branch without changing settled receipts or duplicating an uncertain pr', async () => {
     input.operator = true;
     const first = await publish();

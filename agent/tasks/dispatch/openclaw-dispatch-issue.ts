@@ -549,6 +549,7 @@ export default class OpenClawDispatchIssue {
           await assertPRCheckout();
           if (progression) record.progression = progression;
           return openClawDelivery({
+            trace: (event) => this.context.dependencies.deliveryTrace?.(caller.toolCallId, input.operation, event),
             now,
             record,
             intake,

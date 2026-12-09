@@ -72,13 +72,36 @@ export default async function openClawDelivery(input: {
   reauthorize(): Promise<void>;
   save(): Promise<void>;
   signal: AbortSignal;
+  trace?(event: { stage: string; status: 'start' | 'done' | 'failed'; elapsedMs: number }): void;
   now?: number;
 }) {
-  const { record, intake, action, assertCurrent } = input;
+  const { record, intake, action } = input;
+  const timed = async <T>(stage: string, run: () => Promise<T>) => {
+    if (!input.trace || !['publish', 'reconcile'].includes(action.operation)) return run();
+    const start = performance.now();
+    const emit = (status: 'start' | 'done' | 'failed') => {
+      try {
+        input.trace?.({ stage, status, elapsedMs: Math.round(performance.now() - start) });
+      } catch {
+        /* Diagnostics must not change publication or its receipt. */
+      }
+    };
+    emit('start');
+    try {
+      const result = await run();
+      emit('done');
+      return result;
+    } catch (error) {
+      emit('failed');
+      throw error;
+    }
+  };
+  const assertCurrent = () => timed('validate', () => input.assertCurrent());
+  const reauthorize = () => timed('reauthorize', () => input.reauthorize());
   if (action.base !== undefined && !['prepare', 'publish'].includes(action.operation))
     throw invalidDeliveryRequest(action.operation, 'openclaw');
   const save = async () => {
-    await input.save();
+    await timed('receipt-save', () => input.save());
   };
   if (action.pullRequest !== undefined && !['bind', 'link'].includes(action.operation))
     throw invalidDeliveryRequest(action.operation, 'openclaw');
@@ -256,11 +279,16 @@ export default async function openClawDelivery(input: {
   )
     throw new Error('delivery-implementation-not-authorized');
   await assertCurrent();
-  const connection = await input.connect();
+  const connection = await timed('connect', () => input.connect());
   const git = async (argv: string[]) => {
     await assertCurrent();
-    if (argv[0] === 'push') await input.reauthorize();
-    return (await connection.git(argv)).trim();
+    if (argv[0] === 'push') await reauthorize();
+    return (
+      await timed(
+        argv[0] === 'push' ? 'git-push' : argv[0] === 'ls-remote' ? 'git-readback' : 'git-check',
+        () => connection.git(argv),
+      )
+    ).trim();
   };
   const repository = `${intake.repository.owner.login}/${intake.repository.name}`;
   if (record.adoptedPullRequest && !record.delivery) {
@@ -464,8 +492,8 @@ export default async function openClawDelivery(input: {
       // The fixed provider uses explicit REST methods for writes; its GraphQL lookup is read-only.
       const argv = args[0];
       if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(argv[argv.indexOf('--method') + 1] ?? ''))
-        await input.reauthorize();
-      return connection.account.execute(...args);
+        await reauthorize();
+      return timed('github-request', () => connection.account.execute(...args));
     },
   });
   const publication: IssueDeliveryInput = {
@@ -502,7 +530,7 @@ export default async function openClawDelivery(input: {
   };
   if (action.operation === 'publish') {
     if (successor) {
-      await input.reauthorize();
+      await reauthorize();
       checkpointDeliverySuccessor(record, successor);
       delete record.adoptedPullRequest;
       delete record.adoptedLocalBranch;
@@ -524,7 +552,7 @@ export default async function openClawDelivery(input: {
       git,
       authorize: async () => {
         await assertCurrent();
-        await input.reauthorize();
+        await reauthorize();
       },
       beforeCreate: async () => {
         if (input.existingOnly || adopted) throw new Error('feedback-delivery-owner-changed');
@@ -550,7 +578,7 @@ export default async function openClawDelivery(input: {
         },
         authorize: async () => {
           await assertCurrent();
-          await input.reauthorize();
+          await reauthorize();
         },
         beforeCreate: async () => {
           if (input.existingOnly || adopted) throw new Error('feedback-delivery-owner-changed');
