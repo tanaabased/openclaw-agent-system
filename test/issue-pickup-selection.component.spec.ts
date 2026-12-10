@@ -155,6 +155,7 @@ describe('issue pickup selection through native journals', () => {
     let read: () => Promise<IntakeRecord[]>;
     let journal: CodexDispatchStore | OpenClawDispatchStore;
     let scope: string;
+    let prepareOpenClaw: (() => ReturnType<OpenClawIntake['preparePickup']>) | undefined;
     if (runtime === 'codex') {
       await bindCodexWorkspace(data, workspace);
       const deps: CodexIntakeDependencies = {
@@ -225,7 +226,8 @@ describe('issue pickup selection through native journals', () => {
       const selected = await intake.select(manifest, workspace);
       scope = selected.store.location.scope;
       journal = selected.dispatch(data);
-      const enrollment = await intake.preparePickup(manifest, workspace);
+      prepareOpenClaw = () => intake.preparePickup(manifest, workspace);
+      const enrollment = await prepareOpenClaw();
       await enrollmentStore.activate(enrollment.enrollment.id, occurrence.nativeId);
       Object.assign(f.authority.enrollment, enrollment.enrollment);
       pickup = (input = {}) => intake.pickup(manifest, workspace, input, 'UTC', occurrence);
@@ -272,9 +274,54 @@ describe('issue pickup selection through native journals', () => {
       sqliteInstallation,
       configure,
       enrollmentStore,
+      prepareOpenClaw,
       connectionFailure,
     };
   }
+
+  it('allows unrelated dispatch writes during OpenClaw pickup preparation', async () => {
+    const f = await fixture('openclaw');
+    const get = f.client.getMilestone!;
+    f.client.getMilestone = async (...args) => {
+      await f.journal.exclusive(async (state, save) => {
+        state.checked = { at: 1, digest: 'a'.repeat(64) };
+        await save();
+      }, false, 'assignment-next');
+      return get(...args);
+    };
+    await f.prepareOpenClaw!();
+    assert.equal((await f.journal.read()).checked?.at, 1);
+  });
+
+  it('rejects an OpenClaw preparation when policy changes during milestone lookup', async () => {
+    const f = await fixture('openclaw');
+    const before = await f.enrollmentStore.read();
+    const get = f.client.getMilestone!;
+    f.client.getMilestone = async (...args) => {
+      await f.configure((config) => { config.github['issue-pickup'].window = '2 hours'; });
+      return get(...args);
+    };
+    await assert.rejects(f.prepareOpenClaw!(), /issue-pickup-enrollment-changed/);
+    assert.deepEqual(await f.enrollmentStore.read(), before);
+  });
+
+  it('rolls back the enrollment write if a reset wins, then retries with the same native job', async () => {
+    const f = await fixture('openclaw');
+    const before = (await f.enrollmentStore.read()).records[0]!;
+    await f.configure((config) => { config.github['issue-pickup'].window = '2 hours'; });
+    const get = f.client.getMilestone!;
+    f.client.getMilestone = async (...args) => {
+      await f.journal.reset('new-generation');
+      return get(...args);
+    };
+    await assert.rejects(f.prepareOpenClaw!(), /notification-reset-stale-operation/);
+    assert.deepEqual((await f.enrollmentStore.read()).records[0], before);
+    f.client.getMilestone = get;
+    const updated = await f.prepareOpenClaw!();
+    assert.equal(updated.nativeId, before.nativeId);
+    assert.equal(updated.enrollment.id, before.enrollment.id);
+    assert.notEqual(updated.enrollment.policyDigest, before.enrollment.policyDigest);
+  });
 
   it('should keep two openclaw agents on separate schedules under one sqlite instance identity', async () => {
     const f = await fixture('openclaw');

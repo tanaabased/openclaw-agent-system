@@ -262,6 +262,7 @@ export function normalizeDispatchPickup(state: unknown): unknown {
 export interface DispatchPersistence<R extends SharedDispatchRecord> {
   checkpoint<T>(scope: string, change: (current: unknown) => { state?: DispatchState<R>; result: T }): Promise<T>;
   saveDiscovery(checkpoint: import('../../storage/dispatch-backend.ts').DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
+  storageScope: string;
   lockPath: string;
   agentStorage: BoundStorage['agent'];
   registerOccurrence(

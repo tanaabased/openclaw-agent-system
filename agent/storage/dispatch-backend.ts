@@ -25,6 +25,7 @@ export const pickupDispatchScope = (scope: string) => 'pickup:' + scope;
 
 export function sqliteDispatchPersistence(agent: BoundStorage['agent'], scope: string) {
   return {
+    storageScope: scope,
     lockPath: agent.workflowLockPath('dispatch', scope),
     agentStorage: agent,
     changeRecord: (

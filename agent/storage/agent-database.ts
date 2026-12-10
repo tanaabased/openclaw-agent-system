@@ -48,6 +48,7 @@ import { threadRecordFromRow, validThreadRecord } from '../automations/automatio
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
 import { pickupDispatchScope, type DiscoveryCheckpoint, type DispatchEnvelope } from './dispatch-backend.ts';
+import { reconcilePickupState } from '../issue-pickup-reconcile.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
@@ -918,6 +919,7 @@ class SqliteAgentStore extends SqliteDatabase {
     key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
     change: (current?: PickupEnrollment) => PickupEnrollment,
     validateCapacity?: (records: PickupEnrollment[]) => void,
+    preparation?: { storageScope: string; resetGeneration?: string },
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -944,6 +946,26 @@ class SqliteAgentStore extends SqliteDatabase {
               set: row,
             })
             .run();
+          if (preparation) {
+            const scope = preparation.storageScope;
+            if (scope !== key.scope && scope !== pickupDispatchScope(key.scope))
+              throw new Error('dispatch-state-invalid');
+            if (tx.select().from(notificationResets).where(eq(notificationResets.scope, key.scope)).get())
+              throw new Error('notification-reset-in-progress');
+            const current = normalizeDispatchPickup(readDispatch(tx, scope) ?? {
+              version: 4, scope: key.scope, resetGeneration: 'initial', records: [],
+            }) as DispatchEnvelope;
+            if (current.scope !== key.scope || current.version !== 4) throw new Error('dispatch-state-invalid');
+            if (current.resetGeneration !== preparation.resetGeneration)
+              throw new Error('notification-reset-stale-operation');
+            const issuePickup = reconcilePickupState(current.issuePickup, value);
+            if (issuePickup !== current.issuePickup) {
+              const { records, ...header } = current;
+              header.issuePickup = issuePickup;
+              assertDispatchStorage({ ...header, records }, false);
+              tx.update(dispatchState).set(dispatchStateRow(header)).where(eq(dispatchState.scope, scope)).run();
+            }
+          }
           // A failed reservation rolls back this row along with the capacity check.
           if (validateCapacity)
             validateCapacity(tx.select().from(pickupEnrollments).all().map(pickupValue));

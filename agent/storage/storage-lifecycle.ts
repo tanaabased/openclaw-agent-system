@@ -114,6 +114,7 @@ export interface BoundStorage {
         key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
         change: (current?: PickupEnrollment) => PickupEnrollment,
         validateCapacity?: (records: PickupEnrollment[]) => void,
+        preparation?: { storageScope: string; resetGeneration?: string },
       ): Promise<PickupEnrollment>;
       changeReport(
         id: string,

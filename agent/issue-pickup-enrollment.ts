@@ -62,6 +62,7 @@ export default class IssuePickupEnrollmentStore {
     record: PickupEnrollment,
     previous: PickupEnrollment | undefined,
     reserveCapacity: boolean,
+    preparation?: { storageScope: string; resetGeneration?: string },
   ) {
     if (!Value.Check(schema, state)) throw new IntakeError('issue-pickup-enrollment-invalid');
     const { runtime, scope, agentId } = record.enrollment;
@@ -88,6 +89,7 @@ export default class IssuePickupEnrollmentStore {
         return { ...record, ...(current.nativeId && { nativeId: current.nativeId }) };
       },
       reserveCapacity ? assertEnrollmentCapacity : undefined,
+      preparation,
     );
   }
 
@@ -120,9 +122,11 @@ export default class IssuePickupEnrollmentStore {
     client: IssuePickupClient;
     timezone: string;
     now: number;
+    preparation?: { storageScope: string; resetGeneration?: string; assertCurrent(): Promise<void> };
     reconcile?: (record: PickupEnrollment, commit: () => Promise<void>) => Promise<void>;
   }) {
     const identity = await this.owner();
+    const state = await this.read();
     const pickup = input.policy.issuePickup!;
     const targets = new Map<string, string | undefined>();
     for (const project of pickup.projects) {
@@ -161,7 +165,7 @@ export default class IssuePickupEnrollmentStore {
     const currentIdentity = await this.owner();
     if (currentIdentity.instanceId !== identity.instanceId)
       throw new IntakeError('issue-pickup-enrollment-changed');
-    const state = await this.read();
+    await input.preparation?.assertCurrent();
     const matches = state.records.filter(
       (record) =>
         record.enrollment.scope === input.scope && record.enrollment.runtime === input.runtime,
@@ -184,7 +188,7 @@ export default class IssuePickupEnrollmentStore {
         existing.enrollment.milestoneNodeId !== milestoneNodeId ||
         existing.enrollment.policyDigest !== issuePickupPolicyDigest(input.policy) ||
         existing.timezone !== input.timezone;
-      if (changed && !input.reconcile) throw new IntakeError('issue-pickup-enrollment-changed');
+      if (changed && !input.reconcile && !input.preparation) throw new IntakeError('issue-pickup-enrollment-changed');
       let updated: PickupEnrollment = changed
         ? {
             ...existing,
@@ -199,9 +203,9 @@ export default class IssuePickupEnrollmentStore {
         : existing;
       // Target and window edits do not change the native job or its activation.
       const commit = async () => {
-        if (!changed) return;
+        if (!changed && !input.preparation) return;
         state.records[state.records.indexOf(existing)] = updated;
-        updated = await this.save(state, updated, existing, true);
+        updated = await this.save(state, updated, existing, true, input.preparation);
       };
       if (input.reconcile) await input.reconcile(updated, commit);
       else await commit();
@@ -224,7 +228,7 @@ export default class IssuePickupEnrollmentStore {
       },
     };
     state.records.push(record);
-    await this.save(state, record, undefined, true);
+    await this.save(state, record, undefined, true, input.preparation);
     return record;
   }
 
