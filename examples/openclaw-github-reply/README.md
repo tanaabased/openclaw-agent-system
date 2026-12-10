@@ -80,7 +80,7 @@ node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" notification
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" replies | jq -es '[.[] | .] | if length == 1 then .[0] else error("one manual draft required") end' > "$TMPDIR/notification-manual-draft.json"
 jq -e '.publicText != null and .receipt == null and .attempted != true' "$TMPDIR/notification-manual-draft.json"
 number=$(jq -er .number "$TMPDIR/notification-manual-issue.json")
-openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/issues/$number/comments" | jq -e 'length == 0'
+node --import tsx "$GITHUB_WORKSPACE/scripts/notification-fixture-github.ts" no-comments --number "$number"
 node --input-type=module <<'NODE'
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
