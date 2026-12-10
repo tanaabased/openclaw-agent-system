@@ -1181,7 +1181,7 @@ describe('agent/openclaw dispatch', () => {
       delete reviewer.worktreeAttemptId;
       reviewer.sessionCreation!.sessionId = 'review-session';
       delete reviewer.intakeReportedAt;
-      reviewer.nativeInactive = false;
+      reviewer.nativeInactive = true;
       reviewer.id = admission.id;
       reviewer.reviewAdmission = admission;
       reviewer.issueKey = reviewKey(admission);
@@ -1203,10 +1203,49 @@ describe('agent/openclaw dispatch', () => {
       await save();
     });
     const before = await journal.read();
+    // The reviewer checkpoints its own row while issue routing awaits GitHub evidence.
+    const use = f.service.dependencies.credential.use;
+    let observations = 0;
+    f.service.dependencies.credential.use = (authority, callback) =>
+      use(authority, (request) =>
+        callback(async (...args) => {
+          if (
+            !observations &&
+            args[0] === 'sessions.describe' &&
+            args[1].key === 'agent:receiver:review:3'
+          ) {
+            await journal.transaction(async (state, save) => {
+              state.records.find((r) => r.id === admission.id)!.reviewObservation = 'updated';
+              await save();
+            });
+            observations++;
+          }
+          return request(...args);
+        }),
+      );
+    const connect = f.service.dependencies.connect;
+    let reviewWrites = 0;
+    f.service.dependencies.connect = async (...params) => {
+      const client = await connect(...params);
+      const getContext = client.getItemContext.bind(client);
+      client.getItemContext = async (...args) => {
+        if (!reviewWrites && args[2] === 4) {
+          await journal.transaction(async (state, save) => {
+            state.records.find((r) => r.id === admission.id)!.context = 'review advanced';
+            await save();
+          });
+          reviewWrites++;
+        }
+        return getContext(...args);
+      };
+      return client;
+    };
     f.coordinator.runId = 'normal-pass';
     const next = await f.service.runModel(f.manifest, f.root, f.coordinator, { action: 'next' });
     assert.equal(next.status, 'routing-required');
     assert.ok('target' in next && next.target === 'https://github.com/owner/repo/issues/4');
+    assert.equal(reviewWrites, 1);
+    assert.equal(observations, 1);
     const prepared = await f.service.runModel(f.manifest, f.root, f.coordinator, {
       action: 'prepare',
       target: next.target,
@@ -1225,7 +1264,12 @@ describe('agent/openclaw dispatch', () => {
     const after = await journal.read();
     assert.deepEqual(
       after.records.find((r) => r.reviewAdmission),
-      before.records[0],
+      {
+        ...before.records[0],
+        context: 'review advanced',
+        reviewObservation: 'updated',
+        nativeInactive: false,
+      },
     );
     assert.equal(
       after.records.find((r) => r.id === first.id)!.intakeId,

@@ -1,6 +1,7 @@
 import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { workflowFeedbackAccepting } from '../../../channels/github/feedback-policy.ts';
 import {
   githubNotificationItemMatchesSelector,
@@ -575,6 +576,7 @@ export default class OpenClawDispatchCoordinator {
       });
     }
     // Both workflows share the slot limit. Observing activity does not advance a task.
+    const observations = new Map<string, { record: OpenClawDispatchRecord; inactive: boolean }>();
     for (const record of state.records.filter(
       (entry) =>
         entry.sessionCreation?.verified &&
@@ -589,12 +591,27 @@ export default class OpenClawDispatchCoordinator {
           (request) =>
             observeIssueActivity(request, record, this.context.dependencies.config(), 'capacity'),
         );
-        record.nativeInactive = !activity.busy;
+        observations.set(record.id, { record, inactive: !activity.busy });
       } catch {
         signal.throwIfAborted();
         // Unknown native custody conservatively retains its existing admission slot.
-        record.nativeInactive = false;
+        observations.set(record.id, { record, inactive: false });
       }
+    }
+    if (observations.size) {
+      await authority.assertCurrent?.();
+      await current.journal.checkpoint(
+        state.resetGeneration,
+        (latest) => {
+          for (const record of latest.records) {
+            const observed = observations.get(record.id);
+            if (!observed) continue;
+            // Never free a slot from a stale observation or save over reviewer progress.
+            record.nativeInactive = observed.inactive && isDeepStrictEqual(record, observed.record);
+          }
+        },
+        signal,
+      );
     }
     await save();
     const capacity = dispatchCapacity(
