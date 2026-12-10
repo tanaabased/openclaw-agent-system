@@ -20,6 +20,7 @@ import { notice } from '../dispatch/codex-dispatch-reporting.ts';
 import {
   type default as CodexDispatchStore,
   type DispatchRecord,
+  type DispatchState,
 } from '../dispatch/codex-dispatch-state.ts';
 import codexIssueBranch from '../dispatch/codex-issue-branch.ts';
 import type { ImplementationMaterialRead } from '../implementation/implementation-material.ts';
@@ -40,7 +41,7 @@ export async function handoffDispatch(
   caller: string,
   deps: CodexDispatchDependencies,
 ) {
-  return store.exclusive(async (state, save) => {
+  const handoff = async (state: DispatchState, save?: () => Promise<void>) => {
     const record = state.records.find((entry) => entry.id === input.id);
     if (
       !record?.request ||
@@ -119,7 +120,7 @@ export async function handoffDispatch(
       turnId: native.turnId,
       inputId: operatorInput?.inputId,
     });
-    if (!input.apply && input.digest === undefined)
+    if (!save)
       return {
         status: 'handoff-available' as const,
         id: record.id,
@@ -150,7 +151,10 @@ export async function handoffDispatch(
     const response = notice(record, intake);
     await save();
     return { ...response, issueBranch: record.issueBranch?.name };
-  }, true);
+  };
+  if (!input.apply && input.digest === undefined)
+    return store.transaction((state) => handoff(state));
+  return store.exclusive(handoff);
 }
 export async function assessDispatch(
   action: string,
