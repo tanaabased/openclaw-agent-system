@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { lstat, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
+import acquirePrivateStateFileLock, {
+  privateStateFileLockBusyErrorCode,
+} from '../core/private-state-file-lock.ts';
 import GitWorktreeService, { type GitWorktreeGitRunner } from '../tools/git/worktree-service.ts';
 import {
   gitHubIssueBranchName,
@@ -106,6 +108,17 @@ class FakeGitRunner implements GitWorktreeGitRunner {
   }
 }
 
+function observeContention(notify: () => void): typeof acquirePrivateStateFileLock {
+  return async (path, options) => {
+    try {
+      return await acquirePrivateStateFileLock(path, options);
+    } catch (error) {
+      if ((error as { code?: string }).code === privateStateFileLockBusyErrorCode) notify();
+      throw error;
+    }
+  };
+}
+
 async function fixture(
   localRepositories: Record<string, string> = {},
   localRepositoryStatuses: Record<string, 'missing' | 'ready' | 'unsafe'> = Object.fromEntries(
@@ -122,14 +135,9 @@ async function fixture(
     mkdir(worktreeRoot, { recursive: true }),
   ]);
   const git = new FakeGitRunner();
-  const storage = await sqliteAgentFixture(workspaceDir,'fixture');
-  const createService = (
-    onRepositoryBusy?: () => void,
-    sqliteInstallation = storage.sqliteInstallation,
-  ) =>
+  const createService = (acquireFileLock = acquirePrivateStateFileLock) =>
     new GitWorktreeService({
-      onRepositoryBusy,
-      sqliteInstallation,
+      acquireFileLock,
       layoutService: {
         async inspect() {
           return {
@@ -160,45 +168,6 @@ async function fixture(
 }
 
 describe('tools/git/worktree-service', () => {
-  it('should perform one real clone for two overlapping tasks and open distinct branches', async () => {
-    const f = await fixture();
-    const source = join(f.workspaceDir, 'seed');
-    const url = 'https://fixture.invalid/repository.git';
-    const env = {PATH: process.env.PATH, HOME: f.workspaceDir, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null', GIT_ALLOW_PROTOCOL:'file'};
-    const execGit = (cwd: string, args: string[]) => promisify(execFile)(process.platform === 'darwin' ? '/usr/bin/git' : 'git',args,{cwd, env, timeout:5000});
-    const entered = Promise.withResolvers<void>(), contended = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
-    let clones = 0;
-    const jobs: Promise<unknown>[] = [];
-    const git: GitWorktreeGitRunner = { async run({cwd,argv}) {
-      if (argv[0] === 'clone') { clones++; entered.resolve(); await resume.promise; }
-      const args = ['clone','fetch'].includes(argv[0]!) ? ['-c', 'url.'+pathToFileURL(source).href+'.insteadOf='+url,...argv] : argv;
-      try { return {exitCode:0,...await execGit(cwd,args)}; }
-      catch(error) {
-        const e = error as {code?:number;stderr?:string;stdout?:string};
-        if(typeof e.code !== 'number') throw error;
-        return {exitCode:e.code,stderr:e.stderr??'',stdout:e.stdout??''};
-      }
-    }};
-    try {
-      await execGit(f.workspaceDir,['init','-q','-b','main',source]);
-      await execGit(source,['-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','seed']);
-      const context = {...f.context, git, agentId:'fixture'};
-      const input = {repositoryId:'shared',cloneUrl:url,baseRef:'main'};
-      const first = f.service.prepare(context,{...input,workId:'one'}); jobs.push(first);
-      await Promise.race([entered.promise,first]);
-      const second = f.createService(contended.resolve).prepare(context,{...input,workId:'two'}); jobs.push(second);
-      await Promise.race([contended.promise,second]);
-      resume.resolve();
-      const [a,b] = await Promise.all([first,second]);
-      assert.equal(clones,1); assert.notEqual(a.path,b.path); assert.notEqual(a.branch,b.branch);
-      const seed = (await execGit(source,['rev-parse','HEAD'])).stdout;
-      for(const wt of [a,b]) {
-        assert.equal((await execGit(wt.path,['branch','--show-current'])).stdout.trim(),wt.branch);
-        assert.equal((await execGit(wt.path,['rev-parse','HEAD'])).stdout,seed);
-      }
-    } finally { resume.resolve(); await Promise.allSettled(jobs); await rm(f.workspaceDir,{recursive:true,force:true}); }
-  });
-
   it('should pin pr preparation to the fetched source and reject changed heads or existing local work', async () => {
     const { service, context, git, workspaceDir } = await fixture();
     const head = '1'.repeat(40);
@@ -263,6 +232,45 @@ describe('tools/git/worktree-service', () => {
     }
   });
 
+  it('should perform one real clone for two overlapping tasks and open distinct branches', async () => {
+    const f = await fixture();
+    const source = join(f.workspaceDir, 'seed');
+    const url = 'https://fixture.invalid/repository.git';
+    const env = {PATH: process.env.PATH, HOME: f.workspaceDir, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null', GIT_ALLOW_PROTOCOL:'file'};
+    const execGit = (cwd: string, args: string[]) => promisify(execFile)(process.platform === 'darwin' ? '/usr/bin/git' : 'git',args,{cwd, env, timeout:5000});
+    const entered = Promise.withResolvers<void>(), contended = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    let clones = 0;
+    const jobs: Promise<unknown>[] = [];
+    const git: GitWorktreeGitRunner = { async run({cwd,argv}) {
+      if (argv[0] === 'clone') { clones++; entered.resolve(); await resume.promise; }
+      const args = ['clone','fetch'].includes(argv[0]!) ? ['-c', 'url.'+pathToFileURL(source).href+'.insteadOf='+url,...argv] : argv;
+      try { return {exitCode:0,...await execGit(cwd,args)}; }
+      catch(error) {
+        const e = error as {code?:number;stderr?:string;stdout?:string};
+        if(typeof e.code !== 'number') throw error;
+        return {exitCode:e.code,stderr:e.stderr??'',stdout:e.stdout??''};
+      }
+    }};
+    try {
+      await execGit(f.workspaceDir,['init','-q','-b','main',source]);
+      await execGit(source,['-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','seed']);
+      const context = {...f.context, git};
+      const input = {repositoryId:'shared',cloneUrl:url,baseRef:'main'};
+      const first = f.service.prepare(context,{...input,workId:'one'}); jobs.push(first);
+      await Promise.race([entered.promise,first]);
+      const second = f.createService(observeContention(contended.resolve)).prepare(context,{...input,workId:'two'}); jobs.push(second);
+      await Promise.race([contended.promise,second]);
+      resume.resolve();
+      const [a,b] = await Promise.all([first,second]);
+      assert.equal(clones,1); assert.notEqual(a.path,b.path); assert.notEqual(a.branch,b.branch);
+      const seed = (await execGit(source,['rev-parse','HEAD'])).stdout;
+      for(const wt of [a,b]) {
+        assert.equal((await execGit(wt.path,['branch','--show-current'])).stdout.trim(),wt.branch);
+        assert.equal((await execGit(wt.path,['rev-parse','HEAD'])).stdout,seed);
+      }
+    } finally { resume.resolve(); await Promise.allSettled(jobs); await rm(f.workspaceDir,{recursive:true,force:true}); }
+  });
+
   it('should serialize first clone and reuse across services while another repository proceeds', async () => {
     const { context, createService, git, service, workspaceDir } = await fixture();
     const entered = Promise.withResolvers<void>();
@@ -285,7 +293,7 @@ describe('tools/git/worktree-service', () => {
       const first = service.prepare(context, input);
       preparations.push(first);
       await entered.promise;
-      const second = createService(contended.resolve).prepare(context, input);
+      const second = createService(observeContention(contended.resolve)).prepare(context, input);
       preparations.push(second);
       await contended.promise;
       assert.equal(git.calls.length, 1);
@@ -335,7 +343,7 @@ describe('tools/git/worktree-service', () => {
             intercepted = true;
             entered.resolve();
             await held.promise;
-            if (boundary === 'origin rollback') git.fetchFails = true;
+            if (boundary === 'origin rollback') throw new Error('fetch failed');
           }
         };
         const first = service.prepare(context, {
@@ -355,7 +363,7 @@ describe('tools/git/worktree-service', () => {
         preparations.push(checkedFirst);
         await entered.promise;
         const callsWhileHeld = git.calls.length;
-        const second = createService(contended.resolve).prepare(context, {
+        const second = createService(observeContention(contended.resolve)).prepare(context, {
           ...input,
           workId: 'second',
         });
@@ -364,7 +372,6 @@ describe('tools/git/worktree-service', () => {
         assert.equal(git.calls.length, callsWhileHeld);
         held.resolve();
         await checkedFirst;
-        git.fetchFails = false;
         assert.equal((await second).status, 'created');
         assert.equal(git.worktrees.size, boundary === 'origin rollback' ? 2 : 3);
       } finally {
@@ -398,7 +405,7 @@ describe('tools/git/worktree-service', () => {
       const first = service.prepare(context, input);
       preparations.push(first);
       await entered.promise;
-      const waiter = createService(contended.resolve);
+      const waiter = createService(observeContention(contended.resolve));
       const cancelled = assert.rejects(
         waiter.prepare({ ...context, signal: controller.signal }, input),
         /cancelled/u,
@@ -408,7 +415,7 @@ describe('tools/git/worktree-service', () => {
       controller.abort(new Error('cancelled'));
       await cancelled;
       const stillContended = Promise.withResolvers<void>();
-      const next = createService(stillContended.resolve).prepare(context, input);
+      const next = createService(observeContention(stillContended.resolve)).prepare(context, input);
       preparations.push(next);
       await stillContended.promise;
       assert.equal(git.calls.length, 1);
@@ -423,7 +430,7 @@ describe('tools/git/worktree-service', () => {
     }
   });
 
-  it('should retain an uncertain clone across services without blocking another repository', async () => {
+  it('should release preparation after cancellation during acquisition and after clone failure', async () => {
     const { context, createService, git, service, workspaceDir } = await fixture();
     const controller = new AbortController();
     const input = {
@@ -433,14 +440,22 @@ describe('tools/git/worktree-service', () => {
       workId: 'first',
     };
     try {
-      git.beforeRun = async () => { throw new Error('unknown clone outcome'); };
-      await assert.rejects(service.prepare(context,input), /repository-preparation-unconfirmed/);
+      const cancelled = createService(async (path, options) => {
+        const lease = await acquirePrivateStateFileLock(path, options);
+        controller.abort(new Error('cancelled'));
+        return lease;
+      });
+      await assert.rejects(
+        cancelled.prepare({ ...context, signal: controller.signal }, input),
+        /cancelled/u,
+      );
+      assert.equal(git.calls.length, 0);
+      git.beforeRun = async () => {
+        throw new Error('clone failed');
+      };
+      await assert.rejects(service.prepare(context, input), /clone failed/u);
       git.beforeRun = undefined;
-      const waiter = createService(() => controller.abort(new Error('reservation retained')));
-      const count = git.calls.length;
-      await assert.rejects(waiter.prepare({...context, signal:controller.signal},input), /reservation retained/);
-      assert.equal(git.calls.length,count);
-      assert.equal((await service.prepare(context,{...input,repositoryId:'other'})).status,'created');
+      assert.equal((await service.prepare(context, input)).status, 'created');
     } finally {
       await rm(workspaceDir, { force: true, recursive: true });
     }
@@ -914,13 +929,11 @@ describe('tools/git/worktree-service', () => {
     }
   });
 
-  it('should serialize local repository aliases across agents in one installation', async () => {
+  it('should serialize local repository aliases across workspace roots', async () => {
     const local = await realpath(await mkdtemp(join(tmpdir(), 'agent-system-shared-local-')));
     await mkdir(join(local, '.git'));
     const firstFixture = await fixture({ first: local });
     const secondFixture = await fixture({ second: local });
-    const firstStorage = await sqliteAgentFixture(firstFixture.workspaceDir, 'one');
-    const secondStorage = await sqliteAgentFixture(firstFixture.workspaceDir, 'two');
     const { git } = firstFixture;
     const entered = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
@@ -933,20 +946,17 @@ describe('tools/git/worktree-service', () => {
       }
     };
     try {
-      const first = firstFixture.createService(undefined, firstStorage.sqliteInstallation).prepare(
-        { ...firstFixture.context, agentId: 'one' },
-        {
-          baseRef: 'main',
-          repositoryId: 'first',
-          workId: 'task',
-        },
-      );
+      const first = firstFixture.service.prepare(firstFixture.context, {
+        baseRef: 'main',
+        repositoryId: 'first',
+        workId: 'task',
+      });
       preparations.push(first);
       await entered.promise;
       const second = secondFixture
-        .createService(contended.resolve, secondStorage.sqliteInstallation)
+        .createService(observeContention(contended.resolve))
         .prepare(
-          { ...secondFixture.context, git, agentId: 'two' },
+          { ...secondFixture.context, git },
           { baseRef: 'main', repositoryId: 'second', workId: 'task' },
         );
       preparations.push(second);

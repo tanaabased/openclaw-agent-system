@@ -8,6 +8,7 @@ import {
   withPrivateStateLock,
   privateStateLockSignal,
 } from '../../core/private-state-lock-context.ts';
+import type acquirePrivateStateFileLock from '../../core/private-state-file-lock.ts';
 import isPathContained from '../../utils/is-path-contained.ts';
 import GitCommandError from './command-error.ts';
 import GitWorktreeConflict from './worktree-conflict.ts';
@@ -129,7 +130,7 @@ export default class GitWorktreeService {
 
   constructor(
     dependencies: RuntimeStorageOptions & {
-      onRepositoryBusy?(): void;
+      acquireFileLock?: typeof acquirePrivateStateFileLock;
       layoutService: Pick<GitWorktreeLayoutService, 'inspect'>;
     },
   ) {
@@ -162,15 +163,12 @@ export default class GitWorktreeService {
       try {
       return await withPrivateStateLock(lease, () =>
         this.#prepare(
-          { ...context, signal: privateStateLockSignal(context.signal), git: { run: async request => {
-            try { return await context.git.run(request); }
-            catch (error) { lease.markUncertain(); throw error; }
-          } } },
+          { ...context, signal: privateStateLockSignal(context.signal) },
           input,
           layout,
         ),
       );
-      } finally { lease.assertHeld(); await store?.releaseCheckout(path, owner, 'prepare'); }
+      } finally { await store?.releaseCheckout(path, owner, 'prepare'); }
     } finally {
       await lease.release();
     }

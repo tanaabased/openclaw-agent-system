@@ -4,6 +4,10 @@ import { lstat, mkdir, realpath, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
+import acquirePrivateStateFileLock, {
+  privateStateFileLockBusyErrorCode,
+  type PrivateStateFileLockHandle,
+} from '../../core/private-state-file-lock.ts';
 import abortableDelay from '../../utils/abortable-delay.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
 import GitCommandError from './command-error.ts';
@@ -128,13 +132,21 @@ export interface RepositorySelection {
 
 /** repository storage is shared; the caller supplies the host's authorized git runner. */
 export default class GitRepositoryService {
-  constructor(private readonly dependencies: RuntimeStorageOptions & { onRepositoryBusy?(): void } = {}) {}
+  readonly #acquireFileLock: typeof acquirePrivateStateFileLock;
+
+  constructor(
+    private readonly dependencies: RuntimeStorageOptions & {
+      acquireFileLock?: typeof acquirePrivateStateFileLock;
+    } = {},
+  ) {
+    this.#acquireFileLock = dependencies.acquireFileLock ?? acquirePrivateStateFileLock;
+  }
   async acquire(
     context: GitWorktreeServiceContext,
     layout: GitWorktreeLayout,
     repositoryId: string,
     cloneUrl?: string,
-  ) {
+  ): Promise<PrivateStateFileLockHandle> {
     context.signal?.throwIfAborted();
     const localPath = getOwn(layout.localRepositories, repositoryId);
     let targetPath = join(layout.repositoryRoot, gitWorktreeRepositoryDirectoryName(repositoryId));
@@ -149,29 +161,25 @@ export default class GitRepositoryService {
       );
       if (!result.stdout.trim()) throw new Error('Git returned no shared repository directory.');
       const commonDir = await realpath(resolve(localPath, result.stdout.trim()));
-      targetPath = commonDir.endsWith('/.git') ? dirname(commonDir) : commonDir;
+      targetPath = join(commonDir, 'agent-system-worktree-preparation');
     }
-    const storage = await bindInstallationStore(this.dependencies);
-    const owner = randomUUID();
     const deadline = Date.now() + 10 * 60 * 1000;
     while (true) {
       context.signal?.throwIfAborted();
-      if (await storage.reserveRepository(targetPath, owner)) break;
-      this.dependencies.onRepositoryBusy?.();
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error('Git repository preparation is busy or awaiting recovery.');
-      await abortableDelay(Math.min(250, remaining), context.signal);
+      try {
+        return await this.#acquireFileLock(targetPath, {
+          retries: { factor: 1, maxTimeout: 0, minTimeout: 0, retries: 0 },
+          staleMs: 30_000,
+        });
+      } catch (error) {
+        if (nodeErrorCode(error) !== privateStateFileLockBusyErrorCode) throw error;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error('Git worktree repository preparation is busy.', { cause: error });
+        }
+        await abortableDelay(Math.min(250, remaining), context.signal);
+      }
     }
-    let held = true, uncertain = false;
-    return {
-      signal: context.signal ?? new AbortController().signal,
-      assertHeld() { if (!held || uncertain) throw new Error('repository-preparation-unconfirmed'); },
-      markUncertain() { uncertain = true; },
-      async release() {
-        held = false;
-        if (!uncertain) await storage.releaseRepository(targetPath, owner);
-      },
-    };
   }
 
   async resolve(
@@ -247,7 +255,6 @@ export default class GitRepositoryService {
       await rename(temporaryPath, path);
       return { path, refreshBeforeCreate: false, repositoryId };
     } catch (error) {
-      assertPrivateStateLocksHeld();
       await rm(temporaryPath, { force: true, recursive: true }).catch(() => undefined);
       throw error;
     }

@@ -1519,16 +1519,6 @@ class SqliteInstallationStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
-  reserveRepository(path: string, owner: string) {
-    const table = installationTables.repositoryPreparations;
-    return this.use(false, db => db.insert(table).values({path, owner}).onConflictDoNothing().returning({path:table.path}).all().length === 1);
-  }
-
-  async releaseRepository(path: string, owner: string) {
-    const table = installationTables.repositoryPreparations;
-    await this.use(false, db => db.delete(table).where(and(eq(table.path,path),eq(table.owner,owner))).run());
-  }
-
   activateGoogle(row: InstallationRows['googleActivations'], previousGeneration?: string) {
     const table = installationTables.googleActivations;
     return this.use(false, db => db.transaction(tx => {
