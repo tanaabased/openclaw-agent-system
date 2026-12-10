@@ -1,3 +1,4 @@
+import { withRegistrationThread } from '../agent/storage/automation-backend.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import assert from 'node:assert/strict';
@@ -68,6 +69,31 @@ describe('agent/automation-threads', () => {
     };
     const store = new AutomationThreads({ scope: runtime, runtime }, adapter, storage.agent);
     return { store, adapter, native, creates: () => creates };
+  }
+  for (const runtime of ['openclaw', 'codex'] as const) {
+    it(`preserves both destinations across overlapping ${runtime} registration handoffs`, async () => {
+      const f = fixture(runtime);
+      const handoff = (id: string, selected?: (target: string) => Promise<void>) =>
+        withRegistrationThread(storage.agent, runtime, async () => {
+          const target = (await f.store.resolve(jobs('Activity', [id]), true)).get(id)!.id;
+          await selected?.(target);
+          return target;
+        });
+      const held = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      const first = handoff('first', async target => {
+        held.resolve(target);
+        await release.promise;
+      });
+      const target = await Promise.race([first, held.promise]);
+      const distinct = handoff('second');
+      const same = handoff('first');
+      release.resolve();
+      await Promise.all([first, distinct, same]);
+      assert.equal(await same, target);
+      assert.notEqual(await distinct, target);
+      assert.equal(f.creates(), 2);
+    });
   }
   it('should share and reuse one chat for commands and prompts with the same explicit id', async () => {
     const f = fixture('openclaw');
