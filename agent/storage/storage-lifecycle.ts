@@ -1,6 +1,6 @@
 import type { ReplyDraft as Draft } from '../tasks/feedback/reply-store.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
-import type { DirectEntry } from './local-operation-rows.ts';
+import type { DirectEntry, DirectEntrySelection } from './local-operation-rows.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { AgentLockFamily } from './workflow-lock.ts';
@@ -77,6 +77,7 @@ export interface SessionStorage {
     kind: DirectRow['kind'],
     entries: DirectEntry[],
     expected: DirectEntry[],
+    selection?: DirectEntrySelection,
   ): Promise<void>;
 }
 

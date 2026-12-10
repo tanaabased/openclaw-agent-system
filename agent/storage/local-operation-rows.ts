@@ -67,6 +67,9 @@ export function pickupValue({
   };
 }
 
+export interface DirectEntrySelection { id: string; requireSole?: boolean }
+export const maximumDirectEntryBytes = 8 * 1024 * 1024;
+
 export function directRow(
   scope: string,
   kind: AgentRows['directEntries']['kind'],

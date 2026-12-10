@@ -6,7 +6,7 @@ import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 import { automationHash } from '../automation-hash.ts';
 
-const maximumEntryBytes = 8 * 1024 * 1024;
+import { maximumDirectEntryBytes, type DirectEntrySelection } from '../storage/local-operation-rows.ts';
 
 export interface DirectEntryBinding {
   runtime: 'codex' | 'openclaw';
@@ -47,19 +47,19 @@ export class DirectEntryStore<S extends typeof implementationEntriesSchema | typ
   async inspect() {
     return (await this.validated()).entries;
   }
-  async checkpoint<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>) {
+  async checkpoint<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>, selection?: DirectEntrySelection) {
     const state = await this.validated();
     let expected = structuredClone(state.entries);
     return run(state.entries, async () => {
       if (!Value.Check(this.schema, state)) throw new Error(`${this.kind}-state-invalid`);
-      if (Buffer.byteLength(JSON.stringify(state)) > maximumEntryBytes)
+      if (Buffer.byteLength(JSON.stringify(state)) > maximumDirectEntryBytes)
         throw new Error(`The direct ${this.kind} entries exceeds its size limit.`);
-      await this.storage.saveDirectEntries(this.scope, this.kind, state.entries, expected);
+      await this.storage.saveDirectEntries(this.scope, this.kind, state.entries, expected, selection);
       expected = structuredClone(state.entries);
     });
   }
-  async exclusive<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>) {
-    const edit = () => this.checkpoint(run);
+  async exclusive<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>, selection?: DirectEntrySelection) {
+    const edit = () => this.checkpoint(run, selection);
     if (this.kind === 'native-retirement') return edit();
     const path = this.storage.workflowLockPath('implementation', this.scope);
     return withWorkflowLock(path, `direct ${this.kind} entries`, edit);

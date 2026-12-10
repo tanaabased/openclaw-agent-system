@@ -101,6 +101,55 @@ describe('agent/implementation-entry', () => {
       deps,
     );
 
+  for (const change of ['retire', 'restrict'] as const)
+    it(`rejects a pending context save after a concurrent ${change}`, async () => {
+      const store = new DirectEntryStore(deps.binding, implementationEntriesSchema, 'implementation', deps.sessionStorage);
+      const resolve = deps.resolveSkill;
+      deps.resolveSkill = async (name) => {
+        await store.exclusive(async (entries, save) => {
+          if (change === 'retire') entries.splice(0);
+          else {
+            entries[0]!.scope = 'local';
+            entries[0]!.scopeSource = { turnId: 'later', inputId: 'restriction' };
+          }
+          await save();
+        });
+        return resolve(name);
+      };
+      await assert.rejects(call('context', { scope: 'pull-request' }), /implementation-entry-conflict/);
+      const entries = await store.inspect();
+      if (change === 'retire') assert.deepEqual(entries, []);
+      else {
+        assert.equal(entries[0]?.scope, 'local');
+        assert.equal(entries[0]?.scopeSource.inputId, 'restriction');
+      }
+    });
+
+  it('finishes unrelated context while another skill lookup is pending', async () => {
+    const connect = deps.connectProvider;
+    deps.connectProvider = async () => {
+      const provider = await connect();
+      return {
+        ...provider,
+        getItem: async (owner, repo, number) => ({
+          ...(await provider.getItem(owner, repo, 3)), number, nodeId: 'issue-' + number,
+        }),
+      };
+    };
+    const resolve = deps.resolveSkill;
+    let nested = false;
+    deps.resolveSkill = async (name) => {
+      if (!nested) {
+        nested = true;
+        assert.equal((await call('context', { target: target.replace('/3', '/4') })).status, 'verified');
+      }
+      return resolve(name);
+    };
+    assert.equal((await call()).status, 'verified');
+    const store = new DirectEntryStore(deps.binding, implementationEntriesSchema, 'implementation', deps.sessionStorage);
+    assert.equal((await store.inspect()).filter((entry) => entry.progression).length, 2);
+  });
+
   for (const runtime of ['codex', 'openclaw'] as const)
     it(`should select ${runtime} direct work by native custody and require a real target only when ambiguous`, async () => {
       deps.binding.runtime = runtime;

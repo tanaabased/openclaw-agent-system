@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import implementationMaterial from './implementation-material.ts';
 import nativeClarification from '../context/native-clarification.ts';
@@ -110,7 +111,7 @@ export default async function implementationEntry(
       const entry = entries.find((record) => record.id === retained.id);
       if (!entry) throw new Error('implementation-entry-unavailable');
       return implementationEntryDelivery({ entry, action: input, deps, save });
-    });
+    }, { id: retained.id });
   }
   const provider = await deps.connectProvider();
   const repo = await provider.getRepository(locator.owner, locator.name);
@@ -162,12 +163,11 @@ export default async function implementationEntry(
         'Show this complete result and follow its scope-aware host handoff. Preserve the result and do not repeat completed work.',
     };
   }
-  // A restriction can land between publication checkpoints. Never recreate a retired entry here.
-  const restrict = retained && input.operation === 'context' && input.scope === 'local';
-  const edit = restrict ? store.checkpoint.bind(store) : store.exclusive.bind(store);
-  return edit(async (entries, save) => {
+  const id = retained?.id ?? automationHash({ binding: deps.binding, canonical });
+  return store.checkpoint(async (entries, save) => {
     let entry = entries.find((record) => record.target === canonical);
-    if (restrict && entry?.id !== retained.id) throw new Error('implementation-entry-unavailable');
+    if (retained && !entry) throw new Error('implementation-entry-unavailable');
+    if (!isDeepStrictEqual(entry, retained)) throw new Error('implementation-entry-conflict');
     checkBinding(entry);
     if (await deps.managed({ repository, number: locator.number }))
       throw new Error('implementation-managed-context-changed');
@@ -176,7 +176,7 @@ export default async function implementationEntry(
       throw new Error('implementation-material-context-required');
     if (!entry) {
       entry = {
-        id: automationHash({ binding: deps.binding, canonical }),
+        id,
         target: canonical,
         repositoryId: repo.nodeId,
         subjectId: issue.nodeId,
@@ -227,6 +227,8 @@ export default async function implementationEntry(
       ).selection;
       entry.progression = transition.progression;
       entry.caller = source;
+      if (await deps.managed({ repository, number: locator.number }))
+        throw new Error('implementation-managed-context-changed');
       await deps.assertCurrent();
       await save();
     }
@@ -253,5 +255,5 @@ export default async function implementationEntry(
       { action: 'implementation', operation: 'context', target: canonical },
       input.material,
     );
-  });
+  }, { id, requireSole: !selectedTarget });
 }

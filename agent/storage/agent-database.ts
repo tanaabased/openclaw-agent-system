@@ -9,6 +9,8 @@ import {
   sidebarRow,
   sidebarValue,
   type DirectEntry,
+  type DirectEntrySelection,
+  maximumDirectEntryBytes,
 } from './local-operation-rows.ts';
 import {
   draftRow,
@@ -1130,6 +1132,7 @@ class SqliteAgentStore extends SqliteDatabase {
     kind: AgentRows['directEntries']['kind'],
     entries: DirectEntry[],
     expected: DirectEntry[],
+    selection?: DirectEntrySelection,
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -1137,6 +1140,26 @@ class SqliteAgentStore extends SqliteDatabase {
           assertPrivateStateLocksHeld();
           const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, kind));
           const saved = tx.select().from(directEntries).where(key).all();
+          if (selection) {
+            const next = entries.find((v) => 'id' in v && v.id === selection.id);
+            if (kind !== 'implementation' || !next || !('id' in next))
+              throw new Error('implementation-state-invalid');
+            const previous = expected.find((v) => 'id' in v && v.id === selection.id);
+            const row = saved.find((v) => v.id === selection.id);
+            if (selection.requireSole && saved.some((v) => v.id !== selection.id))
+              throw new Error('implementation-target-selection-required: select the issue URL');
+            if (!isDeepStrictEqual(row && directValue(row), previous && JSON.parse(JSON.stringify(previous))))
+              throw new Error('implementation-entry-conflict');
+            const others = saved.filter((v) => v.id !== selection.id);
+            if (others.some((v) => v.implementationTarget?.toLowerCase() === next.target.toLowerCase()))
+              throw new Error('implementation-entry-conflict');
+            if (Buffer.byteLength(JSON.stringify({ scope, entries: [...others.map(directValue), next] })) > maximumDirectEntryBytes)
+              throw new Error('The direct implementation entries exceeds its size limit.');
+            const value = directRow(scope, kind, next);
+            if (row) tx.update(directEntries).set(value).where(and(key, eq(directEntries.id, selection.id))).run();
+            else tx.insert(directEntries).values(value).run();
+            return;
+          }
           // Another observer can confirm the very same archive while the native call returns.
           const completed = entries[0];
           if (
