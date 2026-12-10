@@ -376,29 +376,27 @@ export default class AutomationService {
     expected: Awaited<ReturnType<AutomationService['notificationResetSnapshot']>>,
     restore: boolean,
   ) {
-    const { store } = await this.scope(manifest, workspace);
-    return store.withLock(Boolean(expected.sessionKey), async () => {
-      const { native } = await this.resolveOwned(manifest, workspace, expected.id);
-      if (
-        native.id !== expected.nativeId ||
-        nativeAutomationHash({ ...native, enabled: false }) !== expected.hash
-      )
-        throw new Error('notification-reset-automation-changed');
-      const enabled = restore ? expected.enabled : false;
-      if (native.enabled !== enabled)
-        await this.dependencies.request!('cron.update', {
-          id: native.id,
-          expectedConfigRevision: native.configRevision,
-          patch: { enabled },
-        });
-      const after = await this.notificationResetSnapshot(manifest, workspace, expected.id);
-      if (
-        after.nativeId !== expected.nativeId ||
-        after.hash !== expected.hash ||
-        after.enabled !== enabled
-      )
-        throw new Error('notification-reset-automation-unverified');
-    });
+    // Toggling a verified revision does not select or change its conversation.
+    const { native } = await this.resolveOwned(manifest, workspace, expected.id);
+    if (
+      native.id !== expected.nativeId ||
+      nativeAutomationHash({ ...native, enabled: false }) !== expected.hash
+    )
+      throw new Error('notification-reset-automation-changed');
+    const enabled = restore ? expected.enabled : false;
+    if (native.enabled !== enabled)
+      await this.dependencies.request!('cron.update', {
+        id: native.id,
+        expectedConfigRevision: native.configRevision,
+        patch: { enabled },
+      });
+    const after = await this.notificationResetSnapshot(manifest, workspace, expected.id);
+    if (
+      after.nativeId !== expected.nativeId ||
+      after.hash !== expected.hash ||
+      after.enabled !== enabled
+    )
+      throw new Error('notification-reset-automation-unverified');
   }
 
   /** replace only the reset coordinator while its native schedule remains paused. */
