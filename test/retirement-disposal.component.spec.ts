@@ -156,7 +156,7 @@ describe('agent/retirement disposal', () => {
     });
   }
 
-  it('should remove exact direct work copies while preserving another target in the same chat', async () => {
+  for (const legacy of [false, true]) it(`should retire exact direct work while preserving destination custody (legacy=${legacy})`, async () => {
     const binding = {
       runtime: 'codex' as const,
       agentId: 'receiver',
@@ -204,7 +204,7 @@ describe('agent/retirement disposal', () => {
     };
     await agent.saveDirectEntries(store.scope, 'native-retirement', [retirement], []);
     const delivery: IssueDeliveryState = {
-      id: entry.id, binding: {
+      id: entry.id, ...(legacy ? {} : { publicationAttempt: '00000000-0000-4000-8000-000000000001' }), binding: {
         repositoryId: entry.repositoryId, issueId: entry.subjectId,
         threadId: 'task', worktree: root, branch: 'task', base: 'main',
         head: 'a'.repeat(40), authorId: account.nodeId,
@@ -226,7 +226,27 @@ describe('agent/retirement disposal', () => {
       assert.ok(pending.delivery?.pendingPush);
       const expected = retirementDeliveryEffects(pending.delivery, intake);
       const retained: typeof expected = [];
-      await retire(async (effects) => { retained.push(...effects); });
+      const reopen = () => new CodexDispatchStore('d'.repeat(64),
+        sqliteDispatchPersistence(agent, 'd'.repeat(64)));
+      await retire(async (effects) => {
+        retained.push(...effects);
+        await reopen().transaction(async (state, commit) => {
+          state.retirementEffects = [...(state.retirementEffects ?? []), ...effects];
+          await commit();
+        });
+      });
+      const compete = () => store.checkpoint(async (values, commit) => {
+        const other = values.find(v => v.id === unrelated.id)!;
+        other.delivery = { ...delivery, publicationAttempt: '00000000-0000-4000-8000-000000000002' };
+        await commit();
+      }, { id: unrelated.id });
+      await assert.rejects(compete(), /delivery-destination-in-use/);
+      await reopen().transaction(async (state, commit) => {
+        assert.deepEqual(state.retirementEffects, expected);
+        delete state.retirementEffects;
+        await commit();
+      });
+      await compete();
       assert.deepEqual(retained, expected);
       assert.ok(retained[0]?.creationAttempted && retained[0]?.pendingPush);
       // A late publisher cannot recreate the retired entry when its response arrives.
@@ -234,7 +254,7 @@ describe('agent/retirement disposal', () => {
     }, { id: entry.id });
     assert.deepEqual(await agent.readDirectEntries(store.scope, 'native-retirement'), [retirement]);
     await store.exclusive(async (entries) => {
-      assert.deepEqual(entries, [unrelated]);
+      assert.deepEqual(entries.map(e => e.id), [unrelated.id]);
     });
   });
 

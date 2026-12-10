@@ -147,6 +147,12 @@ export const dispatchRecords = sqliteTable(
     index('dispatch_records_retry').on(t.scope, t.retryAfter),
   ],
 );
+export const publicationDestinations = sqliteTable('publication_destinations', {
+  destination: text().primaryKey(),
+  attempt: text().notNull(),
+  owner: text().notNull(),
+});
+
 export const dispatchState = sqliteTable(
   'dispatch_state',
   {

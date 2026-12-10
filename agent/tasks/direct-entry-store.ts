@@ -1,4 +1,3 @@
-import withWorkflowLock from '../storage/workflow-lock.ts';
 import type { SessionStorage } from '../storage/storage-lifecycle.ts';
 import type { entriesSchema } from './retirement/native-retirement.ts';
 import type { implementationEntriesSchema } from './implementation/implementation-entry-state.ts';
@@ -59,9 +58,6 @@ export class DirectEntryStore<S extends typeof implementationEntriesSchema | typ
     });
   }
   async exclusive<T>(run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>, selection?: DirectEntrySelection) {
-    const edit = () => this.checkpoint(run, selection);
-    if (this.kind === 'native-retirement') return edit();
-    const path = this.storage.workflowLockPath('implementation', this.scope);
-    return withWorkflowLock(path, `direct ${this.kind} entries`, edit);
+    return this.checkpoint(run, selection);
   }
 }

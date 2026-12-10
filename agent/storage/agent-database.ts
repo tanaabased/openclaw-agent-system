@@ -1149,7 +1149,7 @@ class SqliteAgentStore extends SqliteDatabase {
     return rows.directEntries.map(directValue);
   }
 
-  removeImplementationEntries(scope: string, repositoryId: string, subjectId: string, expected: DirectEntry[]) {
+  removeImplementationEntries(scope: string, repositoryId: string, subjectId: string, expected: DirectEntry[], receipts: ReadonlyMap<string | undefined, string>) {
     return this.use(false, (db) => db.transaction((tx) => {
       assertPrivateStateLocksHeld();
       const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, 'implementation'),
@@ -1159,6 +1159,22 @@ class SqliteAgentStore extends SqliteDatabase {
       if (rows.length !== expected.length ||
           rows.some((row) => !isDeepStrictEqual(directValue(row), observed.get(row.id))))
         throw new Error('implementation-entry-conflict');
+      for (const entry of expected) {
+        if (!('delivery' in entry) || !entry.delivery?.publicationAttempt) continue;
+        const d = entry.delivery;
+        const owner = JSON.stringify([this.agentId, scope, entry.id]);
+        // An uncertain effect keeps ownership until its original receipt is observed.
+        const receipt = receipts.get(d.publicationAttempt);
+        // Reconciliation can settle the receipt after retain() and before this transaction.
+        const pending = receipt && db.$client.prepare(
+          "SELECT 1 FROM dispatch_state, json_each(dispatch_state.data, '$.retirementEffects') effect WHERE json_extract(effect.value, '$.id')=? AND json_extract(effect.value, '$.publicationAttempt')=?",
+        ).get(receipt, d.publicationAttempt!);
+        if (pending)
+          db.$client.prepare('UPDATE publication_destinations SET owner=? WHERE owner=? AND attempt=?')
+            .run(JSON.stringify([this.agentId, 'retired', receipt]), owner, d.publicationAttempt!);
+        else db.$client.prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+          .run(owner, d.publicationAttempt!);
+      }
       tx.delete(directEntries).where(key).run();
     }, { behavior: 'immediate' }));
   }
@@ -1191,6 +1207,51 @@ class SqliteAgentStore extends SqliteDatabase {
               throw new Error('implementation-entry-conflict');
             if (Buffer.byteLength(JSON.stringify({ scope, entries: [...others.map(directValue), next] })) > maximumDirectEntryBytes)
               throw new Error('The direct implementation entries exceeds its size limit.');
+            const delivery = next.delivery;
+            if (delivery?.publicationAttempt) {
+              const attempt = delivery.publicationAttempt;
+              const owner = JSON.stringify([this.agentId, scope, next.id]);
+              const client = db.$client;
+              if (delivery.reconciled) {
+                client.prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+                  .run(owner, attempt);
+              } else {
+                const keys: string[] = [];
+                if (delivery.creationAttempted && !delivery.pullRequest)
+                  keys.push(JSON.stringify(['create', delivery.binding.repositoryId, delivery.binding.branch, delivery.binding.base]));
+                if (delivery.pullRequest && delivery.contentUpdate && delivery.contentUpdateAttempted !== false)
+                  keys.push(JSON.stringify(['edit', delivery.pullRequest.pullRequestNodeId]));
+                for (const row of client.prepare('SELECT destination FROM publication_destinations WHERE owner=? AND attempt=?').all(owner, attempt)) {
+                  if (!keys.includes(String(row.destination))) client.prepare('DELETE FROM publication_destinations WHERE destination=? AND owner=? AND attempt=?').run(String(row.destination), owner, attempt);
+                }
+                for (const destination of keys) {
+                  // Pre-migration entries and retired receipts have no attempt key to backfill.
+                  // Consult the original evidence until its owner reconciles or retires it.
+                  const legacy = client.prepare(`
+                    SELECT 1 FROM direct_entries
+                    WHERE kind='implementation' AND NOT(scope=? AND id=?)
+                      AND data->>'$.delivery.publicationAttempt' IS NULL
+                      AND ((data->>'$.delivery.creationAttempted'=1 AND data->>'$.delivery.pullRequest' IS NULL
+                        AND json_array('create',repository_id,data->>'$.delivery.binding.branch',data->>'$.delivery.binding.base')=?)
+                      OR (data->>'$.delivery.contentUpdate' IS NOT NULL AND coalesce(data->>'$.delivery.contentUpdateAttempted',1)=1
+                        AND json_array('edit',data->>'$.delivery.pullRequest.pullRequestNodeId')=?))
+                    UNION ALL
+                    SELECT 1 FROM dispatch_state, json_each(data,'$.retirementEffects') e
+                    WHERE e.value->>'$.kind'='delivery' AND e.value->>'$.publicationAttempt' IS NULL AND
+                      ((e.value->>'$.creationAttempted'=1 AND json_array('create',
+                        (e.value->>'$.publication')->>'$.repositoryNodeId',(e.value->>'$.publication')->>'$.branch',
+                        (e.value->>'$.publication')->>'$.item.repositoryDefaultBranch')=?)
+                      OR ((e.value->>'$.publication')->>'$.contentUpdate' IS NOT NULL AND json_array('edit',
+                        (e.value->>'$.publication')->>'$.expectedPullRequest.pullRequestNodeId')=?))
+                    LIMIT 1`).get(scope, next.id, destination, destination, destination, destination);
+                  if (legacy) throw new Error('delivery-destination-in-use');
+                  client.prepare('INSERT INTO publication_destinations(destination,owner,attempt) VALUES (?,?,?) ON CONFLICT(destination) DO NOTHING')
+                    .run(destination, owner, attempt);
+                  if (!client.prepare('SELECT 1 FROM publication_destinations WHERE destination=? AND owner=? AND attempt=?').get(destination, owner, attempt))
+                    throw new Error('delivery-destination-in-use');
+                }
+              }
+            }
             const value = directRow(scope, kind, next);
             if (row) tx.update(directEntries).set(value).where(and(key, eq(directEntries.id, selection.id))).run();
             else tx.insert(directEntries).values(value).run();
@@ -1522,10 +1583,18 @@ class SqliteAgentStore extends SqliteDatabase {
             resetGeneration: 'initial',
             records: [],
           };
+          const pendingPublications = current.retirementEffects?.filter(effect => effect.publicationAttempt) ?? [];
           const before = custodyInputs(current.records);
           const { state, result } = change(current);
           if (!state) return { result };
           const { records, ...value } = state;
+          if (state.resetGeneration === current.resetGeneration) {
+            for (const receipt of pendingPublications) {
+              if (state.retirementEffects?.some(v => v.id === receipt.id)) continue;
+              db.$client.prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+                .run(JSON.stringify([this.agentId, 'retired', receipt.id]), receipt.publicationAttempt!);
+            }
+          }
           assertCheckoutCustody(db.$client, this.agentId, tx, scope, records, before);
           const row = { scope, ...dispatchStateRow(value) };
           tx.insert(dispatchState)

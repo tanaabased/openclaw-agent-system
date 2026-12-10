@@ -37,8 +37,10 @@ export default async function retirementLocalData(input: {
     input.sessionStorage,
   );
   const entries = (await store.inspect()).filter(owns);
-  await input.retain(entries.flatMap((entry) => retirementDeliveryEffects(entry.delivery, input.intake)));
+  const receipts = entries.flatMap((entry) => retirementDeliveryEffects(entry.delivery, input.intake));
+  await input.retain(receipts);
   await input.sessionStorage.removeImplementationEntries(
     store.scope, input.intake.repository.nodeId, input.intake.issue.nodeId, entries,
+    new Map(receipts.map(effect => [effect.publicationAttempt, effect.id])),
   );
 }

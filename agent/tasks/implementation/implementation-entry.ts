@@ -107,7 +107,7 @@ export default async function implementationEntry(
       if (!entry) throw new Error('implementation-entry-unavailable');
       return implementationEntryDelivery({ entry, action: input, deps });
     }
-    return store.exclusive(async (entries, save) => {
+    return store.checkpoint(async (entries, save) => {
       const entry = entries.find((record) => record.id === retained.id);
       if (!entry) throw new Error('implementation-entry-unavailable');
       return implementationEntryDelivery({ entry, action: input, deps, save });

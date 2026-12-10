@@ -1,4 +1,5 @@
 import { deliveryHasEffects, verifyDeliveryCommits } from './delivery-base.ts';
+import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import type { Static } from 'typebox';
 
@@ -155,6 +156,10 @@ export default async function implementationEntryDelivery(input: {
     title,
     body,
     creationAttempted: previous?.creationAttempted ?? false,
+    publicationRun: randomUUID(),
+    publicationAttempt: (!previous?.reconciled && previous?.publicationAttempt) || randomUUID(),
+    creationAttemptId: previous?.creationAttemptId ??
+      (!previous?.creationAttempted && !previous?.pullRequest ? randomUUID() : undefined),
     reconciled: false,
   };
   const contentUpdate = deliveryContentUpdate(previous, delivery);
@@ -186,6 +191,12 @@ export default async function implementationEntryDelivery(input: {
         'Publish authored title and body through the owning runtime within the existing publication scope. The native caller and selected issue determine the retained work; do not supply IDs or digests. Native denials stop publication; reconcile uncertain effects through their original receipts without replay.',
     };
   if (!save) throw new Error('implementation-delivery-checkpoint-required');
+  if (previous?.pendingPush && !previous.reconciled && !previous.creationAttempted) {
+    const ref = `refs/heads/${branch}`;
+    const [observed, observedRef] = (await git(['ls-remote', '--heads', 'origin', ref])).split(/\s+/u);
+    if (observedRef !== ref || observed !== previous.pendingPush.head)
+      throw new Error('delivery-push-uncertain');
+  }
   entry.delivery = delivery;
   await save();
   await publishIssueDelivery({
@@ -204,9 +215,12 @@ export default async function implementationEntryDelivery(input: {
       title,
       body,
       headSha: head,
+      creationAttemptId: delivery.creationAttemptId,
+      recoverCreation: delivery.creationAttempted && !delivery.pullRequest,
       linkIssue: true,
     },
     provider,
+    reconcileMarkedCreate: operation === 'reconcile',
     git:
       operation === 'reconcile'
         ? async (argv) => {

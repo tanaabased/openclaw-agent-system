@@ -18,6 +18,7 @@ export default async function publishIssueDelivery(input: {
   publication: IssueDeliveryInput & { headSha: string };
   provider: Pick<IssueDeliveryProvider, 'inspect' | 'publish'>;
   git(argv: string[]): Promise<string>;
+  reconcileMarkedCreate?: boolean;
   push?(head: string, ref: string, remotes: string[]): Promise<void>;
   authorize(): Promise<void>;
   beforeCreate?(): Promise<void>;
@@ -30,17 +31,25 @@ export default async function publishIssueDelivery(input: {
   delivery.reconciled = false;
   await save();
   const ref = `refs/heads/${publication.branch}`;
-  const head = publication.headSha;
+  let head = publication.headSha;
   const remoteHead =
     (await git(['ls-remote', '--heads', 'origin', ref])).trim().split(/\s/u)[0] ?? '';
   if (publication.adoptedPullRequest && !remoteHead)
     throw new Error('delivery-source-branch-missing');
   if (remoteHead && remoteHead !== head) {
-    if (!delivery.pullRequest) throw new Error('delivery-remote-head-diverged');
-    await git(['merge-base', '--is-ancestor', remoteHead, head]);
+    if (input.reconcileMarkedCreate && publication.recoverCreation && publication.creationAttemptId) {
+      if (!/^[a-f0-9]{40,64}$/u.test(remoteHead)) throw new Error('delivery-head-invalid');
+      // Recover the original create, never push the old commit over a later fast-forward.
+      await git(['merge-base', '--is-ancestor', head, remoteHead]);
+      head = remoteHead;
+    } else {
+      if (!delivery.pullRequest) throw new Error('delivery-remote-head-diverged');
+      await git(['merge-base', '--is-ancestor', remoteHead, head]);
+    }
   }
   const operation: IssueDeliveryInput = {
     ...publication,
+    headSha: head,
     expectedPullRequest: delivery.pullRequest,
     contentUpdate: delivery.contentUpdate,
     beforeLink: async () => {
