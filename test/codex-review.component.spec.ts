@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import reconcileCodexRetirementEffects from '../agent/tasks/retirement/codex-retirement-effects.ts';
 import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 
@@ -146,6 +147,29 @@ describe('agent/tasks/review native first review', () => {
   });
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
+
+  it('allows assignment to settle a retirement receipt during Codex provider readback', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, f.deps);
+    const receipt = { id: 'c'.repeat(64), kind: 'comment' as const, accountId: 'account', publication: '{}' };
+    await journal.exclusive(async (state, save) => {
+      state.retirementEffects = [receipt];
+      await save();
+    });
+    let settled = false;
+    await reconcileCodexRetirementEffects(f.pluginData, {
+      ...f.deps,
+      feedbackConnect: async () => {
+        await journal.exclusive(async (state, save) => {
+          delete state.retirementEffects;
+          await save();
+          settled = true;
+        }, false, 'assignment-next');
+        throw new Error('readback interrupted');
+      },
+    });
+    assert.ok(settled, 'assignment was blocked by provider readback');
+    assert.equal((await journal.read()).retirementEffects, undefined);
+  });
 
   it('should preserve a newer assignment occurrence while review activation is being checked', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);

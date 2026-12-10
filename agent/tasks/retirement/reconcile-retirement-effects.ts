@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import type DispatchStore from '../dispatch/dispatch-state.ts';
+import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
+import { workflowFailureStep } from '../workflow-failure.ts';
 import type { RetirementEffect } from './retirement-effects.ts';
 import type { FeedbackProvider } from '../feedback/feedback-provider.ts';
 import type IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
@@ -83,5 +87,31 @@ export default async function reconcileRetirementEffects(input: {
       effect.code = workflowFailure(error, 'retirement-effect-observation-unavailable').code;
     }
     await input.save();
+  }
+}
+
+export async function reconcileStoredRetirementEffects<R extends SharedDispatchRecord>(
+  store: DispatchStore<R>,
+  providers: Omit<Parameters<typeof reconcileRetirementEffects>[0], 'effects' | 'save'>,
+  signal: AbortSignal,
+) {
+  const snapshot = await store.transaction(async (state) => state, { signal });
+  for (const receipt of snapshot.retirementEffects ?? []) {
+    signal.throwIfAborted();
+    const effects = [structuredClone(receipt)];
+    await reconcileRetirementEffects({
+      ...providers,
+      effects,
+      save: () => workflowFailureStep('retirement-effect-checkpoint', () =>
+        store.checkpoint(snapshot.resetGeneration, (state) => {
+          const pending = state.retirementEffects;
+          const index = pending?.findIndex((entry) => entry.id === receipt.id) ?? -1;
+          if (!pending || index < 0 || !isDeepStrictEqual(pending[index], receipt)) return;
+          if (effects.length) pending[index] = effects[0]!;
+          else pending.splice(index, 1);
+          if (!pending.length) delete state.retirementEffects;
+        }, signal),
+      ),
+    });
   }
 }

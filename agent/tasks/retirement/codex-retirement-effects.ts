@@ -1,7 +1,7 @@
 import type { CodexDispatchDependencies } from '../dispatch/codex-dispatch-context.ts';
 import connectCodexFeedback from '../feedback/codex-feedback-client.ts';
 import { selectCodexTaskContext } from '../context/codex-task-context.ts';
-import reconcileRetirementEffects from './reconcile-retirement-effects.ts';
+import { reconcileStoredRetirementEffects } from './reconcile-retirement-effects.ts';
 import IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
 import { connectCodexThreads } from '../../codex-thread-client.ts';
 import { codexDispatchNative } from '../dispatch/codex-dispatch-native.ts';
@@ -33,10 +33,7 @@ export default async function reconcileCodexRetirementEffects(
       current.workspace,
       AbortSignal.timeout(20_000),
     ));
-  await store.exclusive(async (state, save) => {
-    await reconcileRetirementEffects({
-      effects: state.retirementEffects ?? [],
-      save,
+  await reconcileStoredRetirementEffects(store, {
       comments: async () => {
         const provider = await connect();
         return {
@@ -47,8 +44,5 @@ export default async function reconcileCodexRetirementEffects(
         };
       },
       delivery: async () => new IssueDeliveryProvider((await connect()).account),
-    });
-    if (!state.retirementEffects?.length) delete state.retirementEffects;
-    await save();
-  });
+  }, new AbortController().signal);
 }

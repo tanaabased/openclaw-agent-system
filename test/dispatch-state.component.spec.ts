@@ -1,5 +1,5 @@
 import { seedDispatchRows, readDispatchRows } from './dispatch-record-fixture.ts';
-import { reconcileStoredRetirementEffects } from '../agent/tasks/retirement/openclaw-retirement-effects.ts';
+import { reconcileStoredRetirementEffects } from '../agent/tasks/retirement/reconcile-retirement-effects.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import {
