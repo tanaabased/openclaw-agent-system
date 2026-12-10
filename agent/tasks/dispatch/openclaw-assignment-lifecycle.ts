@@ -133,7 +133,7 @@ export default async function reconcileOpenClawLifecycle(input: {
       record,
       manifest.agent.id,
       owner,
-      issueClosed,
+      issueClosed || (record.retirement?.operatorRequest?.targetId === record.id ? 'operator' : false),
     );
     if (observed && !observed.unavailableSession && !record.retirement)
       record.nativeInactive = observed.idle;
@@ -460,7 +460,7 @@ export default async function reconcileOpenClawLifecycle(input: {
                   agentId: manifest.agent.id,
                   cwd: record.worktree!,
                 },
-                issueClosed,
+                issueClosed || (record.retirement?.operatorRequest?.targetId === record.id ? 'operator' : false),
               );
               if (!live.idle || live.row.parentSessionKey !== child.parentSessionKey)
                 throw new Error('retirement-native-resource-protected');

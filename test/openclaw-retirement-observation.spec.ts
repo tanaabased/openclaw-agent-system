@@ -84,9 +84,33 @@ describe('agent/openclaw retirement observation', () => {
     f.history.pendingInputs = { total: 0, items: [], queuedCount: 1 };
     assert.equal((await observeRetiringSession(f.request, f.record, 'owner'))?.idle, false);
   });
+  it('should distinguish omitted history from a known empty live queue without exposing content', async () => {
+    const f = fixture();
+    for (const queuedCount of [undefined, 0, 1]) {
+      f.history.pendingInputs = { total: 1, items: [], queuedCount };
+      await assert.rejects(observeRetirementSession(f.request, f.record, 'owner', 'coordinator'), {
+        message: 'retirement-pending-inputs-unresolved',
+        cause: { total: 1, visible: 0, queued: queuedCount ?? null, activeRun: 'no' },
+      });
+    }
+  });
+  it('should require archived custody and known live execution for manual hidden history', async () => {
+    const f = fixture();
+    const observe = () => observeRetiringSession(f.request, f.record, 'owner', 'operator');
+    f.history.pendingInputs = { total: 1, items: [], queuedCount: 1 };
+    assert.equal((await observe())?.idle, false);
+    f.history.pendingInputs = { total: 1, items: [], queuedCount: 0 };
+    f.history.sessionInfo = { hasActiveRun: true };
+    assert.equal((await observe())?.idle, false);
+    f.history.sessionInfo = { hasActiveRun: false };
+    f.row.archived = false;
+    await assert.rejects(observe(), { message: 'retirement-pending-inputs-unresolved' });
+    f.row.archived = true;
+    f.history.pendingInputs = { total: 1, items: [] };
+    await assert.rejects(observe(), { message: 'retirement-pending-inputs-unresolved' });
+  });
   it('should reject incomplete, changing, duplicate and malformed pending custody', async () => {
     for (const pending of [
-      { total: 1, items: [] },
       { total: 1 },
       { total: -1, items: [] },
       { total: 0, items: [], queuedCount: '0' },

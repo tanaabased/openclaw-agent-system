@@ -47,7 +47,7 @@ export default async function retireOpenClawTask(options: {
     if (!record || !intake || record.reset) throw new Error('dispatch-retire-target-mismatch');
     try {
       await service.dependencies.credential.use(authority, (request) =>
-        observeRetirementSession(request, record, manifest.agent.id, owner),
+        observeRetirementSession(request, record, manifest.agent.id, owner, 'operator'),
       );
     } catch (error) {
       if ((!input.apply && !input.digest) || managedPullRequest(intake)) throw error;

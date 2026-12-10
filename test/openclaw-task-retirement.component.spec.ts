@@ -199,7 +199,7 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(effects.length, afterCleanup);
   });
 
-  for (const protection of ['none', 'running', 'pinned', 'dirty', 'invalid-config'] as const) {
+  for (const protection of ['none', 'archived-hidden-input', 'running', 'pinned', 'dirty', 'invalid-config'] as const) {
     it(`should retire old coordinator tasks manually with native protection: ${protection}`, async () => {
       await fixtureState.assignments(1, 1);
       const first = await fixtureState.next();
@@ -243,6 +243,10 @@ describe('agent/openclaw task-retirement', () => {
         fixtureState.config.plugins = {
           entries: { 'agent-system': { config: { cleanup: { graceMinutes: -1 } } } },
         };
+      if (protection === 'archived-hidden-input') {
+        fixtureState.sessions.get(before.threadId!)!.archived = true;
+        fixtureState.pendingInputHistoryTotal = 1;
+      }
       if (protection === 'running') fixtureState.histories.get(before.threadId!)!.active = true;
       if (protection === 'pinned') fixtureState.sessions.get(before.threadId!)!.pinned = true;
       await assert.rejects(
@@ -274,7 +278,7 @@ describe('agent/openclaw task-retirement', () => {
         assert.equal(after, undefined);
         assert.equal(
           fixtureState.calls.filter((call) => call.method === 'sessions.patch').length,
-          1,
+          protection === 'archived-hidden-input' ? 0 : 1,
         );
         const consumed = (await (
           await fixtureState.service.scope(fixtureState.manifest, fixtureState.root)
