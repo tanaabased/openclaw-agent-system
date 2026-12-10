@@ -1,4 +1,5 @@
 import type { BoundStorage } from '../../storage/storage-lifecycle.ts';
+import { DispatchSnapshotConflict } from './dispatch-snapshot-conflict.ts';
 import dispatchOwnershipSchema from './dispatch-ownership-schema.ts';
 import { reviewAdmissionSchema, reviewKey } from '../review/review-admission.ts';
 import { reviewDraftSchema } from '../../../channels/github/provider/review-draft.ts';
@@ -906,12 +907,17 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
                 'effective',
               ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
             )
-              throw Object.assign(new Error(stateSnapshotConflictCode), {
-                code: stateSnapshotConflictCode,
-              });
+              throw new DispatchSnapshotConflict(before, current, record.id);
           }
           options.reconcile?.(before, state, current);
-          const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
+          let merged: DispatchState<R>;
+          try {
+            merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
+          } catch (error) {
+            if (error instanceof Error && error.message === stateSnapshotConflictCode)
+              throw new DispatchSnapshotConflict(before, current);
+            throw error;
+          }
           options.validate?.(current, merged);
           if (isDeepStrictEqual(current, merged)) return { result: current };
           const saved = this.prepareSave(
@@ -1011,7 +1017,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
             !isDeepStrictEqual(current, committed) ||
             !isDeepStrictEqual(freshSnapshot.raw, snapshot.raw)
           )
-            throw new Error(stateSnapshotConflictCode);
+            throw new DispatchSnapshotConflict(snapshot.raw, freshSnapshot.raw);
           const { raw, retained } = this.prepareSave(state, snapshot, committed, intake, restore);
           await this.contract.persistence.save(raw, snapshot.raw);
           refreshStateSnapshot(state, retained);

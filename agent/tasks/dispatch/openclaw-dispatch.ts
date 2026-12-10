@@ -1087,7 +1087,7 @@ export default class OpenClawDispatch {
         if (openClawDispatchFailureCode(error) === stateSnapshotConflictCode)
           return {
             status: 'busy' as const,
-            code: stateSnapshotConflictCode,
+            ...workflowFailure(error, stateSnapshotConflictCode),
             ...(input.action === 'delivery'
               ? {
                   instructions: openClawDeliveryRecovery({

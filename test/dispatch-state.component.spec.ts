@@ -243,7 +243,10 @@ describe('agent/shared dispatch state', () => {
         };
         await commit();
       });
-      await assert.rejects(save(), /private-state-snapshot-conflict/);
+      await assert.rejects(save(), {
+        code: 'private-state-snapshot-conflict',
+        committedChanges: ['task:' + task.id.slice(0, 12) + ':retirement'],
+      });
     });
     const [record] = (await peer.read()).records;
     assert.equal(record?.retirement?.reason, 'issue-closed');

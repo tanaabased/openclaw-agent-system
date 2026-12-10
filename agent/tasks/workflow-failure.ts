@@ -4,6 +4,7 @@ import {
   type LockDiagnostic,
 } from '../../core/private-state-file-lock.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../../utils/provider-diagnostic.ts';
+import { DispatchSnapshotConflict } from './dispatch/dispatch-snapshot-conflict.ts';
 import AssessmentValidationError from './assessment/assessment-validation.ts';
 import WorkflowRequestError from './workflow-request-error.ts';
 import { ContextMaterialError } from './implementation/implementation-material.ts';
@@ -74,6 +75,7 @@ export default function workflowFailure(
   let diagnostic: ProviderDiagnostic | undefined;
   let origin: LockDiagnostic | undefined;
   let contention: PrivateStateContention | undefined;
+  let committedChanges: string[] | undefined;
   let snapshotConflict: 'owner' | 'occurrence' | undefined;
   let inputVerificationReason: string | undefined;
   let recovery: { instruction: string; fields?: string[] } | undefined;
@@ -85,6 +87,8 @@ export default function workflowFailure(
     seen.add(value);
     if (seen.size > 8) break;
     step ??= failureSteps.get(value);
+    if (value instanceof DispatchSnapshotConflict && value.committedChanges.length)
+      committedChanges ??= value.committedChanges;
     const innerCategory = exceptionCategory(value);
     if (category === 'error' || category === 'unknown') category = innerCategory;
     if (value instanceof PrivateStateFileLockBusyError) {
@@ -141,6 +145,7 @@ export default function workflowFailure(
     ...(diagnostic ? { providerDiagnostic: diagnostic } : {}),
     ...(origin ? { origin } : {}),
     ...(contention ? { contention } : {}),
+    ...(committedChanges ? { committedChanges } : {}),
     ...(snapshotConflict ? { snapshotConflict } : {}),
     ...(inputVerificationReason ? { inputVerificationReason } : {}),
     ...(recovery ? { recovery } : {}),

@@ -361,6 +361,7 @@ export default function createDispatchTool(input: {
                                 diagnostic.step,
                                 diagnostic.category,
                                 diagnostic.code,
+                                ...(failure.committedChanges ?? []),
                               ]
                                 .filter(Boolean)
                                 .join(' · '),
@@ -406,6 +407,26 @@ export default function createDispatchTool(input: {
               result = {
                 ...result,
                 notice: workflowNotice({ event: 'failure', changed: true, ...result }),
+                presentationInstructions: workflowNoticeInstructions(true),
+              };
+            }
+            if (
+              result &&
+              'committedChanges' in result &&
+              Array.isArray(result.committedChanges) &&
+              'status' in result &&
+              result.status === 'busy'
+            ) {
+              result = {
+                ...result,
+                notice: workflowNotice({
+                  event: 'failure',
+                  changed: true,
+                  code: 'private-state-snapshot-conflict',
+                  facts: [
+                    { label: 'Committed changes', value: result.committedChanges.join(', ') },
+                  ],
+                }),
                 presentationInstructions: workflowNoticeInstructions(true),
               };
             }

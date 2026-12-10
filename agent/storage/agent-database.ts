@@ -54,6 +54,7 @@ import {
 } from './dispatch-backend.ts';
 import { reconcilePickupState } from '../issue-pickup-reconcile.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
+import { DispatchSnapshotConflict } from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
 import { constants } from 'node:fs';
@@ -1783,7 +1784,7 @@ class SqliteAgentStore extends SqliteDatabase {
         value = { ...value, openclawOccurrence: current.openclawOccurrence };
       }
       if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
-        throw new Error(stateSnapshotConflictCode);
+        throw new DispatchSnapshotConflict(expected, current);
       return { state: { ...value, records }, result: undefined };
     });
   }
