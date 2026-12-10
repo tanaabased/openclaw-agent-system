@@ -2532,28 +2532,36 @@ describe('agent/codex dispatch', () => {
     assert.deepEqual(await fixtureState.readDispatchState(), before);
   });
 
-  it('should defer pre-transaction continuation contention without consuming work or action counters', async () => {
+  it('should preserve work and the last action after pre-transaction continuation contention', async () => {
     const work = await fixtureState.workIssue();
-    const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
-    const store = current.journal;
-    const before = await store.read();
-    const lock = properLockfile.lock;
-    properLockfile.lock = async (path, options) => {
-      if (String(path) === store.contract.persistence.lockPath)
-        throw Object.assign(new Error('acquisition exhausted'), {
-          code: 'private-state-file-lock-busy',
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const before = await journal.read();
+    const native = work.continuation.native!;
+    work.continuation.native = {
+      ...native,
+      occurrence: async (...args) => {
+        const occurrence = await native.occurrence(...args);
+        // Commit another writer's progress after next reads but before it claims an action.
+        await journal.transaction(async (state, save) => {
+          state.continuationRun = { id: occurrence.id, actions: 11 };
+          state.records.find((record) => record.id === work.id)!.intakeReportedAt = fixtureState.now;
+          await save();
         });
-      return lock(path, options);
+        return occurrence;
+      },
     };
-    try {
-      const response = await work.run('next');
-      assert.equal(response.status, 'busy');
-      assert.ok('changed' in response && response.changed === false);
-      assert.deepEqual(await store.read(), before);
-    } finally {
-      properLockfile.lock = lock;
-    }
+    await assert.rejects(work.run('next'), { code: 'private-state-snapshot-conflict' });
+    work.continuation.native = native;
+    const expected = structuredClone(before);
+    expected.records.find((record) => record.id === work.id)!.intakeReportedAt = fixtureState.now;
+    const { id } = await native.occurrence('intake-thread');
+    expected.continuationRun = { id, actions: 11 };
+    assert.deepEqual(await journal.read(), expected);
     assert.equal((await work.run('next')).status, 'reconciled');
+    expected.continuationRun.actions = 12;
+    assert.deepEqual(await journal.read(), expected);
+    assert.equal((await work.run('next')).status, 'budget-exhausted');
+    assert.deepEqual(await journal.read(), expected);
   });
 
   for (const mode of ['work', 'auto'] as const)
