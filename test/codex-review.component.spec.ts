@@ -171,6 +171,53 @@ describe('agent/tasks/review native first review', () => {
     assert.equal((await journal.read()).retirementEffects, undefined);
   });
 
+  it('allows assignment registration while the review coordinator checks a retired review', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const receipt = {
+      id: 'c'.repeat(64), kind: 'review' as const, accountId: account.nodeId,
+      publication: JSON.stringify({
+        item: { lifecycleId: 'pull-request-review', repositoryOwner: 'owner', repositoryName: 'repo', repositoryNodeId: 'R_repo', number: 3 },
+        head: ci.head, publicationId: 'retired-review',
+        draft: { event: 'COMMENT', body: 'Needs a follow-up.', comments: [] },
+      }),
+    };
+    await journal.exclusive(async (state, save) => {
+      state.retirementEffects = [receipt];
+      await save();
+    });
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const list = client.reviews.listReviews;
+    let registered = false;
+    client.reviews.listReviews = async (...args) => {
+      await journal.exclusive(async (state, save) => {
+        await acceptCodexIntakeOccurrence(state, {
+          id: 'other-assignment', automationId: 'issue-assignments',
+          currentTimeIso: new Date(f.now).toISOString(),
+        }, async () => {}, save);
+        registered = true;
+      }, false, 'occurrence-registration');
+      return list(...args);
+    };
+    deps.connect = async () => client;
+    await call('next');
+    assert.ok(registered, 'review receipt lookup blocked assignment registration');
+    const state = await journal.read();
+    assert.equal(state.run?.id, 'other-assignment');
+    assert.equal(state.retirementEffects?.[0]?.code, 'retirement-effect-unconfirmed');
+    await reconcileCodexRetirementEffects(f.pluginData, f.deps);
+    assert.deepEqual((await journal.read()).retirementEffects, state.retirementEffects);
+
+    client.reviews.listReviews = async (...args) => {
+      await journal.reset('after-review');
+      return list(...args);
+    };
+    const result = await call('next');
+    assert.equal(result.status, 'unchanged');
+    assert.ok('retirementReceiptWarning' in result);
+    assert.equal((await journal.read()).retirementEffects, undefined);
+    assert.equal(writes, 0);
+  });
+
   it('should preserve a newer assignment occurrence while review activation is being checked', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const activation = deps.activation!;

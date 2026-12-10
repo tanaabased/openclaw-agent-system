@@ -96,14 +96,26 @@ export async function reconcileStoredRetirementEffects<R extends SharedDispatchR
   signal: AbortSignal,
 ) {
   const snapshot = await store.transaction(async (state) => state, { signal });
-  for (const receipt of snapshot.retirementEffects ?? []) {
+  return reconcileRetirementSnapshot(store, snapshot.resetGeneration,
+    snapshot.retirementEffects ?? [], providers, signal);
+}
+
+export async function reconcileRetirementSnapshot<R extends SharedDispatchRecord>(
+  store: DispatchStore<R>,
+  generation: string | undefined,
+  receipts: RetirementEffect[],
+  providers: Omit<Parameters<typeof reconcileRetirementEffects>[0], 'effects' | 'save'>,
+  signal: AbortSignal,
+) {
+  for (const receipt of receipts) {
+    if (receipt.kind === 'review' && !providers.review) continue;
     signal.throwIfAborted();
     const effects = [structuredClone(receipt)];
     await reconcileRetirementEffects({
       ...providers,
       effects,
       save: () => workflowFailureStep('retirement-effect-checkpoint', () =>
-        store.checkpoint(snapshot.resetGeneration, (state) => {
+        store.checkpoint(generation, (state) => {
           const pending = state.retirementEffects;
           const index = pending?.findIndex((entry) => entry.id === receipt.id) ?? -1;
           if (!pending || index < 0 || !isDeepStrictEqual(pending[index], receipt)) return;

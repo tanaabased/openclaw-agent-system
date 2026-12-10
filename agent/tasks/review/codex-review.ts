@@ -60,7 +60,7 @@ import { resolve } from 'node:path';
 import codexContinuationNative from '../implementation/codex-continuation-native.ts';
 import deliverTaskInput from '../context/task-input-delivery.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
-import reconcileRetirementEffects from '../retirement/reconcile-retirement-effects.ts';
+import { reconcileRetirementSnapshot } from '../retirement/reconcile-retirement-effects.ts';
 import { codexHeartbeatEnvelope } from '../../codex-heartbeat.ts';
 import codexSessionSettings from '../../models/codex-session-settings.ts';
 
@@ -244,7 +244,8 @@ export default async function codexReview(
           'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
       };
     }
-    return await journal.exclusive(async (state, save, signal) => {
+    let observeRetiredReviews: (() => Promise<void>) | undefined;
+    const result = await journal.exclusive(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
         ? state.records.filter(
@@ -371,27 +372,16 @@ export default async function codexReview(
         await save();
       }
       if (input.operation === 'next' || input.operation === 'retire') {
-        const effects = (state.retirementEffects ?? []).filter(
-          (effect) => effect.kind === 'review',
-        );
-        if (effects.length)
-          await reconcileRetirementEffects({
-            effects,
-            comments: async () => {
-              throw new Error('review-retirement-wrong-effect');
-            },
-            delivery: async () => {
-              throw new Error('review-retirement-wrong-effect');
-            },
+        const receipts = (state.retirementEffects ?? []).filter((effect) => effect.kind === 'review');
+        if (receipts.length) {
+          const generation = state.resetGeneration;
+          const snapshot = structuredClone(receipts);
+          observeRetiredReviews = () => reconcileRetirementSnapshot(journal, generation, snapshot, {
+            comments: async () => { throw new Error('review-retirement-wrong-effect'); },
+            delivery: async () => { throw new Error('review-retirement-wrong-effect'); },
             review: async () => client,
-            save: async () => {
-              state.retirementEffects = [
-                ...(state.retirementEffects ?? []).filter((effect) => effect.kind !== 'review'),
-                ...effects,
-              ];
-              await save();
-            },
-          });
+          }, AbortSignal.timeout(20_000));
+        }
         const retirement = await retireCodexReviews({
           current,
           journal,
@@ -817,6 +807,15 @@ export default async function codexReview(
         ...(obstacles.length ? { obstacles } : {}),
       };
     });
+    // Receipt housekeeping must not hide a handoff the locked action already prepared.
+    if (observeRetiredReviews) {
+      try {
+        await observeRetiredReviews();
+      } catch (error) {
+        return { ...result, retirementReceiptWarning: workflowFailure(error, 'retirement-effect-checkpoint').code };
+      }
+    }
+    return result;
   } finally {
     await connection?.close();
   }
