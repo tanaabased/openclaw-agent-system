@@ -12,10 +12,18 @@ async function main() {
     if (!name.endsWith('.sqlite')) continue;
     const db = new DatabaseSync(join(storage, name), { readOnly: true });
     try {
-      assert.equal(
-        db.prepare('SELECT id FROM dispatch_records WHERE id = ?').get(before.id),
-        undefined,
-      );
+      // Show whether cleanup was rechecked and how far it got without dumping task data.
+      const retained = db
+        .prepare(
+          `SELECT lifecycle_checked_at AS lastCheck, retirement_eligible_at AS eligibleAt,
+                  json_extract(data, '$.retirement.code') AS code,
+                  json_extract(data, '$.nativeInactive') AS nativeInactive,
+                  json_extract(data, '$.retirement.archivedAt') AS archivedAt,
+                  json_extract(data, '$.retirement.worktreeRemovedAt') AS worktreeRemovedAt
+             FROM dispatch_records WHERE id = ?`,
+        )
+        .get(before.id);
+      assert.equal(retained, undefined, 'Disposal incomplete: ' + JSON.stringify(retained));
     } finally {
       db.close();
     }

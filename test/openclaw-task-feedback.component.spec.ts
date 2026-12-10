@@ -1674,7 +1674,8 @@ describe('agent/openclaw task-feedback', () => {
       fixtureState.coordinator,
       { action: 'report' },
     );
-    assert.ok('response' in unchanged && unchanged.response === '');
+    assert.ok('response' in unchanged, 'expected an intake report');
+    assert.equal(unchanged.response, '', 'an unchanged obstacle should not produce another report');
     const occurrenceStartedAt = Date.now();
     await fixtureState.service.check(fixtureState.manifest, fixtureState.root);
     paused = false;
