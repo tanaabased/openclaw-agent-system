@@ -56,6 +56,7 @@ describe('agent/openclaw task-launch', () => {
       });
       let prHead = 'a'.repeat(40);
       let providerReads = 0;
+      let duringPreview: (() => Promise<void>) | undefined;
       fixtureState.service.dependencies.assessmentGit = async ({ argv }) =>
         argv.includes('--show-toplevel') ? fixtureState.root : prHead;
       fixtureState.service.dependencies.delivery = async () => ({
@@ -64,6 +65,7 @@ describe('agent/openclaw task-launch', () => {
           identity: fixtureState.fixture.client.identity,
           execute: async (argv) => {
             providerReads++;
+            await duringPreview?.();
             const data = argv.some((arg) => arg.includes('/pulls/'))
               ? {
                   nodeId: 'PR_7',
@@ -126,6 +128,13 @@ describe('agent/openclaw task-launch', () => {
         });
       }
       const unrelated = (await journal.read()).records[1]!;
+      duringPreview = async () => {
+        duringPreview = undefined;
+        await journal.exclusive(async (state, save) => {
+          state.checked = { at: 1, digest: 'a'.repeat(64) };
+          await save();
+        }, false);
+      };
       const preview = await fixtureState.service.run(
         fixtureState.manifest,
         fixtureState.root,

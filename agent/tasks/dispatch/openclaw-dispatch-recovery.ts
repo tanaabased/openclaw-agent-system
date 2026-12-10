@@ -4,7 +4,8 @@ import type { AgentManifest } from '../../../manifest/types.ts';
 import { automationHash } from '../../automation-hash.ts';
 import recoverIssueTask, { pendingRecoveryFeedback } from './issue-task-recovery.ts';
 import type OpenClawDispatchContext from './openclaw-dispatch-context.ts';
-import type { OpenClawDispatchRecord } from './openclaw-dispatch-state.ts';
+import { isDeepStrictEqual } from 'node:util';
+import type { OpenClawDispatchRecord, OpenClawDispatchState } from './openclaw-dispatch-state.ts';
 import openClawEntryContext from '../context/openclaw-entry-context.ts';
 import openClawNativeTurns from '../../openclaw-native-turns.ts';
 import { observeRetiringSession } from '../retirement/openclaw-retirement-observation.ts';
@@ -33,7 +34,7 @@ export default async function recoverOpenClawTask(options: {
     },
     async (entry) => {
       const current = await service.scope(manifest, workspace);
-      return current.journal.exclusive(async (state, save) => {
+      const recover = async (state: OpenClawDispatchState, save: () => Promise<void>) => {
         const record = state.records.find((record) => record.id === input.id);
         if (!record) throw new Error('dispatch-recovery-owner-missing');
         if (
@@ -131,7 +132,20 @@ export default async function recoverOpenClawTask(options: {
             return adopted;
           },
         });
-      }, true, 'assignment-recovery');
+      };
+      if (input.apply || input.digest !== undefined)
+        return current.journal.exclusive(recover, true, 'assignment-recovery');
+      return current.journal.transaction(async (state) => {
+        const key = state.records.find((r) => r.id === input.id)?.issueKey;
+        const owners = (s: OpenClawDispatchState) => s.records.filter((r) => r.issueKey === key);
+        const before = structuredClone(owners(state));
+        const preview = await recover(state, async () => { throw new Error('dispatch-recovery-stale'); });
+        await entry.assertCurrent();
+        const latest = await current.journal.read();
+        if (latest.resetGeneration !== state.resetGeneration || !isDeepStrictEqual(before, owners(latest)))
+          throw new Error('dispatch-recovery-stale');
+        return preview;
+      });
     },
   );
 }
