@@ -580,7 +580,8 @@ export default class OpenClawDispatchCoordinator {
       try {
         const activity = await this.context.dependencies.credential.use(
           { ...authority, signal },
-          (request) => observeIssueActivity(request, record, this.context.dependencies.config()),
+          (request) =>
+            observeIssueActivity(request, record, this.context.dependencies.config(), 'capacity'),
         );
         record.nativeInactive = !activity.busy;
       } catch {

@@ -400,6 +400,30 @@ describe('agent/openclaw dispatch', () => {
     assert.equal(fixtureState.creates().length, 1);
   });
 
+  for (const [activity, occupied] of [
+    ['idle', 0],
+    ['running', 1],
+    ['queued', 1],
+    ['replaced', 1],
+    ['unreadable', 1],
+  ] as const)
+    it(`should count ${occupied}/3 slots for an archived ${activity} session`, async () => {
+      const f = fixtureState;
+      await f.prepare(await f.next());
+      f.session!.archived = true;
+      f.active = activity === 'running';
+      if (activity === 'queued') f.inputReceipts.push({ runId: 'queued', state: 'pending' });
+      if (activity === 'replaced') f.session!.sessionId = 'different-session';
+      f.historyRejected = activity === 'unreadable';
+      f.coordinator.runId = 'observe-archived';
+      await f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      assert.deepEqual(openClawCapacity(await journal.read(), 3), {
+        occupied,
+        available: 3 - occupied,
+      });
+    });
+
   it('should refuse retry when retirement starts after target selection', async () => {
     const selected = await fixtureState.next();
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
