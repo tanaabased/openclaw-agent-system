@@ -69,7 +69,8 @@ export function withDispatchLock<T>(
     contention: {
       category: 'dispatch',
       operation,
-      timeoutMs: wait ? 10000 : 0,
+      // Absorb brief poll collisions without spending the full action wait budget.
+      timeoutMs: wait ? 10_000 : 2_000,
       retryMs: 250,
       signal,
     },

@@ -596,7 +596,7 @@ async function runCodexFeedbackScoped(
         }
       }
       return { status: 'idle' };
-    }, !['next', 'reconcile'].includes(input.action));
+    }, input.action !== 'next');
     if (input.action === 'context' && response.status === 'verified')
       return feedbackContextMaterial(
         response,

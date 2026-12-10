@@ -393,6 +393,7 @@ async function executeCodexDispatch(
     !!dispatchState.run &&
     dispatchState.run.automationId !== activation.nativeId;
   const waitForLock =
+    operatorAction ||
     childAction ||
     action === 'report' ||
     (overlappingAutomation && ['observe-denials', 'next'].includes(action));
