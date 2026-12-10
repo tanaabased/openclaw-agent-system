@@ -299,6 +299,59 @@ describe('agent database', () => {
     }
   });
 
+  it('should recognize the restored publication migration without losing outstanding installation claims', async () => {
+    const { installation } = bind(root, 'receiver');
+    await installation.install();
+    using shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
+    const history = shared.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all();
+    const historical = '20261210051800_publication_destinations';
+    assert.ok(history.some(({ name }) => name === historical));
+    const incomplete = join(root, 'incomplete');
+    for (const name of await readdir(join(schemaRoot, 'installation-migrations'))) {
+      if (name !== historical) await cp(join(schemaRoot, 'installation-migrations', name),
+        join(incomplete, 'installation-migrations', name), { recursive: true });
+    }
+    const agentIds = ['north', 'south'];
+    for (const [i, agentId] of agentIds.entries()) {
+      shared.prepare('INSERT INTO publication_destinations VALUES (?,?,?)').run(
+        JSON.stringify(['edit', 'PR_' + i]), 'attempt-' + i,
+        JSON.stringify([agentId, i ? 'retired' : 'scope', 'receipt-' + i]));
+    }
+    const select = 'SELECT destination,attempt,owner FROM publication_destinations ORDER BY destination';
+    const outstanding = shared.prepare(select).all();
+    assert.match((await bind(root, 'receiver', incomplete).installation.inspect()).message,
+      /unknown applied migration 20261210051800/);
+    assert.equal((await installation.inspect()).status, 'healthy');
+    assert.equal((await installation.install()).status, 'unchanged');
+    assert.deepEqual(shared.prepare('SELECT * FROM __drizzle_migrations ORDER BY id').all(), history);
+
+    // Offline copy rehearsal only. Real cutover must bind each row to the
+    // original receipt and keep publishers stopped until all rows reconcile.
+    for (const agentId of agentIds) {
+      await bind(root, agentId).agent.install();
+      using agent = new DatabaseSync(join(root, 'agents', agentId + '.sqlite'));
+      const expected = outstanding.filter(({ owner }) => JSON.parse(String(owner))[0] === agentId);
+      assert.equal(expected.length, 1);
+      const copy = () => {
+        for (const { destination, attempt, owner } of expected) {
+          agent.prepare('INSERT INTO publication_destinations(destination,attempt,owner) VALUES (?,?,?) ON CONFLICT(destination) DO NOTHING')
+            .run(destination!, attempt!, owner!);
+          if (!agent.prepare('SELECT 1 FROM publication_destinations WHERE destination=? AND attempt=? AND owner=?')
+            .get(destination!, attempt!, owner!)) throw new Error('conflicting claim');
+        }
+      };
+      const destination = expected[0]!.destination!;
+      agent.prepare('INSERT INTO publication_destinations VALUES (?,?,?)').run(destination, 'other', 'other');
+      assert.throws(copy, /conflicting claim/);
+      assert.equal(agent.prepare('SELECT attempt FROM publication_destinations').get()?.attempt, 'other');
+      agent.prepare('DELETE FROM publication_destinations WHERE attempt=?').run('other');
+      copy();
+      copy(); // Resume after the target commit, before cutover.
+      assert.deepEqual(agent.prepare(select).all(), expected);
+      assert.deepEqual(shared.prepare(select).all(), outstanding);
+    }
+  });
+
   it('should recheck the installation journal before saving a launcher verified by binding', async () => {
     const { installation } = bind(root, 'receiver');
     const record = { path: '/bin/original', sha256: 'a'.repeat(64) };
