@@ -555,6 +555,34 @@ describe('agent/shared dispatch state', () => {
       assert.equal((await store.read()).isolatedRecords?.length, 1);
     });
 
+    it(`should checkpoint ${runtime} intake without blocking independent dispatch writes`, async () => {
+      const store = makeStore();
+      await write(store, [healthy()]);
+      const checked = { at: 1, digest: 'a'.repeat(64) };
+      await store.observeIntake(async (state, save) => {
+        await store.exclusive(async (current, commit) => {
+          current.records[0]!.context = 'independent work';
+          await commit();
+        }, false);
+        state.checked = checked;
+        await save();
+      });
+      assert.equal((await store.read()).records[0]!.context, 'independent work');
+      await store.observeIntake(async (state, save) => {
+        await store.observeIntake(async (winner, commit) => {
+          winner.checked = { ...checked, at: 2 };
+          await commit();
+        });
+        delete state.checked;
+        await assert.rejects(save(), /private-state-snapshot-conflict/);
+      });
+      assert.equal((await store.read()).checked?.at, 2);
+      await store.observeIntake(async (_state, save) => {
+        await store.reset('new-generation');
+        await assert.rejects(save(), /notification-reset-stale-operation/);
+      });
+    });
+
     it(`should inspect ${runtime} intake without interpreting another task's damaged effects`, async () => {
       const store = makeStore();
       await write(store, [healthy(), damaged()]);

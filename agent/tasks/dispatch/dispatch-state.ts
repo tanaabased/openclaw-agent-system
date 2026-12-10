@@ -704,18 +704,30 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       save: () => Promise<void>,
     ) => Promise<T>,
   ): Promise<T> {
-    return this.exclusive(
-      async (state, save) => {
-        const observation = { run: state.run, checked: state.checked };
-        return run(observation, async () => {
-          state.run = observation.run;
-          state.checked = observation.checked;
-          await save();
-        });
-      },
-      true,
-      'intake-observation',
-    );
+    await this.assertManagement();
+    const snapshot = await this.readEnvelope();
+    const fields = (state: DispatchState<R>) => ({ run: state.run, checked: state.checked });
+    let expected = fields(snapshot);
+    const observation = structuredClone(expected);
+    return run(observation, async () => {
+      await this.assertManagement();
+      const next = structuredClone({ run: observation.run, checked: observation.checked });
+      await this.contract.persistence.checkpoint(this.scope, (stored) => {
+        const current = normalizeDispatchPickup(stored);
+        this.validateEnvelope(current);
+        if (current.resetGeneration !== snapshot.resetGeneration)
+          throw new Error('notification-reset-stale-operation');
+        if (!isDeepStrictEqual(fields(current), expected)) {
+          if (isDeepStrictEqual(fields(current), next)) return { result: undefined };
+          throw new Error(stateSnapshotConflictCode);
+        }
+        const proposed = { ...current, ...next };
+        this.validateEnvelope(proposed);
+        const state = JSON.parse(assertDispatchStorage(proposed, false)) as DispatchState<R>;
+        return { state, result: undefined };
+      });
+      expected = next;
+    });
   }
   /** A hint for native context discovery. The caller must verify the owner against the full journal. */
   async threadContextCandidates(threadId: string): Promise<R[]> {
