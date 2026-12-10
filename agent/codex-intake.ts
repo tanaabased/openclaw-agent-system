@@ -2,7 +2,7 @@ import { codexPickupStore } from './storage/codex-storage.ts';
 import { withDispatchTask } from './tasks/dispatch/dispatch-task-scope.ts';
 import IssuePickupFailure from './issue-pickup-failure.ts';
 import { omit } from 'lodash-es';
-import { issuePickupPolicyDigest } from './issue-pickup-authority.ts';
+import { issuePickupPolicyDigest, type IssuePickupAuthority } from './issue-pickup-authority.ts';
 import workflowFailure from './tasks/workflow-failure.ts';
 import type { GitHubNotificationPolicy } from '../channels/github/workflow-policy.ts';
 import issuePickupReport from './issue-pickup-report.ts';
@@ -15,7 +15,6 @@ import {
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
 import type { IssuePickupClient } from '../channels/github/provider/issue-pickup-client.ts';
 import { assertDispatchStorage } from './tasks/dispatch/dispatch-storage.ts';
-import type { IssuePickupAuthority } from './issue-pickup-authority.ts';
 import { connectCodexGitHub } from './codex-github-client.ts';
 import {
   selectCodexTaskContext,
@@ -481,11 +480,17 @@ export async function prepareCodexPickupEnrollment(
       resetGeneration,
       assertCurrent: async () => {
         const live = await selectCodexTaskContext(pluginData, deps);
-        if (live.store.location.scope !== current.store.location.scope ||
-            live.workspace !== current.workspace || live.agentId !== current.agentId)
+        if (
+          live.store.location.scope !== current.store.location.scope ||
+          live.workspace !== current.workspace ||
+          live.agentId !== current.agentId
+        )
           throw new IntakeError('intake-workspace-binding-changed');
-        if (!live.policy?.policy.issuePickup || live.policy.username !== current.policy?.username ||
-            issuePickupPolicyDigest(live.policy.policy) !== digest)
+        if (
+          !live.policy?.policy.issuePickup ||
+          live.policy.username !== current.policy?.username ||
+          issuePickupPolicyDigest(live.policy.policy) !== digest
+        )
           throw new IntakeError('issue-pickup-enrollment-changed');
       },
     },

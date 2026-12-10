@@ -122,21 +122,26 @@ describe('agent/issue-launch', () => {
       });
       const other = { ...fixture.item, number: 4, nodeId: 'I_other', databaseId: 44 };
       const original = fixture.client.getItem;
-      fixture.client.getItem = async (...args) =>
-        args[2] === 4 ? other : original(...args);
+      fixture.client.getItem = async (...args) => (args[2] === 4 ? other : original(...args));
       let replace = false;
-      const verify = () => issueLaunch({
-        action: { action: 'launch', operation: 'context', target: 'owner/repo#3' },
-        context, journal, scope: journal.scope, intakeStore: store, client: client(),
-        create: (record) => record,
-        verifyExisting: async () => {
-          if (replace) await journal.exclusive(async (state, save) => {
-            state.records[0]!.threadId = 'replacement-thread';
-            await save();
-          });
-          else assert.equal((await launch('owner/repo#4')).status, 'routing-required');
-        },
-      });
+      const verify = () =>
+        issueLaunch({
+          action: { action: 'launch', operation: 'context', target: 'owner/repo#3' },
+          context,
+          journal,
+          scope: journal.scope,
+          intakeStore: store,
+          client: client(),
+          create: (record) => record,
+          verifyExisting: async () => {
+            if (replace)
+              await journal.exclusive(async (state, save) => {
+                state.records[0]!.threadId = 'replacement-thread';
+                await save();
+              });
+            else assert.equal((await launch('owner/repo#4')).status, 'routing-required');
+          },
+        });
       assert.equal((await verify()).status, 'existing');
       replace = true;
       await assert.rejects(verify(), /launch-owner-changed/);
@@ -242,7 +247,9 @@ describe('agent/issue-launch', () => {
       const retry = await launch();
       assert.ok('id' in retry && retry.id === first.id);
       assert.deepEqual(writes, [3, 4]);
-      const event = (await store.read())?.observedAssignments?.find(entry => entry.consumedBy === first.id);
+      const event = (await store.read())?.observedAssignments?.find(
+        (entry) => entry.consumedBy === first.id,
+      );
       assert.equal(event?.assignment.nodeId, fixture.events[0]!.nodeId);
     });
 

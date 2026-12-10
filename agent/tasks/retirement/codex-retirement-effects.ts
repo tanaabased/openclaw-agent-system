@@ -33,7 +33,9 @@ export default async function reconcileCodexRetirementEffects(
       current.workspace,
       AbortSignal.timeout(20_000),
     ));
-  await reconcileStoredRetirementEffects(store, {
+  await reconcileStoredRetirementEffects(
+    store,
+    {
       comments: async () => {
         const provider = await connect();
         return {
@@ -44,5 +46,7 @@ export default async function reconcileCodexRetirementEffects(
         };
       },
       delivery: async () => new IssueDeliveryProvider((await connect()).account),
-  }, new AbortController().signal);
+    },
+    new AbortController().signal,
+  );
 }

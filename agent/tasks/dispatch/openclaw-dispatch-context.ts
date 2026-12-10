@@ -153,7 +153,11 @@ export interface OpenClawTaskDependencies {
   }): Promise<OpenClawDeliveryConnection>;
 }
 export interface OpenClawDispatchDependencies extends OpenClawTaskDependencies {
-  deliveryTrace?(call: string, operation: string, event: {stage:string;status:string;elapsedMs:number}): void;
+  deliveryTrace?(
+    call: string,
+    operation: string,
+    event: { stage: string; status: string; elapsedMs: number },
+  ): void;
   intake: Pick<OpenClawIntake, 'run' | 'check' | 'inspect' | 'readiness'>;
 }
 export function openClawDispatchFailureCode(error: unknown): string {

@@ -9,14 +9,16 @@ import { automationHash } from '../agent/automation-hash.ts';
 import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
 import reconcileOpenClawLifecycle from '../agent/tasks/dispatch/openclaw-assignment-lifecycle.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../agent/discovery-budget.ts';
-import { saveFeedbackCheckpoint as discoveryCheckpoint } from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
+import {
+  scanOpenClawFeedback,
+  saveFeedbackCheckpoint as discoveryCheckpoint,
+} from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
 import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import openClawConditionCheck from '../agent/openclaw-condition-check.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import { pendingRecoveryFeedback } from '../agent/tasks/dispatch/issue-task-recovery.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import OpenClawDispatch from '../agent/tasks/dispatch/openclaw-dispatch.ts';
-import { scanOpenClawFeedback } from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
 import { feedbackTarget } from '../agent/tasks/feedback/reply-target.ts';
 import type { GitHubCanonicalIssueComment } from '../channels/github/provider/comment-admission.ts';
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
@@ -772,24 +774,36 @@ describe('agent/openclaw task-feedback', () => {
       f.service.dependencies.now = () => baseline + 300_000;
       f.service.dependencies.connect = async (...args) => {
         const client = await connect(...args);
-        return { ...client, getItem: async (...params) => {
-          const item = await client.getItem(...params);
-          if (change === 'reset') await journal.reset('replacement-generation');
-          else await journal.exclusive(async (state, save) => {
-            state.records[0]!.lifecycleCheckedAt = baseline + 1;
-            await save();
-          }, false, 'assignment-next');
-          changed = true;
-          return { ...item, state: 'closed' };
-        }};
+        return {
+          ...client,
+          getItem: async (...params) => {
+            const item = await client.getItem(...params);
+            if (change === 'reset') await journal.reset('replacement-generation');
+            else
+              await journal.exclusive(
+                async (state, save) => {
+                  state.records[0]!.lifecycleCheckedAt = baseline + 1;
+                  await save();
+                },
+                false,
+                'assignment-next',
+              );
+            changed = true;
+            return { ...item, state: 'closed' };
+          },
+        };
       };
-      const pass = reconcileOpenClawLifecycle({ service: f.service, manifest: f.manifest,
-        workspace: f.root, authority: {} });
+      const pass = reconcileOpenClawLifecycle({
+        service: f.service,
+        manifest: f.manifest,
+        workspace: f.root,
+        authority: {},
+      });
       if (change === 'reset') await assert.rejects(pass, /notification-reset-stale-operation/);
       else await pass;
       assert.ok(changed);
       const state = await journal.read();
-      assert.ok(!state.records.some(record => record.retirement));
+      assert.ok(!state.records.some((record) => record.retirement));
       if (change === 'record') assert.equal(state.records[0]!.lifecycleCheckedAt, baseline + 1);
     });
 
@@ -840,17 +854,31 @@ describe('agent/openclaw task-feedback', () => {
     await f.feedbackOwner(true, false);
     const { journal } = await f.service.scope(f.manifest, f.root);
     const save = OpenClawDispatchStore.prototype.saveDiscovery;
-    const intercept = mock.method(OpenClawDispatchStore.prototype, 'saveDiscovery',
-      function(this: OpenClawDispatchStore, checkpoint: Parameters<typeof save>[0]) {
+    const intercept = mock.method(
+      OpenClawDispatchStore.prototype,
+      'saveDiscovery',
+      function (this: OpenClawDispatchStore, checkpoint: Parameters<typeof save>[0]) {
         return journal.exclusive(async (state) => {
           const record = state.records[0]!;
           const progress = await save.call(this, checkpoint);
-          await journal.recordRetirement(state, { ...record, retirement: {
-            reason: 'issue-closed', at: 1, checkedAt: 1, eligibleAt: 1, intakeId: record.intakeId!,
-          } }, 'operator');
+          await journal.recordRetirement(
+            state,
+            {
+              ...record,
+              retirement: {
+                reason: 'issue-closed',
+                at: 1,
+                checkedAt: 1,
+                eligibleAt: 1,
+                intakeId: record.intakeId!,
+              },
+            },
+            'operator',
+          );
           return progress;
         });
-      });
+      },
+    );
     try {
       await f.service.check(f.manifest, f.root);
       const after = await journal.read();
@@ -867,15 +895,18 @@ describe('agent/openclaw task-feedback', () => {
     const save = OpenClawDispatchStore.prototype.saveDiscovery;
     let race: 'scan' | 'save' | 'reset' = 'scan';
     const pending = { status: 'ready' as const, changed: false, more: true };
-    const intercept = mock.method(OpenClawDispatchStore.prototype, 'saveDiscovery',
-      async function(this: OpenClawDispatchStore, checkpoint: Parameters<typeof save>[0]) {
+    const intercept = mock.method(
+      OpenClawDispatchStore.prototype,
+      'saveDiscovery',
+      async function (this: OpenClawDispatchStore, checkpoint: Parameters<typeof save>[0]) {
         if (race === 'reset') await journal.reset('new-generation');
         else if (race === 'scan') {
           race = 'save';
           await f.service.check(f.manifest, f.root, undefined, pending);
         }
         return save.call(this, checkpoint);
-      });
+      },
+    );
     try {
       assert.equal((await f.service.check(f.manifest, f.root)).more, true);
       assert.equal((await journal.read()).discoveryProgress?.pending, true);
@@ -886,7 +917,10 @@ describe('agent/openclaw task-feedback', () => {
       await f.service.check(f.manifest, f.root, undefined, pending);
       assert.equal((await journal.read()).discoveryProgress?.reported, true);
       race = 'reset';
-      await assert.rejects(f.service.check(f.manifest, f.root), /notification-reset-stale-operation/);
+      await assert.rejects(
+        f.service.check(f.manifest, f.root),
+        /notification-reset-stale-operation/,
+      );
       assert.equal((await journal.read()).discoveryProgress, undefined);
     } finally {
       intercept.mock.restore();
@@ -899,13 +933,19 @@ describe('agent/openclaw task-feedback', () => {
     const { journal } = await f.service.scope(f.manifest, f.root);
     const before = await journal.read();
     const owner = before.records[0]!;
-    const scan = { id: owner.id, before: feedbackDiscoveryOwner(owner),
-      feedback: { ...owner.feedback!, scannedTime: baseline }, resetGeneration: before.resetGeneration };
+    const scan = {
+      id: owner.id,
+      before: feedbackDiscoveryOwner(owner),
+      feedback: { ...owner.feedback!, scannedTime: baseline },
+      resetGeneration: before.resetGeneration,
+    };
     await journal.exclusive(async () => {
-      await discoveryCheckpoint(journal, scan, () => journal.transaction(async (state, commit) => {
-        state.discoveryCheckedAt = baseline + 1;
-        await commit();
-      }));
+      await discoveryCheckpoint(journal, scan, () =>
+        journal.transaction(async (state, commit) => {
+          state.discoveryCheckedAt = baseline + 1;
+          await commit();
+        }),
+      );
     });
     const saved = await journal.read();
     assert.equal(saved.discoveryCheckedAt, baseline + 1);

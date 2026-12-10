@@ -158,7 +158,8 @@ export default async function implementationEntryDelivery(input: {
     creationAttempted: previous?.creationAttempted ?? false,
     publicationRun: randomUUID(),
     publicationAttempt: (!previous?.reconciled && previous?.publicationAttempt) || randomUUID(),
-    creationAttemptId: previous?.creationAttemptId ??
+    creationAttemptId:
+      previous?.creationAttemptId ??
       (!previous?.creationAttempted && !previous?.pullRequest ? randomUUID() : undefined),
     reconciled: false,
   };
@@ -193,7 +194,9 @@ export default async function implementationEntryDelivery(input: {
   if (!save) throw new Error('implementation-delivery-checkpoint-required');
   if (previous?.pendingPush && !previous.reconciled && !previous.creationAttempted) {
     const ref = `refs/heads/${branch}`;
-    const [observed, observedRef] = (await git(['ls-remote', '--heads', 'origin', ref])).split(/\s+/u);
+    const [observed, observedRef] = (await git(['ls-remote', '--heads', 'origin', ref])).split(
+      /\s+/u,
+    );
     if (observedRef !== ref || observed !== previous.pendingPush.head)
       throw new Error('delivery-push-uncertain');
   }

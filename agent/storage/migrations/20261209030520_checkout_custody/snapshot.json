@@ -2,9 +2,7 @@
   "version": "7",
   "dialect": "sqlite",
   "id": "7c0903d7-c7f9-4a3b-ac65-9ce768ad0f66",
-  "prevIds": [
-    "0f705f93-65cb-4c57-af66-161c403bd7f4"
-  ],
+  "prevIds": ["0f705f93-65cb-4c57-af66-161c403bd7f4"],
   "ddl": [
     {
       "name": "automation_registrations",
@@ -1515,13 +1513,9 @@
     {
       "table": "notification_reset_resources",
       "name": "fk_notification_reset_resources_scope_notification_resets_scope_fk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "tableTo": "notification_resets",
-      "columnsTo": [
-        "scope"
-      ],
+      "columnsTo": ["scope"],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
       "nameExplicit": false,
@@ -1530,154 +1524,112 @@
     {
       "table": "automation_registrations",
       "name": "automation_registrations_pk",
-      "columns": [
-        "scope",
-        "id"
-      ],
+      "columns": ["scope", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "automation_reports",
       "name": "automation_reports_pk",
-      "columns": [
-        "execution_id"
-      ],
+      "columns": ["execution_id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "automation_state",
       "name": "automation_state_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "automation_threads",
       "name": "automation_threads_pk",
-      "columns": [
-        "scope",
-        "id"
-      ],
+      "columns": ["scope", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "direct_entries",
       "name": "direct_entries_pk",
-      "columns": [
-        "scope",
-        "kind",
-        "id"
-      ],
+      "columns": ["scope", "kind", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "dispatch_records",
       "name": "dispatch_records_pk",
-      "columns": [
-        "scope",
-        "id"
-      ],
+      "columns": ["scope", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "dispatch_state",
       "name": "dispatch_state_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "github_identity_pins",
       "name": "github_identity_pins_pk",
-      "columns": [
-        "scope",
-        "id"
-      ],
+      "columns": ["scope", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "intake_records",
       "name": "intake_records_pk",
-      "columns": [
-        "scope",
-        "id"
-      ],
+      "columns": ["scope", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "intake_state",
       "name": "intake_state_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "notification_reset_resources",
       "name": "notification_reset_resources_pk",
-      "columns": [
-        "scope",
-        "position"
-      ],
+      "columns": ["scope", "position"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "notification_resets",
       "name": "notification_resets_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "path_projections",
       "name": "path_projections_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "pickup_enrollments",
       "name": "pickup_enrollments_pk",
-      "columns": [
-        "runtime",
-        "scope"
-      ],
+      "columns": ["runtime", "scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "reply_drafts",
       "name": "reply_drafts_pk",
-      "columns": [
-        "scope",
-        "id"
-      ],
+      "columns": ["scope", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "checkout_claims",
       "name": "checkout_claims_pk",
-      "columns": [
-        "path"
-      ],
+      "columns": ["path"],
       "nameExplicit": false,
       "entityType": "pks"
     }

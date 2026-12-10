@@ -549,7 +549,8 @@ export default class OpenClawDispatchIssue {
           await assertPRCheckout();
           if (progression) record.progression = progression;
           return openClawDelivery({
-            trace: (event) => this.context.dependencies.deliveryTrace?.(caller.toolCallId, input.operation, event),
+            trace: (event) =>
+              this.context.dependencies.deliveryTrace?.(caller.toolCallId, input.operation, event),
             now,
             record,
             intake,
@@ -724,18 +725,21 @@ export default class OpenClawDispatchIssue {
     const signal = authority.signal ?? new AbortController().signal;
     try {
       signal.throwIfAborted();
-      const record = await current.journal.transaction(async (state) => {
-        signal.throwIfAborted();
-        const retained = state.records.find((entry) => entry.id === action.id);
-        if (!retained) throw new Error('dispatch-receipt-missing');
-        if (
-          caller.sessionKey !== retained.threadId ||
-          caller.sessionId !== retained.sessionCreation?.sessionId ||
-          !nativeTurnFor(retained, 'assessment')
-        )
-          throw new Error('dispatch-assessment-caller-mismatch');
-        return structuredClone(retained);
-      }, { signal });
+      const record = await current.journal.transaction(
+        async (state) => {
+          signal.throwIfAborted();
+          const retained = state.records.find((entry) => entry.id === action.id);
+          if (!retained) throw new Error('dispatch-receipt-missing');
+          if (
+            caller.sessionKey !== retained.threadId ||
+            caller.sessionId !== retained.sessionCreation?.sessionId ||
+            !nativeTurnFor(retained, 'assessment')
+          )
+            throw new Error('dispatch-assessment-caller-mismatch');
+          return structuredClone(retained);
+        },
+        { signal },
+      );
       const assertCurrent = async () => {
         signal.throwIfAborted();
         await authority.assertCurrent?.();

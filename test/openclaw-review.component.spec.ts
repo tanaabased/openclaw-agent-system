@@ -232,16 +232,21 @@ describe('openclaw independent review', () => {
     };
     const use = deps.credential.use;
     let assignmentFinished = false;
-    deps.credential.use = (authority, callback) => use(authority, (request) =>
-      callback(async (...args) => {
-        if (args[0] === 'chat.send') {
-          await journal.exclusive(async () => {
-            assignmentFinished = true;
-          }, false, 'assignment-next');
-        }
-        return request(...args);
-      }),
-    );
+    deps.credential.use = (authority, callback) =>
+      use(authority, (request) =>
+        callback(async (...args) => {
+          if (args[0] === 'chat.send') {
+            await journal.exclusive(
+              async () => {
+                assignmentFinished = true;
+              },
+              false,
+              'assignment-next',
+            );
+          }
+          return request(...args);
+        }),
+      );
     assert.equal((await call('next')).status, 'feedback-completed');
     deps.credential.use = use;
     assert.ok(assignmentFinished, 'assignment acquired the lock during reviewer delivery');
@@ -313,696 +318,814 @@ describe('openclaw independent review', () => {
     assert.equal(f.sends().length, 3);
   });
 
-  for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first']) it(raceAcceptance
-    ? `orders review claim acceptance and retirement: ${raceAcceptance}`
-    : 'finishes an overlapping assignment pass while preserving one waiting notice and review', async () => {
-    const assignedIssue = structuredClone(f.fixture.item);
-    const pr = fixturePullRequest(f.fixture);
-    f.fixture.item.number = 6;
-    pr.draft = false;
-    f.fixture.item.title = 'Cloud Canon skill exclusions';
-    f.enableClaims('local');
-    f.consumeSend = true;
-    const deps = f.service.dependencies;
-    const assignmentProvider = await deps.connect(
-      { manifest: f.manifest, workspaceDir: f.root },
-      new AbortController().signal,
-    );
-    const provider = new GitHubWorkEventClient({
-      identity: account,
-      execute: async () => {
-        throw new Error('unexpected provider call');
-      },
-    });
-    provider.listIssueComments = async () => ({ comments: [], truncated: false });
-    const reviews: GitHubPullRequestReview[] = [];
-    provider.reviews.listReviews = async () => ({ values: reviews, nextPage: 1 });
-    provider.reviews.getReviewComments = async () => [];
-    provider.reviews.submit = async (_owner, _name, _number, head, draft) => {
-      const reviewed = reviewFixture({
-        author: account,
-        commitId: head,
-        state: reviewEventState[draft.event],
-        body: draft.body,
-        url: target + '#pullrequestreview-81',
-      });
-      reviews.push(reviewed);
-      return reviewed;
-    };
-    provider.reviews.listComments = async () => ({ values: [], nextPage: 1 });
-    provider.getRepository = f.fixture.client.getRepository;
-    provider.listAssignmentEvents = f.fixture.client.listAssignmentEvents;
-    provider.getItemContext = assignmentProvider.getItemContext.bind(assignmentProvider);
-    provider.getItem = (owner, repository, number) =>
-      number === assignedIssue.number
-        ? Promise.resolve(assignedIssue)
-        : f.fixture.client.getItem(owner, repository, number);
-    provider.resolveIdentities = async (ids) => ids.map(() => account);
-    provider.resolveIdentity = async () => account;
-    provider.discoverReviewRequests = async () => ({
-      candidates: [
-        {
-          nodeId: f.fixture.item.nodeId,
-          databaseId: 20,
-          itemType: 'pull-request',
-          number: f.fixture.item.number,
-          repositoryPath: '/repos/owner/repo',
-          updatedAt: f.fixture.item.updatedAt,
-        },
-      ],
-      truncated: false,
-      incomplete: false,
-      totalCount: 1,
-      nextPage: 1,
-    });
-    const at = Date.parse('2020-01-01T00:00:00Z');
-    let requestedAt = at - 1;
-    provider.reviewRequests.current = provider.reviewRequests.latest = async () => ({
-      nodeId: 'E_review',
-      databaseId: 33,
-      event: 'review_requested',
-      createdAt: new Date(requestedAt).toISOString(),
-      requester: account,
-      reviewer: account,
-    });
-    const ci: ReviewCI = { head: pr.headSha, state: 'running', passing: false };
-    provider.getReviewCI = async () => ci;
-    const target = 'https://github.com/owner/repo/pull/6';
-    provider.getReviewRoutingContext = async () => ({
-      source: target,
-      linkedIssueStatus: 'missing',
-    });
-    deps.connect = async () => provider;
-    deps.reviewBaseline = async () => at;
-    deps.reviewOccurrence = async () => 1;
-    f.manifest.github!.notifications!.reviewRequest = { allowed: [account] };
-    const check = () => openClawReviewCheck(deps, f.manifest, f.root, AbortSignal.timeout(5000));
-    const call = (operation: string, input: Record<string, unknown> = {}) =>
-      f.service.runModel(
-        f.manifest,
-        f.root,
-        { ...f.coordinator, jobId: 'review-job' },
-        { action: 'review', operation, ...input },
-      );
-    assert.equal((await check()).changed, false);
-    ci.state = 'settled';
-    for (const time of [at - 1, at]) {
-      requestedAt = time;
-      assert.equal((await check()).changed, false);
-      await call('scan');
-      const empty = await call('next');
-      assert.equal(empty.status, 'unchanged');
-      assert.ok(
-        'presentation' in empty && String(empty.presentation).includes('REVIEW REQUESTS CHECKED'),
-      );
-      assert.match(String(empty.presentation), /Active:\*\* 0 review chats/);
-      assert.match(String(empty.presentation), /Slots:\*\* 0\/\d+ occupied/);
-    }
-    const discover = provider.discoverReviewRequests;
-    provider.discoverReviewRequests = async () => {
-      throw new Error('provider unavailable');
-    };
-    const failed = await call('scan');
-    assert.equal(failed.status, 'failed');
-    assert.ok('presentation' in failed && String(failed.presentation).includes('❌ SCAN BLOCKED'));
-    provider.discoverReviewRequests = discover;
-    requestedAt = at + 1;
-    ci.state = 'running';
-    assert.equal((await check()).changed, true);
-    const originalItem = provider.getItem;
-    const originalTimeline = provider.reviewRequests.current;
-    let timelineReads = 0;
-    let elapsed = 0;
-    let itemReads = 0;
-    provider.getItem = async (...args) => {
-      itemReads++;
-      // Leave 200ms in the idle discovery slice, too little to start another read.
-      elapsed += 1700;
-      return originalItem(...args);
-    };
-    provider.reviewRequests.current = async (...args) => {
-      timelineReads++;
-      return originalTimeline(...args);
-    };
-    const boundedPoll = () =>
-      openClawReviewCheck(
-        deps,
-        f.manifest,
-        f.root,
-        undefined,
-        new DiscoveryBudget(2000, undefined, () => elapsed),
-      );
-    const quiet = await boundedPoll();
-    assert.equal(quiet.changed, false);
-    assert.ok('outcome' in quiet && quiet.outcome === 'partial');
-    assert.deepEqual(quiet.obstacles, []);
-    assert.equal(timelineReads, 0);
-    assert.deepEqual(quiet.diagnostic?.deferred, [
-      { target, operation: 'request-timeline', started: false, remainingMs: 200 },
-    ]);
-    assert.equal((await boundedPoll()).changed, true);
-    assert.equal(itemReads, 1, 'the same slow PR read must not consume the second poll');
-    assert.equal(timelineReads, 1);
+  for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first'])
+    it(
+      raceAcceptance
+        ? `orders review claim acceptance and retirement: ${raceAcceptance}`
+        : 'finishes an overlapping assignment pass while preserving one waiting notice and review',
+      async () => {
+        const assignedIssue = structuredClone(f.fixture.item);
+        const pr = fixturePullRequest(f.fixture);
+        f.fixture.item.number = 6;
+        pr.draft = false;
+        f.fixture.item.title = 'Cloud Canon skill exclusions';
+        f.enableClaims('local');
+        f.consumeSend = true;
+        const deps = f.service.dependencies;
+        const assignmentProvider = await deps.connect(
+          { manifest: f.manifest, workspaceDir: f.root },
+          new AbortController().signal,
+        );
+        const provider = new GitHubWorkEventClient({
+          identity: account,
+          execute: async () => {
+            throw new Error('unexpected provider call');
+          },
+        });
+        provider.listIssueComments = async () => ({ comments: [], truncated: false });
+        const reviews: GitHubPullRequestReview[] = [];
+        provider.reviews.listReviews = async () => ({ values: reviews, nextPage: 1 });
+        provider.reviews.getReviewComments = async () => [];
+        provider.reviews.submit = async (_owner, _name, _number, head, draft) => {
+          const reviewed = reviewFixture({
+            author: account,
+            commitId: head,
+            state: reviewEventState[draft.event],
+            body: draft.body,
+            url: target + '#pullrequestreview-81',
+          });
+          reviews.push(reviewed);
+          return reviewed;
+        };
+        provider.reviews.listComments = async () => ({ values: [], nextPage: 1 });
+        provider.getRepository = f.fixture.client.getRepository;
+        provider.listAssignmentEvents = f.fixture.client.listAssignmentEvents;
+        provider.getItemContext = assignmentProvider.getItemContext.bind(assignmentProvider);
+        provider.getItem = (owner, repository, number) =>
+          number === assignedIssue.number
+            ? Promise.resolve(assignedIssue)
+            : f.fixture.client.getItem(owner, repository, number);
+        provider.resolveIdentities = async (ids) => ids.map(() => account);
+        provider.resolveIdentity = async () => account;
+        provider.discoverReviewRequests = async () => ({
+          candidates: [
+            {
+              nodeId: f.fixture.item.nodeId,
+              databaseId: 20,
+              itemType: 'pull-request',
+              number: f.fixture.item.number,
+              repositoryPath: '/repos/owner/repo',
+              updatedAt: f.fixture.item.updatedAt,
+            },
+          ],
+          truncated: false,
+          incomplete: false,
+          totalCount: 1,
+          nextPage: 1,
+        });
+        const at = Date.parse('2020-01-01T00:00:00Z');
+        let requestedAt = at - 1;
+        provider.reviewRequests.current = provider.reviewRequests.latest = async () => ({
+          nodeId: 'E_review',
+          databaseId: 33,
+          event: 'review_requested',
+          createdAt: new Date(requestedAt).toISOString(),
+          requester: account,
+          reviewer: account,
+        });
+        const ci: ReviewCI = { head: pr.headSha, state: 'running', passing: false };
+        provider.getReviewCI = async () => ci;
+        const target = 'https://github.com/owner/repo/pull/6';
+        provider.getReviewRoutingContext = async () => ({
+          source: target,
+          linkedIssueStatus: 'missing',
+        });
+        deps.connect = async () => provider;
+        deps.reviewBaseline = async () => at;
+        deps.reviewOccurrence = async () => 1;
+        f.manifest.github!.notifications!.reviewRequest = { allowed: [account] };
+        const check = () =>
+          openClawReviewCheck(deps, f.manifest, f.root, AbortSignal.timeout(5000));
+        const call = (operation: string, input: Record<string, unknown> = {}) =>
+          f.service.runModel(
+            f.manifest,
+            f.root,
+            { ...f.coordinator, jobId: 'review-job' },
+            { action: 'review', operation, ...input },
+          );
+        assert.equal((await check()).changed, false);
+        ci.state = 'settled';
+        for (const time of [at - 1, at]) {
+          requestedAt = time;
+          assert.equal((await check()).changed, false);
+          await call('scan');
+          const empty = await call('next');
+          assert.equal(empty.status, 'unchanged');
+          assert.ok(
+            'presentation' in empty &&
+              String(empty.presentation).includes('REVIEW REQUESTS CHECKED'),
+          );
+          assert.match(String(empty.presentation), /Active:\*\* 0 review chats/);
+          assert.match(String(empty.presentation), /Slots:\*\* 0\/\d+ occupied/);
+        }
+        const discover = provider.discoverReviewRequests;
+        provider.discoverReviewRequests = async () => {
+          throw new Error('provider unavailable');
+        };
+        const failed = await call('scan');
+        assert.equal(failed.status, 'failed');
+        assert.ok(
+          'presentation' in failed && String(failed.presentation).includes('❌ SCAN BLOCKED'),
+        );
+        provider.discoverReviewRequests = discover;
+        requestedAt = at + 1;
+        ci.state = 'running';
+        assert.equal((await check()).changed, true);
+        const originalItem = provider.getItem;
+        const originalTimeline = provider.reviewRequests.current;
+        let timelineReads = 0;
+        let elapsed = 0;
+        let itemReads = 0;
+        provider.getItem = async (...args) => {
+          itemReads++;
+          // Leave 200ms in the idle discovery slice, too little to start another read.
+          elapsed += 1700;
+          return originalItem(...args);
+        };
+        provider.reviewRequests.current = async (...args) => {
+          timelineReads++;
+          return originalTimeline(...args);
+        };
+        const boundedPoll = () =>
+          openClawReviewCheck(
+            deps,
+            f.manifest,
+            f.root,
+            undefined,
+            new DiscoveryBudget(2000, undefined, () => elapsed),
+          );
+        const quiet = await boundedPoll();
+        assert.equal(quiet.changed, false);
+        assert.ok('outcome' in quiet && quiet.outcome === 'partial');
+        assert.deepEqual(quiet.obstacles, []);
+        assert.equal(timelineReads, 0);
+        assert.deepEqual(quiet.diagnostic?.deferred, [
+          { target, operation: 'request-timeline', started: false, remainingMs: 200 },
+        ]);
+        assert.equal((await boundedPoll()).changed, true);
+        assert.equal(itemReads, 1, 'the same slow PR read must not consume the second poll');
+        assert.equal(timelineReads, 1);
 
-    // A newer search revision invalidates unfinished details. The current request
-    // can also disappear while discovery is paused.
-    assert.equal((await boundedPoll()).changed, false);
-    const previousRevision = f.fixture.item.updatedAt;
-    f.fixture.item.updatedAt = new Date(Date.parse(previousRevision) + 1000).toISOString();
-    assert.equal((await boundedPoll()).changed, false);
-    assert.equal(itemReads, 3);
-    provider.reviewRequests.current = async () => undefined;
-    const removed = await boundedPoll();
-    assert.equal(removed.changed, false);
-    assert.ok('outcome' in removed && removed.outcome === 'observed');
-    assert.equal(itemReads, 3);
-    f.fixture.item.updatedAt = previousRevision;
-    provider.getItem = originalItem;
-    provider.reviewRequests.current = originalTimeline;
-    // The coordinator's manual scan uses the wall clock. Spend its candidate slice
-    // on the PR read and verify the operator sees partial coverage in either debug mode.
-    const now = Date.now;
-    const previousDebug = f.manifest.debug;
-    let offset = 0;
-    try {
-      Date.now = () => now() + offset;
-      provider.getItem = async (...args) => {
-        offset += 59000;
-        return originalItem(...args);
-      };
-      for (const debug of [false, true]) {
-        f.manifest.debug = debug;
+        // A newer search revision invalidates unfinished details. The current request
+        // can also disappear while discovery is paused.
+        assert.equal((await boundedPoll()).changed, false);
+        const previousRevision = f.fixture.item.updatedAt;
+        f.fixture.item.updatedAt = new Date(Date.parse(previousRevision) + 1000).toISOString();
+        assert.equal((await boundedPoll()).changed, false);
+        assert.equal(itemReads, 3);
+        provider.reviewRequests.current = async () => undefined;
+        const removed = await boundedPoll();
+        assert.equal(removed.changed, false);
+        assert.ok('outcome' in removed && removed.outcome === 'observed');
+        assert.equal(itemReads, 3);
+        f.fixture.item.updatedAt = previousRevision;
+        provider.getItem = originalItem;
+        provider.reviewRequests.current = originalTimeline;
+        // The coordinator's manual scan uses the wall clock. Spend its candidate slice
+        // on the PR read and verify the operator sees partial coverage in either debug mode.
+        const now = Date.now;
+        const previousDebug = f.manifest.debug;
+        let offset = 0;
+        try {
+          Date.now = () => now() + offset;
+          provider.getItem = async (...args) => {
+            offset += 59000;
+            return originalItem(...args);
+          };
+          for (const debug of [false, true]) {
+            f.manifest.debug = debug;
+            f.fixture.item.updatedAt = new Date(
+              Date.parse(f.fixture.item.updatedAt) + 1000,
+            ).toISOString();
+            const partial = await call('scan');
+            assert.equal(partial.status, 'partial');
+            assert.ok('presentation' in partial);
+            assert.match(String(partial.presentation), /review requests checked — partial scan/i);
+            assert.equal(String(partial.presentation).includes('request-timeline'), debug);
+            assert.doesNotMatch(String(partial.presentation), /⚠️|❌/u);
+          }
+        } finally {
+          Date.now = now;
+          f.manifest.debug = previousDebug;
+          f.fixture.item.updatedAt = previousRevision;
+          provider.getItem = originalItem;
+        }
+        const getItem = provider.getItem;
+        let laterPageReads = 0;
+        provider.discoverReviewRequests = async (page) => {
+          const result = await discover(page);
+          if (page === 2) throw new DOMException('fixture page timeout', 'TimeoutError');
+          if (page === 1) return { ...result, candidates: [], nextPage: 2 };
+          laterPageReads++;
+          return result;
+        };
+        let laterCandidateReads = 0;
+        provider.getItem = async (owner, name, number) => {
+          laterCandidateReads++;
+          return getItem(owner, name, number);
+        };
+        const stalledPage = await check();
+        assert.ok('obstacles' in stalledPage);
+        assert.ok(
+          stalledPage.obstacles.some(({ code }) => code === 'review-timeout-request-search'),
+        );
+        assert.equal(laterPageReads, 0);
+        assert.equal((await check()).changed, true);
+        assert.equal(laterPageReads, 1);
+        assert.ok(laterCandidateReads > 0);
+        provider.getItem = getItem;
+        provider.discoverReviewRequests = discover;
+        assert.equal((await check()).changed, true);
+        provider.discoverReviewRequests = async (page) => {
+          const result = await discover(page);
+          const [candidate] = result.candidates;
+          return {
+            ...result,
+            candidates: [{ ...candidate!, number: 2 }, candidate!],
+            totalCount: 2,
+          };
+        };
+        provider.getItem = async (owner, name, number) => {
+          if (number === 2) return new Promise<never>(() => {});
+          return getItem(owner, name, number);
+        };
+        const partialCheck = await openClawReviewCheck(
+          deps,
+          f.manifest,
+          f.root,
+          undefined,
+          new DiscoveryBudget(1600),
+        );
+        assert.equal(partialCheck.changed, true);
+        assert.ok('outcome' in partialCheck);
+        assert.equal(partialCheck.outcome, 'partial');
+        assert.deepEqual(partialCheck.obstacles, []);
+        assert.ok(
+          partialCheck.diagnostic?.deferred.some(
+            (read) =>
+              read.target?.endsWith('/pull/2') && read.operation === 'pull-request' && read.started,
+          ),
+        );
+        let clock = 0;
+        const slowSearch = provider.discoverReviewRequests;
+        provider.discoverReviewRequests = async (page) => {
+          const result = await slowSearch(page);
+          const [candidate, healthy] = result.candidates;
+          return {
+            ...result,
+            candidates: [
+              candidate!,
+              { ...candidate!, number: 4 },
+              { ...candidate!, number: 5 },
+              healthy!,
+            ],
+            totalCount: 4,
+          };
+        };
+        let healthyReads = 0;
+        provider.getItem = async (owner, name, number) => {
+          if (number !== f.fixture.item.number) {
+            clock += 450;
+            throw new DOMException('fixture timeout', 'TimeoutError');
+          }
+          healthyReads++;
+          return getItem(owner, name, number);
+        };
+        const boundedCheck = () =>
+          openClawReviewCheck(
+            deps,
+            f.manifest,
+            f.root,
+            undefined,
+            new DiscoveryBudget(1300, undefined, () => clock),
+          );
+        await boundedCheck();
+        assert.equal(healthyReads, 0);
+        await boundedCheck();
+        assert.ok(
+          healthyReads > 0,
+          'later request must get a turn despite the same stalled prefix',
+        );
+        provider.discoverReviewRequests = slowSearch;
+        provider.getItem = async (owner, name, number) => {
+          if (number === 2) throw new DOMException('fixture timeout', 'TimeoutError');
+          return getItem(owner, name, number);
+        };
+        provider.getReviewCI = async () => {
+          throw new DOMException('fixture timeout', 'TimeoutError');
+        };
+        f.fixture.item.updatedAt = new Date(Date.parse(previousRevision) + 1000).toISOString();
+        const scanWithTimeout = await call('scan');
+        assert.equal(scanWithTimeout.status, 'partial');
+        assert.match(
+          String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+          /review-timeout-ci/u,
+        );
+        assert.doesNotMatch(
+          String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+          /Waiting for CI/u,
+        );
+        provider.getReviewCI = async () => ci;
+        assert.match(
+          String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
+          /review-timeout-pull-request/u,
+        );
+        provider.discoverReviewRequests = discover;
+        provider.getItem = getItem;
+        // Change the selected review after the provider read starts. A ready CI result
+        // from that snapshot must not authorize routing or create a reviewer.
+        const { journal } = await f.service.scope(f.manifest, f.root);
+        provider.getReviewCI = async () => {
+          await journal.exclusive(async (state, save) => {
+            state.records.find((record) => record.reviewAdmission)!.reviewWaitingNotice = true;
+            await save();
+          });
+          return { ...ci, state: 'settled' };
+        };
+        const stale = await call('next');
+        assert.equal(stale.status, 'obstacles');
+        assert.equal(
+          (await journal.read()).records.find((r) => r.reviewAdmission)?.context,
+          undefined,
+        );
+        assert.equal(f.creates().length, 0);
+        await journal.exclusive(async (state, save) => {
+          delete state.records.find((record) => record.reviewAdmission)!.reviewWaitingNotice;
+          await save();
+        });
         f.fixture.item.updatedAt = new Date(
           Date.parse(f.fixture.item.updatedAt) + 1000,
         ).toISOString();
-        const partial = await call('scan');
-        assert.equal(partial.status, 'partial');
-        assert.ok('presentation' in partial);
-        assert.match(String(partial.presentation), /review requests checked — partial scan/i);
-        assert.equal(String(partial.presentation).includes('request-timeline'), debug);
-        assert.doesNotMatch(String(partial.presentation), /⚠️|❌/u);
-      }
-    } finally {
-      Date.now = now;
-      f.manifest.debug = previousDebug;
-      f.fixture.item.updatedAt = previousRevision;
-      provider.getItem = originalItem;
-    }
-    const getItem = provider.getItem;
-    let laterPageReads = 0;
-    provider.discoverReviewRequests = async (page) => {
-      const result = await discover(page);
-      if (page === 2) throw new DOMException('fixture page timeout', 'TimeoutError');
-      if (page === 1) return { ...result, candidates: [], nextPage: 2 };
-      laterPageReads++;
-      return result;
-    };
-    let laterCandidateReads = 0;
-    provider.getItem = async (owner, name, number) => {
-      laterCandidateReads++;
-      return getItem(owner, name, number);
-    };
-    const stalledPage = await check();
-    assert.ok('obstacles' in stalledPage);
-    assert.ok(stalledPage.obstacles.some(({ code }) => code === 'review-timeout-request-search'));
-    assert.equal(laterPageReads, 0);
-    assert.equal((await check()).changed, true);
-    assert.equal(laterPageReads, 1);
-    assert.ok(laterCandidateReads > 0);
-    provider.getItem = getItem;
-    provider.discoverReviewRequests = discover;
-    assert.equal((await check()).changed, true);
-    provider.discoverReviewRequests = async (page) => {
-      const result = await discover(page);
-      const [candidate] = result.candidates;
-      return { ...result, candidates: [{ ...candidate!, number: 2 }, candidate!], totalCount: 2 };
-    };
-    provider.getItem = async (owner, name, number) => {
-      if (number === 2) return new Promise<never>(() => {});
-      return getItem(owner, name, number);
-    };
-    const partialCheck = await openClawReviewCheck(
-      deps,
-      f.manifest,
-      f.root,
-      undefined,
-      new DiscoveryBudget(1600),
-    );
-    assert.equal(partialCheck.changed, true);
-    assert.ok('outcome' in partialCheck);
-    assert.equal(partialCheck.outcome, 'partial');
-    assert.deepEqual(partialCheck.obstacles, []);
-    assert.ok(
-      partialCheck.diagnostic?.deferred.some(
-        (read) =>
-          read.target?.endsWith('/pull/2') && read.operation === 'pull-request' && read.started,
-      ),
-    );
-    let clock = 0;
-    const slowSearch = provider.discoverReviewRequests;
-    provider.discoverReviewRequests = async (page) => {
-      const result = await slowSearch(page);
-      const [candidate, healthy] = result.candidates;
-      return {
-        ...result,
-        candidates: [
-          candidate!,
-          { ...candidate!, number: 4 },
-          { ...candidate!, number: 5 },
-          healthy!,
-        ],
-        totalCount: 4,
-      };
-    };
-    let healthyReads = 0;
-    provider.getItem = async (owner, name, number) => {
-      if (number !== f.fixture.item.number) {
-        clock += 450;
-        throw new DOMException('fixture timeout', 'TimeoutError');
-      }
-      healthyReads++;
-      return getItem(owner, name, number);
-    };
-    const boundedCheck = () =>
-      openClawReviewCheck(
-        deps,
-        f.manifest,
-        f.root,
-        undefined,
-        new DiscoveryBudget(1300, undefined, () => clock),
-      );
-    await boundedCheck();
-    assert.equal(healthyReads, 0);
-    await boundedCheck();
-    assert.ok(healthyReads > 0, 'later request must get a turn despite the same stalled prefix');
-    provider.discoverReviewRequests = slowSearch;
-    provider.getItem = async (owner, name, number) => {
-      if (number === 2) throw new DOMException('fixture timeout', 'TimeoutError');
-      return getItem(owner, name, number);
-    };
-    provider.getReviewCI = async () => {
-      throw new DOMException('fixture timeout', 'TimeoutError');
-    };
-    f.fixture.item.updatedAt = new Date(Date.parse(previousRevision) + 1000).toISOString();
-    const scanWithTimeout = await call('scan');
-    assert.equal(scanWithTimeout.status, 'partial');
-    assert.match(
-      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
-      /review-timeout-ci/u,
-    );
-    assert.doesNotMatch(
-      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
-      /Waiting for CI/u,
-    );
-    provider.getReviewCI = async () => ci;
-    assert.match(
-      String('presentation' in scanWithTimeout && scanWithTimeout.presentation),
-      /review-timeout-pull-request/u,
-    );
-    provider.discoverReviewRequests = discover;
-    provider.getItem = getItem;
-    // Change the selected review after the provider read starts. A ready CI result
-    // from that snapshot must not authorize routing or create a reviewer.
-    const { journal } = await f.service.scope(f.manifest, f.root);
-    provider.getReviewCI = async () => {
-      await journal.exclusive(async (state, save) => {
-        state.records.find((record) => record.reviewAdmission)!.reviewWaitingNotice = true;
-        await save();
-      });
-      return { ...ci, state: 'settled' };
-    };
-    const stale = await call('next');
-    assert.equal(stale.status, 'obstacles');
-    assert.equal((await journal.read()).records.find((r) => r.reviewAdmission)?.context, undefined);
-    assert.equal(f.creates().length, 0);
-    await journal.exclusive(async (state, save) => {
-      delete state.records.find((record) => record.reviewAdmission)!.reviewWaitingNotice;
-      await save();
-    });
-    f.fixture.item.updatedAt = new Date(Date.parse(f.fixture.item.updatedAt) + 1000).toISOString();
-    const readingChecks = Promise.withResolvers<void>();
-    const resumeChecks = Promise.withResolvers<void>();
-    provider.getReviewCI = async () => {
-      readingChecks.resolve();
-      await resumeChecks.promise;
-      return ci;
-    };
-    const review = call('next');
-    let assignment: ReturnType<typeof f.service.run> | undefined;
-    try {
-      await Promise.race([
-        readingChecks.promise,
-        review.then(() => assert.fail('review did not reach its ci check')),
-      ]);
-      assignment = f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
-      assert.equal((await assignment).status, 'routing-required');
-    } finally {
-      resumeChecks.resolve();
-      await Promise.allSettled([review, assignment]);
-    }
-    const waiting = await review;
-    assert.equal(waiting.status, 'unchanged');
-    assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
-    const repeatedNext = await call('next');
-    assert.doesNotMatch(
-      String('presentation' in repeatedNext && repeatedNext.presentation),
-      /Waiting for CI/u,
-    );
-    assert.equal(f.creates().length, 0);
-    assert.equal((await check()).changed, false);
-    const unchanged = await call('scan');
-    assert.doesNotMatch(
-      String('presentation' in unchanged && unchanged.presentation),
-      /Waiting for CI/u,
-    );
-    ci.state = 'settled';
-    assert.equal((await check()).changed, true);
-    const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
-    const factories: OpenClawPluginToolFactory[] = [];
-    const api = {
-      on: (name: string, handler: (event: unknown, context: unknown) => unknown) =>
-        hooks.set(name, handler),
-      registerTool: (factory: OpenClawPluginToolFactory) => factories.push(factory),
-      runContext: { getRunContext: () => undefined },
-      runtime: { agent: { session: { getSessionEntryAsync: async () => f.coordinator } } },
-    } as unknown as OpenClawPluginApi;
-    const lifecycle = new AutomationLifecycleAuthority();
-    registerAutomationLifecycleHooks(api, lifecycle);
-    const adapter = createDispatchTool({
-      ...deps,
-      api,
-      automationLifecycle: lifecycle,
-      manifestService: deps.taskContext.manifestService,
-    } as unknown as Parameters<typeof createDispatchTool>[0]);
-    adapter.service.dependencies.reviewBaseline = deps.reviewBaseline;
-    adapter.service.dependencies.reviewOccurrence = async (_manifest, _workspace, caller) =>
-      caller.jobId === 'review-job' ? 1 : undefined;
-    adapter.tool.registerTools(api, {} as Parameters<typeof adapter.tool.registerTools>[1]);
-    const run = {
-      ...f.coordinator,
-      agentId: f.manifest.agent.id,
-      workspaceDir: f.root,
-      trigger: 'cron',
-    };
-    await hooks.get('before_agent_reply')!({}, { ...run, jobId: 'review-job' });
-    await hooks.get('before_prompt_build')?.({}, run);
-    const scan = async (context: typeof run) => {
-      const event = {
-        toolName: 'agent_system_dispatch',
-        toolCallId: context.toolCallId,
-        params: { action: 'review', operation: 'scan' },
-      };
-      assert.equal(
-        await hooks.get('before_tool_call')!(event, {
-          ...context,
-          abortSignal: new AbortController().signal,
-        }),
-        undefined,
-      );
-      const factory = factories[0];
-      assert.ok(factory);
-      const tool = factory({ ...context, assertInvocationCurrent() {} });
-      assert.ok(tool && !Array.isArray(tool));
-      const output = await tool.execute(event.toolCallId, event.params);
-      return output.details as { status: string; code?: string };
-    };
-    const scheduled = await scan(run);
-    assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
-    // Force a due review lifecycle check, then interleave an assignment checkpoint
-    // during its provider read, before the lifecycle bookkeeping is saved.
-    await journal.transaction(async (state, save) => {
-      delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
-      await save();
-    });
-    provider.getItem = async (...args) => {
-      provider.getItem = getItem;
-      await journal.transaction(async (state, save) => {
-        state.records.find((record) => record.reviewAdmission)!.context = 'newer review write';
-        await save();
-      });
-      return getItem(...args);
-    };
-    await assert.rejects(call('next'), /private-state-snapshot-conflict/);
-    const changed = (await journal.read()).records.find((record) => record.reviewAdmission)!;
-    assert.equal(changed.context, 'newer review write');
-    assert.equal(changed.lifecycleCheckedAt, undefined);
-    assert.equal(f.creates().length, 0);
-    provider.getItem = async (...args) => {
-      provider.getItem = getItem;
-      await journal.transaction(async (state, save) => {
-        state.records.find((record) => !record.reviewAdmission)!.context = 'independent assignment write';
-        await save();
-      });
-      return getItem(...args);
-    };
-    const routingContext = provider.getReviewRoutingContext;
-    provider.getReviewRoutingContext = async (...args) => {
-      await journal.transaction(async (state, save) => {
-        state.records.find((r) => !r.reviewAdmission)!.lifecycleCheckedAt = 123;
-        await save();
-      });
-      return routingContext(...args);
-    };
-    const routed = await call('next');
-    assert.equal((await journal.read()).records.find((r) => !r.reviewAdmission)?.lifecycleCheckedAt, 123);
-    assert.equal(routed.status, 'routing-required', JSON.stringify(routed));
-    assert.equal((await journal.read()).records.find((record) => !record.reviewAdmission)?.context,
-      'independent assignment write');
-    const { store } = await f.service.scope(f.manifest, f.root);
-    const pickup = await store.exclusive(async (state) => reservedIssuePickup(structuredClone(state!.records[0]!), 'openclaw'));
-    const operation = pickup.operations[0]!;
-    operation.phase = 'attempted';
-    operation.attemptedAt = Date.now();
-    delete operation.receipt;
-    const claimClient = deps.claims!.connect(provider);
-    const verifyClaim = claimClient.verify;
-    claimClient.verify = async (...args) => {
-      await verifyClaim(...args);
-      await journal.transaction(async (state, save) => {
-        state.issuePickup = pickup;
-        await save();
-      });
-    };
-    const full = await call('prepare', {
-      target, assessment: { complexity: 'medium', reason: 'Review CI failure.' },
-    });
-    assert.equal(full.status, 'at-capacity');
-    assert.equal(f.creates().length, 0);
-    assert.equal((await journal.read()).records.find((r) => r.reviewAdmission)?.request, undefined);
-    claimClient.verify = verifyClaim;
-    await journal.transaction(async (state, save) => {
-      delete state.issuePickup;
-      await save();
-    });
-    let resetFenceEntered = false;
-    let resetFenceError: unknown;
-    f.onCreate = async () => {
-      try {
-        const reset = new NotificationResetStore(journal.scope, journal.contract.persistence.agentStorage);
-        await journal.exclusive(async () => {
-          resetFenceEntered = true;
-          await reset.exclusive(async (_record, save) => {
-            await save({
-              version: 1, id: 'reset-test', runtime: 'openclaw', agentId: f.manifest.agent.id,
-              workspace: f.root, scope: journal.scope, purge: false, fresh: true,
-              createdAt: Date.now(), phase: 'pause', automation: '{}', inventory: '{}', resources: [],
-            }, await reset.inventoryCheckpoint());
+        const readingChecks = Promise.withResolvers<void>();
+        const resumeChecks = Promise.withResolvers<void>();
+        provider.getReviewCI = async () => {
+          readingChecks.resolve();
+          await resumeChecks.promise;
+          return ci;
+        };
+        const review = call('next');
+        let assignment: ReturnType<typeof f.service.run> | undefined;
+        try {
+          await Promise.race([
+            readingChecks.promise,
+            review.then(() => assert.fail('review did not reach its ci check')),
+          ]);
+          assignment = f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
+          assert.equal((await assignment).status, 'routing-required');
+        } finally {
+          resumeChecks.resolve();
+          await Promise.allSettled([review, assignment]);
+        }
+        const waiting = await review;
+        assert.equal(waiting.status, 'unchanged');
+        assert.match(String('presentation' in waiting && waiting.presentation), /Waiting for CI/u);
+        const repeatedNext = await call('next');
+        assert.doesNotMatch(
+          String('presentation' in repeatedNext && repeatedNext.presentation),
+          /Waiting for CI/u,
+        );
+        assert.equal(f.creates().length, 0);
+        assert.equal((await check()).changed, false);
+        const unchanged = await call('scan');
+        assert.doesNotMatch(
+          String('presentation' in unchanged && unchanged.presentation),
+          /Waiting for CI/u,
+        );
+        ci.state = 'settled';
+        assert.equal((await check()).changed, true);
+        const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
+        const factories: OpenClawPluginToolFactory[] = [];
+        const api = {
+          on: (name: string, handler: (event: unknown, context: unknown) => unknown) =>
+            hooks.set(name, handler),
+          registerTool: (factory: OpenClawPluginToolFactory) => factories.push(factory),
+          runContext: { getRunContext: () => undefined },
+          runtime: { agent: { session: { getSessionEntryAsync: async () => f.coordinator } } },
+        } as unknown as OpenClawPluginApi;
+        const lifecycle = new AutomationLifecycleAuthority();
+        registerAutomationLifecycleHooks(api, lifecycle);
+        const adapter = createDispatchTool({
+          ...deps,
+          api,
+          automationLifecycle: lifecycle,
+          manifestService: deps.taskContext.manifestService,
+        } as unknown as Parameters<typeof createDispatchTool>[0]);
+        adapter.service.dependencies.reviewBaseline = deps.reviewBaseline;
+        adapter.service.dependencies.reviewOccurrence = async (_manifest, _workspace, caller) =>
+          caller.jobId === 'review-job' ? 1 : undefined;
+        adapter.tool.registerTools(api, {} as Parameters<typeof adapter.tool.registerTools>[1]);
+        const run = {
+          ...f.coordinator,
+          agentId: f.manifest.agent.id,
+          workspaceDir: f.root,
+          trigger: 'cron',
+        };
+        await hooks.get('before_agent_reply')!({}, { ...run, jobId: 'review-job' });
+        await hooks.get('before_prompt_build')?.({}, run);
+        const scan = async (context: typeof run) => {
+          const event = {
+            toolName: 'agent_system_dispatch',
+            toolCallId: context.toolCallId,
+            params: { action: 'review', operation: 'scan' },
+          };
+          assert.equal(
+            await hooks.get('before_tool_call')!(event, {
+              ...context,
+              abortSignal: new AbortController().signal,
+            }),
+            undefined,
+          );
+          const factory = factories[0];
+          assert.ok(factory);
+          const tool = factory({ ...context, assertInvocationCurrent() {} });
+          assert.ok(tool && !Array.isArray(tool));
+          const output = await tool.execute(event.toolCallId, event.params);
+          return output.details as { status: string; code?: string };
+        };
+        const scheduled = await scan(run);
+        assert.equal(scheduled.status, 'observed', scheduled.code ?? 'scheduled review scan');
+        // Force a due review lifecycle check, then interleave an assignment checkpoint
+        // during its provider read, before the lifecycle bookkeeping is saved.
+        await journal.transaction(async (state, save) => {
+          delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
+          await save();
+        });
+        provider.getItem = async (...args) => {
+          provider.getItem = getItem;
+          await journal.transaction(async (state, save) => {
+            state.records.find((record) => record.reviewAdmission)!.context = 'newer review write';
+            await save();
           });
-        }, false, 'notification-reset-fence');
-      } catch (error) {
-        resetFenceError = error;
-      }
-      await journal.transaction(async (state, save) => {
-        state.records.find((r) => !r.reviewAdmission)!.context = 'updated during native create';
-        await save();
-      });
-    };
-    f.lost = true;
-    await assert.rejects(call('prepare', {
-      target, assessment: { complexity: 'medium', reason: 'Review CI failure.' },
-    }), /session-dispatch-create-request-unverified/);
-    f.onCreate = undefined;
-    assert.equal(resetFenceEntered, true);
-    assert.equal((resetFenceError as Error)?.message, 'notification-reset-session-creation-unresolved');
-    assert.equal((await journal.read()).records.find((r) => !r.reviewAdmission)?.context,
-      'updated during native create');
-    const originalSession = f.session?.sessionId;
-    assert.ok(originalSession);
-    assert.equal(f.sends().length, 0);
-    f.lost = false;
-    if (raceAcceptance) {
-      const claim = {
-        mode: 'swarm' as const, hasCapacity: true,
-        source: reviewClaimSource((await f.record()).reviewAdmission!),
-        client: claimClient, store: deps.claims!.store,
-      };
-      await selectAssignmentClaim({ ...claim, passId: 'first' });
-      const owner = await selectAssignmentClaim({ ...claim, passId: 'second' });
-      assert.equal(owner.status, 'owned');
-      await journal.transaction(async (state, save) => {
-        state.records.find((r) => r.reviewAdmission)!.claimId = owner.winnerId;
-        await save();
-      });
-      if (raceAcceptance === 'retirement-first') {
+          return getItem(...args);
+        };
+        await assert.rejects(call('next'), /private-state-snapshot-conflict/);
+        const changed = (await journal.read()).records.find((record) => record.reviewAdmission)!;
+        assert.equal(changed.context, 'newer review write');
+        assert.equal(changed.lifecycleCheckedAt, undefined);
+        assert.equal(f.creates().length, 0);
+        provider.getItem = async (...args) => {
+          provider.getItem = getItem;
+          await journal.transaction(async (state, save) => {
+            state.records.find((record) => !record.reviewAdmission)!.context =
+              'independent assignment write';
+            await save();
+          });
+          return getItem(...args);
+        };
+        const routingContext = provider.getReviewRoutingContext;
+        provider.getReviewRoutingContext = async (...args) => {
+          await journal.transaction(async (state, save) => {
+            state.records.find((r) => !r.reviewAdmission)!.lifecycleCheckedAt = 123;
+            await save();
+          });
+          return routingContext(...args);
+        };
+        const routed = await call('next');
+        assert.equal(
+          (await journal.read()).records.find((r) => !r.reviewAdmission)?.lifecycleCheckedAt,
+          123,
+        );
+        assert.equal(routed.status, 'routing-required', JSON.stringify(routed));
+        assert.equal(
+          (await journal.read()).records.find((record) => !record.reviewAdmission)?.context,
+          'independent assignment write',
+        );
+        const { store } = await f.service.scope(f.manifest, f.root);
+        const pickup = await store.exclusive(async (state) =>
+          reservedIssuePickup(structuredClone(state!.records[0]!), 'openclaw'),
+        );
+        const operation = pickup.operations[0]!;
+        operation.phase = 'attempted';
+        operation.attemptedAt = Date.now();
+        delete operation.receipt;
+        const claimClient = deps.claims!.connect(provider);
+        const verifyClaim = claimClient.verify;
+        claimClient.verify = async (...args) => {
+          await verifyClaim(...args);
+          await journal.transaction(async (state, save) => {
+            state.issuePickup = pickup;
+            await save();
+          });
+        };
+        const full = await call('prepare', {
+          target,
+          assessment: { complexity: 'medium', reason: 'Review CI failure.' },
+        });
+        assert.equal(full.status, 'at-capacity');
+        assert.equal(f.creates().length, 0);
+        assert.equal(
+          (await journal.read()).records.find((r) => r.reviewAdmission)?.request,
+          undefined,
+        );
+        claimClient.verify = verifyClaim;
         await journal.transaction(async (state, save) => {
-          const review = state.records.find((r) => r.reviewAdmission)!;
-          review.retirement = { reason: 'operator-requested', at, checkedAt: at, eligibleAt: at, intakeId: review.id };
+          delete state.issuePickup;
           await save();
         });
-        let edits = 0;
-        claimClient.update = async () => { edits++; };
-        await call('next');
-        assert.equal(edits, 0);
+        let resetFenceEntered = false;
+        let resetFenceError: unknown;
+        f.onCreate = async () => {
+          try {
+            const reset = new NotificationResetStore(
+              journal.scope,
+              journal.contract.persistence.agentStorage,
+            );
+            await journal.exclusive(
+              async () => {
+                resetFenceEntered = true;
+                await reset.exclusive(async (_record, save) => {
+                  await save(
+                    {
+                      version: 1,
+                      id: 'reset-test',
+                      runtime: 'openclaw',
+                      agentId: f.manifest.agent.id,
+                      workspace: f.root,
+                      scope: journal.scope,
+                      purge: false,
+                      fresh: true,
+                      createdAt: Date.now(),
+                      phase: 'pause',
+                      automation: '{}',
+                      inventory: '{}',
+                      resources: [],
+                    },
+                    await reset.inventoryCheckpoint(),
+                  );
+                });
+              },
+              false,
+              'notification-reset-fence',
+            );
+          } catch (error) {
+            resetFenceError = error;
+          }
+          await journal.transaction(async (state, save) => {
+            state.records.find((r) => !r.reviewAdmission)!.context = 'updated during native create';
+            await save();
+          });
+        };
+        f.lost = true;
+        await assert.rejects(
+          call('prepare', {
+            target,
+            assessment: { complexity: 'medium', reason: 'Review CI failure.' },
+          }),
+          /session-dispatch-create-request-unverified/,
+        );
+        f.onCreate = undefined;
+        assert.equal(resetFenceEntered, true);
+        assert.equal(
+          (resetFenceError as Error)?.message,
+          'notification-reset-session-creation-unresolved',
+        );
+        assert.equal(
+          (await journal.read()).records.find((r) => !r.reviewAdmission)?.context,
+          'updated during native create',
+        );
+        const originalSession = f.session?.sessionId;
+        assert.ok(originalSession);
         assert.equal(f.sends().length, 0);
-        return;
-      }
-      const update = claimClient.update.bind(claimClient);
-      let edits = 0;
-      claimClient.update = async (...args) => {
-        await journal.exclusive(async (state, save) => {
-          state.records.find((r) => !r.reviewAdmission)!.context = 'assignment during claim edit';
-          await save();
-        }, false, 'dispatch-commit');
-        const store = new NotificationResetStore(journal.scope, journal.contract.persistence.agentStorage);
-        await assert.rejects(store.exclusive(async (_record, save) => {
-          await save({ version: 1, id: 'reset', runtime: 'openclaw', agentId: f.manifest.agent.id,
-            workspace: f.root, scope: journal.scope, purge: false, createdAt: at,
-            phase: 'pause', automation: '{}', inventory: '{}', resources: [] }, await store.inventoryCheckpoint());
-        }), /notification-reset-claim-acceptance-unresolved/);
+        f.lost = false;
+        if (raceAcceptance) {
+          const claim = {
+            mode: 'swarm' as const,
+            hasCapacity: true,
+            source: reviewClaimSource((await f.record()).reviewAdmission!),
+            client: claimClient,
+            store: deps.claims!.store,
+          };
+          await selectAssignmentClaim({ ...claim, passId: 'first' });
+          const owner = await selectAssignmentClaim({ ...claim, passId: 'second' });
+          assert.equal(owner.status, 'owned');
+          await journal.transaction(async (state, save) => {
+            state.records.find((r) => r.reviewAdmission)!.claimId = owner.winnerId;
+            await save();
+          });
+          if (raceAcceptance === 'retirement-first') {
+            await journal.transaction(async (state, save) => {
+              const review = state.records.find((r) => r.reviewAdmission)!;
+              review.retirement = {
+                reason: 'operator-requested',
+                at,
+                checkedAt: at,
+                eligibleAt: at,
+                intakeId: review.id,
+              };
+              await save();
+            });
+            let edits = 0;
+            claimClient.update = async () => {
+              edits++;
+            };
+            await call('next');
+            assert.equal(edits, 0);
+            assert.equal(f.sends().length, 0);
+            return;
+          }
+          const update = claimClient.update.bind(claimClient);
+          let edits = 0;
+          claimClient.update = async (...args) => {
+            await journal.exclusive(
+              async (state, save) => {
+                state.records.find((r) => !r.reviewAdmission)!.context =
+                  'assignment during claim edit';
+                await save();
+              },
+              false,
+              'dispatch-commit',
+            );
+            const store = new NotificationResetStore(
+              journal.scope,
+              journal.contract.persistence.agentStorage,
+            );
+            await assert.rejects(
+              store.exclusive(async (_record, save) => {
+                await save(
+                  {
+                    version: 1,
+                    id: 'reset',
+                    runtime: 'openclaw',
+                    agentId: f.manifest.agent.id,
+                    workspace: f.root,
+                    scope: journal.scope,
+                    purge: false,
+                    createdAt: at,
+                    phase: 'pause',
+                    automation: '{}',
+                    inventory: '{}',
+                    resources: [],
+                  },
+                  await store.inventoryCheckpoint(),
+                );
+              }),
+              /notification-reset-claim-acceptance-unresolved/,
+            );
+            await journal.transaction(async (state, save) => {
+              const review = state.records.find((r) => r.reviewAdmission)!;
+              review.retirement = {
+                reason: 'operator-requested',
+                at,
+                checkedAt: at,
+                eligibleAt: at,
+                intakeId: review.id,
+              };
+              await save();
+            });
+            await update(...args);
+            edits++;
+            throw new Error('acceptance-reply-lost');
+          };
+          await assert.rejects(
+            call('prepare', {
+              target,
+              assessment: { complexity: 'medium', reason: 'Review CI failure.' },
+            }),
+            /acceptance-reply-lost/,
+          );
+          assert.ok((await f.record()).claimAcceptancePending);
+          assert.equal((await call('next')).status, 'reconciled');
+          assert.equal(edits, 1);
+          assert.ok((await f.record()).retirement);
+          assert.equal((await f.record()).claimAccepted, true);
+          assert.equal((await f.record()).claimAcceptancePending, undefined);
+          assert.equal(
+            (await journal.read()).records.find((r) => !r.reviewAdmission)?.context,
+            'assignment during claim edit',
+          );
+          assert.equal(f.sends().length, 0);
+          return;
+        }
+        const started = await call('prepare', {
+          target,
+          assessment: { complexity: 'medium', reason: 'Review CI failure.' },
+        });
+        assert.equal((await f.record()).sessionCreation?.sessionId, originalSession);
+        assert.equal((await f.record()).sessionCreation?.resetFence, undefined);
+        assert.ok(
+          'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
+        );
+        assert.equal((await f.record()).request?.label, '#6: REVIEW CLOUD CANON SKILL EXCLUSIONS');
+        assert.ok(JSON.stringify(f.sends()).includes('Cloud Canon skill exclusions'));
+        assert.equal(f.creates().length, 1);
+        assert.equal(f.preparedWorktrees, 0);
+        assert.equal(f.sends().length, 1);
+        assert.equal((await check()).changed, false);
+        const owner = (await f.record()).threadId!;
+        const publish = (operation: 'publish' | 'reconcile') =>
+          f.service.runModel(
+            f.manifest,
+            f.root,
+            { ...f.child, sessionKey: owner, sessionId: String(f.session!.sessionId) },
+            {
+              action: 'review',
+              operation,
+              ...(operation === 'publish'
+                ? {
+                    draft: {
+                      event: 'REQUEST_CHANGES',
+                      body: '@operator Repair the failing assertion.',
+                      comments: [],
+                    },
+                  }
+                : {}),
+            },
+          );
+        const published = await publish('publish');
+        assert.equal(published.status, 'published');
+        assert.ok(
+          'presentation' in published &&
+            String(published.presentation).includes('@operator Repair the failing assertion.'),
+        );
+        const reconciled = await publish('reconcile');
+        assert.equal(reconciled.status, 'reconciled');
+        assert.ok(
+          'presentation' in reconciled && reconciled.presentation === published.presentation,
+        );
+        assert.equal(reviews.length, 1);
+        f.active = false;
+        ci.changeFingerprint = 'changed-description';
+        assert.equal((await check()).changed, true);
+        await call('next', { target });
+        assert.equal(f.sends().length, 2);
+        assert.equal((await check()).changed, false);
+        f.active = false;
+        pr.headSha = ci.head = 'b'.repeat(40);
+        ci.passing = true;
+        // A PR with no checks can have identical CI evidence on two different commits.
+        assert.equal((await check()).changed, true);
+        await call('next');
+        assert.equal(f.sends().length, 3);
+        assert.equal((await f.record()).threadId, owner);
+        assert.equal((await f.record()).reviewAdmission!.head, ci.head);
+        assert.equal(f.creates().length, 1);
+        assert.equal((await check()).changed, false);
+
+        // With only Review Requests enabled, feedback still reaches this reviewer once.
+        delete f.manifest.github!.notifications!.issueAssignment;
+        const comment = {
+          nodeId: 'C_followup',
+          databaseId: 82,
+          author: account,
+          body: '@receiver please check the revised assertion.',
+          bodyTruncated: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+        provider.listIssueComments = async () => ({ comments: [comment], truncated: false });
+        provider.getIssueComment = async () => comment;
+        const before = f.sends().length;
+        assert.equal((await check()).changed, true);
+        const use = deps.credential.use;
+        let attempts = 0;
+        deps.credential.use = (authority, callback) =>
+          use(authority, (request) =>
+            callback(async (...args) => {
+              if (args[0] === 'chat.send' && ++attempts === 1) await call('next');
+              return request(...args);
+            }),
+          );
+        const sent = await call('next');
+        deps.credential.use = use;
+        // The overlapping pass may checkpoint the same review after reservation.
+        // In that case only receipt reconciliation, never a second send, is permitted.
+        if (sent.status === 'obstacles') {
+          assert.ok('presentation' in sent);
+          assert.match(
+            String(sent.presentation),
+            /review-next.*feedback-delivery.*review record changed/,
+          );
+          assert.equal((await call('next')).status, 'feedback-completed');
+        } else assert.equal(sent.status, 'feedback-completed');
+        assert.equal(attempts, 1, 'overlapping polls must reconcile the retained feedback attempt');
+        assert.equal((await call('next')).status, 'unchanged');
+        assert.equal(f.sends().length, before + 1);
+        assert.equal(
+          (await f.record()).feedback!.events.find((e) => e.sourceId === comment.nodeId)?.phase,
+          'delivered',
+        );
         await journal.transaction(async (state, save) => {
-          const review = state.records.find((r) => r.reviewAdmission)!;
-          review.retirement = { reason: 'operator-requested', at, checkedAt: at, eligibleAt: at, intakeId: review.id };
+          delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
           await save();
         });
-        await update(...args);
-        edits++;
-        throw new Error('acceptance-reply-lost');
-      };
-      await assert.rejects(call('prepare', { target, assessment: { complexity: 'medium', reason: 'Review CI failure.' } }),
-        /acceptance-reply-lost/);
-      assert.ok((await f.record()).claimAcceptancePending);
-      assert.equal((await call('next')).status, 'reconciled');
-      assert.equal(edits, 1);
-      assert.ok((await f.record()).retirement);
-      assert.equal((await f.record()).claimAccepted, true);
-      assert.equal((await f.record()).claimAcceptancePending, undefined);
-      assert.equal((await journal.read()).records.find((r) => !r.reviewAdmission)?.context, 'assignment during claim edit');
-      assert.equal(f.sends().length, 0);
-      return;
-    }
-    const started = await call('prepare', {
-      target,
-      assessment: { complexity: 'medium', reason: 'Review CI failure.' },
-    });
-    assert.equal((await f.record()).sessionCreation?.sessionId, originalSession);
-    assert.equal((await f.record()).sessionCreation?.resetFence, undefined);
-    assert.ok(
-      'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
+        provider.getItem = async (...args) => {
+          provider.getItem = getItem;
+          await journal.reset('a'.repeat(64));
+          return getItem(...args);
+        };
+        await assert.rejects(call('next'), /notification-reset-stale-operation/);
+        assert.deepEqual((await journal.read()).records, []);
+        assert.equal(f.creates().length, 1);
+      },
     );
-    assert.equal((await f.record()).request?.label, '#6: REVIEW CLOUD CANON SKILL EXCLUSIONS');
-    assert.ok(JSON.stringify(f.sends()).includes('Cloud Canon skill exclusions'));
-    assert.equal(f.creates().length, 1);
-    assert.equal(f.preparedWorktrees, 0);
-    assert.equal(f.sends().length, 1);
-    assert.equal((await check()).changed, false);
-    const owner = (await f.record()).threadId!;
-    const publish = (operation: 'publish' | 'reconcile') =>
-      f.service.runModel(
-        f.manifest,
-        f.root,
-        { ...f.child, sessionKey: owner, sessionId: String(f.session!.sessionId) },
-        {
-          action: 'review',
-          operation,
-          ...(operation === 'publish'
-            ? {
-                draft: {
-                  event: 'REQUEST_CHANGES',
-                  body: '@operator Repair the failing assertion.',
-                  comments: [],
-                },
-              }
-            : {}),
-        },
-      );
-    const published = await publish('publish');
-    assert.equal(published.status, 'published');
-    assert.ok(
-      'presentation' in published &&
-        String(published.presentation).includes('@operator Repair the failing assertion.'),
-    );
-    const reconciled = await publish('reconcile');
-    assert.equal(reconciled.status, 'reconciled');
-    assert.ok('presentation' in reconciled && reconciled.presentation === published.presentation);
-    assert.equal(reviews.length, 1);
-    f.active = false;
-    ci.changeFingerprint = 'changed-description';
-    assert.equal((await check()).changed, true);
-    await call('next', { target });
-    assert.equal(f.sends().length, 2);
-    assert.equal((await check()).changed, false);
-    f.active = false;
-    pr.headSha = ci.head = 'b'.repeat(40);
-    ci.passing = true;
-    // A PR with no checks can have identical CI evidence on two different commits.
-    assert.equal((await check()).changed, true);
-    await call('next');
-    assert.equal(f.sends().length, 3);
-    assert.equal((await f.record()).threadId, owner);
-    assert.equal((await f.record()).reviewAdmission!.head, ci.head);
-    assert.equal(f.creates().length, 1);
-    assert.equal((await check()).changed, false);
-
-    // With only Review Requests enabled, feedback still reaches this reviewer once.
-    delete f.manifest.github!.notifications!.issueAssignment;
-    const comment = {
-      nodeId: 'C_followup',
-      databaseId: 82,
-      author: account,
-      body: '@receiver please check the revised assertion.',
-      bodyTruncated: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    provider.listIssueComments = async () => ({ comments: [comment], truncated: false });
-    provider.getIssueComment = async () => comment;
-    const before = f.sends().length;
-    assert.equal((await check()).changed, true);
-    const use = deps.credential.use;
-    let attempts = 0;
-    deps.credential.use = (authority, callback) => use(authority, (request) =>
-      callback(async (...args) => {
-        if (args[0] === 'chat.send' && ++attempts === 1) await call('next');
-        return request(...args);
-      }),
-    );
-    const sent = await call('next');
-    deps.credential.use = use;
-    // The overlapping pass may checkpoint the same review after reservation.
-    // In that case only receipt reconciliation, never a second send, is permitted.
-    if (sent.status === 'obstacles') {
-      assert.ok('presentation' in sent);
-      assert.match(String(sent.presentation), /review-next.*feedback-delivery.*review record changed/);
-      assert.equal((await call('next')).status, 'feedback-completed');
-    } else assert.equal(sent.status, 'feedback-completed');
-    assert.equal(attempts, 1, 'overlapping polls must reconcile the retained feedback attempt');
-    assert.equal((await call('next')).status, 'unchanged');
-    assert.equal(f.sends().length, before + 1);
-    assert.equal(
-      (await f.record()).feedback!.events.find((e) => e.sourceId === comment.nodeId)?.phase,
-      'delivered',
-    );
-    await journal.transaction(async (state, save) => {
-      delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
-      await save();
-    });
-    provider.getItem = async (...args) => {
-      provider.getItem = getItem;
-      await journal.reset('a'.repeat(64));
-      return getItem(...args);
-    };
-    await assert.rejects(call('next'), /notification-reset-stale-operation/);
-    assert.deepEqual((await journal.read()).records, []);
-    assert.equal(f.creates().length, 1);
-  });
 });

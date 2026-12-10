@@ -466,8 +466,10 @@ describe('agent/openclaw dispatch', () => {
   it('prepares one durable report for six overlapping requests while the file lock is held', async () => {
     await fixtureState.prepare(await fixtureState.next());
     const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
-    const report = () => fixtureState.service.run(fixtureState.manifest, fixtureState.root,
-      fixtureState.coordinator, { action: 'report' });
+    const report = () =>
+      fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {
+        action: 'report',
+      });
     await journal.exclusive(async (state, save) => {
       state.discoveryCheckedAt = baseline;
       await save();
@@ -486,8 +488,12 @@ describe('agent/openclaw dispatch', () => {
       await journal.reset('new-generation');
       return undefined;
     };
-    await assert.rejects(fixtureState.service.run(fixtureState.manifest, fixtureState.root,
-      fixtureState.coordinator, { action: 'report' }), /notification-reset-stale-operation/);
+    await assert.rejects(
+      fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {
+        action: 'report',
+      }),
+      /notification-reset-stale-operation/,
+    );
     assert.equal((await journal.read()).intakeReport, undefined);
   });
 

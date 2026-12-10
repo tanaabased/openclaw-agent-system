@@ -18,7 +18,9 @@ export default async function reconcileOpenClawRetirementEffects(input: {
   const signal = input.signal ?? AbortSignal.timeout(20_000);
   let connection: ReturnType<typeof deps.connect> | undefined;
   const connect = () => (connection ??= deps.connect(selection, signal));
-  await reconcileStoredRetirementEffects(store, {
+  await reconcileStoredRetirementEffects(
+    store,
+    {
       review: async () => {
         const provider = await connect();
         if (!(provider instanceof GitHubWorkEventClient))
@@ -33,5 +35,7 @@ export default async function reconcileOpenClawRetirementEffects(input: {
         if (!deps.retirementDelivery) throw new Error('retirement-delivery-provider-unavailable');
         return deps.retirementDelivery(selection, signal, await connect());
       },
-  }, signal);
+    },
+    signal,
+  );
 }

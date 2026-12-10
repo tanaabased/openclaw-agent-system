@@ -397,17 +397,23 @@ async function executeCodexDispatch(
     childAction ||
     action === 'report' ||
     (overlappingAutomation && ['observe-denials', 'next'].includes(action));
-  const reportOccurrence = action === 'report'
-    ? await withNative(current, deps, (host) => host.occurrence(caller))
-    : undefined;
+  const reportOccurrence =
+    action === 'report'
+      ? await withNative(current, deps, (host) => host.occurrence(caller))
+      : undefined;
   return store
     .exclusive(async (state, save, signal) => {
       if (reportOccurrence && dispatchState.resetGeneration !== state.resetGeneration)
         throw new Error('notification-reset-stale-operation');
-      if (reportOccurrence && dispatchState.run?.id !== state.run?.id && reportOccurrence.id !== state.run?.id)
+      if (
+        reportOccurrence &&
+        dispatchState.run?.id !== state.run?.id &&
+        reportOccurrence.id !== state.run?.id
+      )
         throw new Error('dispatch-occurrence-mismatch');
       if (!operatorAction && !childAction) {
-        const occurrence = reportOccurrence ?? await withNative(current, deps, (host) => host.occurrence(caller));
+        const occurrence =
+          reportOccurrence ?? (await withNative(current, deps, (host) => host.occurrence(caller)));
         if (
           'nativeId' in activation &&
           activation.nativeId &&

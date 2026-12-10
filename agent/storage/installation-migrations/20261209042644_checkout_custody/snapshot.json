@@ -2,9 +2,7 @@
   "version": "7",
   "dialect": "sqlite",
   "id": "f2295b0f-01a9-4a9b-b42b-e0b07f2af7f8",
-  "prevIds": [
-    "89427a2a-4fec-4a6f-95f3-310b20d9cbb2"
-  ],
+  "prevIds": ["89427a2a-4fec-4a6f-95f3-310b20d9cbb2"],
   "ddl": [
     {
       "name": "assignment_claims",
@@ -395,83 +393,63 @@
     {
       "table": "assignment_claims",
       "name": "assignment_claims_pk",
-      "columns": [
-        "id"
-      ],
+      "columns": ["id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "instances",
       "name": "instances_pk",
-      "columns": [
-        "id"
-      ],
+      "columns": ["id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "managed_repositories",
       "name": "managed_repositories_pk",
-      "columns": [
-        "root",
-        "id"
-      ],
+      "columns": ["root", "id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "reply_publications",
       "name": "reply_publications_pk",
-      "columns": [
-        "publisher",
-        "target"
-      ],
+      "columns": ["publisher", "target"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "sidebar_placements",
       "name": "sidebar_placements_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "checkout_custody",
       "name": "checkout_custody_pk",
-      "columns": [
-        "path"
-      ],
+      "columns": ["path"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "codex_launchers",
       "name": "codex_launchers_pk",
-      "columns": [
-        "id"
-      ],
+      "columns": ["id"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "codex_schedule_owners",
       "name": "codex_schedule_owners_pk",
-      "columns": [
-        "scope"
-      ],
+      "columns": ["scope"],
       "nameExplicit": false,
       "entityType": "pks"
     },
     {
       "table": "google_activations",
       "name": "google_activations_pk",
-      "columns": [
-        "home"
-      ],
+      "columns": ["home"],
       "nameExplicit": false,
       "entityType": "pks"
     }

@@ -495,7 +495,9 @@ describe('tools/dispatch/tool', () => {
 
   it('identifies the review operation on an unscoped snapshot conflict', async () => {
     const f = fixture();
-    f.adapter.service.run = async () => { throw new Error('private-state-snapshot-conflict'); };
+    f.adapter.service.run = async () => {
+      throw new Error('private-state-snapshot-conflict');
+    };
     const call = { ...event, params: { action: 'review', operation: 'next' } };
     await f.hook(call, coordinator);
     const result = await f.build().execute(call.toolCallId, call.params);

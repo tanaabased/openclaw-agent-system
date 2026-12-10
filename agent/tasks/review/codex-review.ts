@@ -115,7 +115,10 @@ export default async function codexReview(
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
   const native = deps.native ?? codexDispatchNative(connection!.request);
-  const registerOccurrence = async (state: Pick<DispatchState, 'run' | 'checked'>, save: () => Promise<void>) => {
+  const registerOccurrence = async (
+    state: Pick<DispatchState, 'run' | 'checked'>,
+    save: () => Promise<void>,
+  ) => {
     const inspect = (turnId: string) =>
       (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, state.run?.id === turnId);
     let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
@@ -187,8 +190,12 @@ export default async function codexReview(
   const ownerPath = (owner: NonNullable<Awaited<ReturnType<typeof selectCodexTaskOwner>>>) => {
     const { record, native } = owner;
     return record.project
-      ? verifyDispatchWorktree(record.project, native.cwd,
-          `${record.reviewAdmission!.repository.owner.login}/${record.reviewAdmission!.repository.name}`, deps.git)
+      ? verifyDispatchWorktree(
+          record.project,
+          native.cwd,
+          `${record.reviewAdmission!.repository.owner.login}/${record.reviewAdmission!.repository.name}`,
+          deps.git,
+        )
       : undefined;
   };
   try {
@@ -212,8 +219,10 @@ export default async function codexReview(
         });
         await fresh(signal);
         const latest = await journal.read();
-        if (latest.resetGeneration !== state.resetGeneration ||
-            !isDeepStrictEqual(candidates, possibleOwners(latest)))
+        if (
+          latest.resetGeneration !== state.resetGeneration ||
+          !isDeepStrictEqual(candidates, possibleOwners(latest))
+        )
           throw new Error('review-owner-changed');
         return context;
       });
@@ -250,7 +259,13 @@ export default async function codexReview(
         signal,
         async (admission) => {
           await fresh(signal);
-          if (await journal.checkpoint(resetGeneration, (state) => retain(admission, state, owners), signal)) {
+          if (
+            await journal.checkpoint(
+              resetGeneration,
+              (state) => retain(admission, state, owners),
+              signal,
+            )
+          ) {
             owners.set(reviewKey(admission), admission.id);
             admitted++;
           }
@@ -371,8 +386,7 @@ export default async function codexReview(
         await ownerPath(currentOwner);
         return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
       }
-      if (input.operation === 'publish')
-        throw new Error('review-native-owner-required');
+      if (input.operation === 'publish') throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
         if (!record || !operatorInput) throw new Error('review-operator-target-required');
         record.retirement = assignmentRetirement({
@@ -392,15 +406,28 @@ export default async function codexReview(
         await save();
       }
       if (input.operation === 'next' || input.operation === 'retire') {
-        const receipts = (state.retirementEffects ?? []).filter((effect) => effect.kind === 'review');
+        const receipts = (state.retirementEffects ?? []).filter(
+          (effect) => effect.kind === 'review',
+        );
         if (receipts.length) {
           const generation = state.resetGeneration;
           const snapshot = structuredClone(receipts);
-          observeRetiredReviews = () => reconcileRetirementSnapshot(journal, generation, snapshot, {
-            comments: async () => { throw new Error('review-retirement-wrong-effect'); },
-            delivery: async () => { throw new Error('review-retirement-wrong-effect'); },
-            review: async () => client,
-          }, AbortSignal.timeout(20_000));
+          observeRetiredReviews = () =>
+            reconcileRetirementSnapshot(
+              journal,
+              generation,
+              snapshot,
+              {
+                comments: async () => {
+                  throw new Error('review-retirement-wrong-effect');
+                },
+                delivery: async () => {
+                  throw new Error('review-retirement-wrong-effect');
+                },
+                review: async () => client,
+              },
+              AbortSignal.timeout(20_000),
+            );
         }
         const retirement = await retireCodexReviews({
           current,
@@ -832,7 +859,10 @@ export default async function codexReview(
       try {
         await observeRetiredReviews();
       } catch (error) {
-        return { ...result, retirementReceiptWarning: workflowFailure(error, 'retirement-effect-checkpoint').code };
+        return {
+          ...result,
+          retirementReceiptWarning: workflowFailure(error, 'retirement-effect-checkpoint').code,
+        };
       }
     }
     return result;

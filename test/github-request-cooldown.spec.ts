@@ -18,18 +18,33 @@ describe('core/github-request-cooldown', () => {
     const cooldown = new GitHubRequestCooldown(() => now);
     for (const headers of [[], ['retry-after: 90']]) {
       const result = response(403, headers, 'You have exceeded a secondary rate limit.');
-      const item = { readOperation: 'repository', code: 'github-notification-request-failed', providerDiagnostic: githubCliDiagnostic(result) };
+      const item = {
+        readOperation: 'repository',
+        code: 'github-notification-request-failed',
+        providerDiagnostic: githubCliDiagnostic(result),
+      };
       const notice = reviewIntake('failed', [item]);
       assert.match(notice, /repository: GitHub throttled the request/);
       assert.match(notice, headers.length ? /Retry-After: 90s/ : /fallback: 60s/);
       cooldown.observe('account', result);
       now += 1000;
-      const local = reviewIntake('obstacles', [{ ...item, readOperation: 'pull-request', providerDiagnostic: cooldown.inspect('account', ['api', '/user']) }]);
+      const local = reviewIntake('obstacles', [
+        {
+          ...item,
+          readOperation: 'pull-request',
+          providerDiagnostic: cooldown.inspect('account', ['api', '/user']),
+        },
+      ]);
       assert.match(local, /pull-request: skipped locally; no request sent/);
       assert.match(local, headers.length ? /89s/ : /59s/);
       now += 100000;
     }
-    assert.doesNotMatch(reviewIntake('failed', [{ providerDiagnostic: githubCliDiagnostic(response(403, [], 'Permission denied')) }]), /Cooldown|throttled|skipped locally/i);
+    assert.doesNotMatch(
+      reviewIntake('failed', [
+        { providerDiagnostic: githubCliDiagnostic(response(403, [], 'Permission denied')) },
+      ]),
+      /Cooldown|throttled|skipped locally/i,
+    );
   });
 
   it('should share a primary deadline only within its account and quota bucket', () => {

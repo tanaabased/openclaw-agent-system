@@ -14,7 +14,8 @@ describe('agent/codex task-retirement', () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
     await fixtureState.request('reconcile', {
-      id: prepared.id, receipt: { threadId: fixtureState.native!.id },
+      id: prepared.id,
+      receipt: { threadId: fixtureState.native!.id },
     });
     const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
     const find = fixtureState.deps.native!.find;
@@ -30,8 +31,10 @@ describe('agent/codex task-retirement', () => {
       return observed;
     };
     fixtureState.now += 60_001;
-    await assert.rejects(reconcileCodexLifecycle(fixtureState.pluginData, fixtureState.deps),
-      /notification-reset-stale-operation/);
+    await assert.rejects(
+      reconcileCodexLifecycle(fixtureState.pluginData, fixtureState.deps),
+      /notification-reset-stale-operation/,
+    );
     assert.ok(entered);
     assert.deepEqual((await journal.read()).records, []);
   });

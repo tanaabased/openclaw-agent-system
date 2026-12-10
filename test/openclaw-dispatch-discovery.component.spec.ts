@@ -68,11 +68,15 @@ describe('agent/openclaw manual dispatch discovery', () => {
         fixture.service.dependencies.discoveryTrace = (event) => {
           if (event.phase === 'feedback') markerSaved.resolve();
         };
-        await journal.exclusive(async () => {
-          resume.resolve();
-          await Promise.race([markerSaved.promise, next]);
-          assert.equal((await journal.read()).discoveryRun?.runId, fixture.coordinator.runId);
-        }, true, 'review-next');
+        await journal.exclusive(
+          async () => {
+            resume.resolve();
+            await Promise.race([markerSaved.promise, next]);
+            assert.equal((await journal.read()).discoveryRun?.runId, fixture.coordinator.runId);
+          },
+          true,
+          'review-next',
+        );
         await next;
       } else {
         if (race === 'reset') await journal.reset('new-generation');
@@ -82,10 +86,14 @@ describe('agent/openclaw manual dispatch discovery', () => {
             await save();
           });
         resume.resolve();
-        await assert.rejects(next, race === 'reset'
-          ? /notification-reset-stale-operation/ : /dispatch-occurrence-mismatch/);
-        assert.equal((await journal.read()).discoveryRun?.runId,
-          race === 'reset' ? undefined : 'successor');
+        await assert.rejects(
+          next,
+          race === 'reset' ? /notification-reset-stale-operation/ : /dispatch-occurrence-mismatch/,
+        );
+        assert.equal(
+          (await journal.read()).discoveryRun?.runId,
+          race === 'reset' ? undefined : 'successor',
+        );
       }
     });
 
@@ -149,11 +157,15 @@ describe('agent/openclaw manual dispatch discovery', () => {
       if (event.phase === 'feedback') claimed.resolve(event.scan === true);
     };
     let next: ReturnType<typeof fixture.service.run> | undefined;
-    await journal.exclusive(async () => {
-      next = fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
-      assert.equal(await Promise.race([claimed.promise, next.then(() => false)]), true);
-      assert.equal((await journal.read()).discoveryRun?.runId, caller.runId);
-    }, true, 'review-next');
+    await journal.exclusive(
+      async () => {
+        next = fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
+        assert.equal(await Promise.race([claimed.promise, next.then(() => false)]), true);
+        assert.equal((await journal.read()).discoveryRun?.runId, caller.runId);
+      },
+      true,
+      'review-next',
+    );
     await next;
     await fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
     const event = (await fixture.record()).feedback?.events[0];

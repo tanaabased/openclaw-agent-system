@@ -199,7 +199,14 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(effects.length, afterCleanup);
   });
 
-  for (const protection of ['none', 'archived-hidden-input', 'running', 'pinned', 'dirty', 'invalid-config'] as const) {
+  for (const protection of [
+    'none',
+    'archived-hidden-input',
+    'running',
+    'pinned',
+    'dirty',
+    'invalid-config',
+  ] as const) {
     it(`should retire old coordinator tasks manually with native protection: ${protection}`, async () => {
       await fixtureState.assignments(1, 1);
       const first = await fixtureState.next();
@@ -349,11 +356,16 @@ describe('agent/openclaw task-retirement', () => {
       client.getItem = async (...args) => {
         client.getItem = original;
         if (race === 'reset') await journal.reset('during-selection');
-        else await journal.exclusive(async (state, save) => {
-          const id = race === 'sibling' ? second.id : first.id;
-          state.records.find((record) => record.id === id)!.lifecycleCheckedAt = baseline + 7;
-          await save();
-        }, false, 'assignment-next');
+        else
+          await journal.exclusive(
+            async (state, save) => {
+              const id = race === 'sibling' ? second.id : first.id;
+              state.records.find((record) => record.id === id)!.lifecycleCheckedAt = baseline + 7;
+              await save();
+            },
+            false,
+            'assignment-next',
+          );
         interleaved = true;
         return original(...args);
       };
@@ -362,11 +374,27 @@ describe('agent/openclaw task-retirement', () => {
         await applied;
         const state = await journal.read();
         assert.ok(state.records.find((record) => record.id === first.id)?.retirement);
-        assert.equal(state.records.find((record) => record.id === second.id)?.lifecycleCheckedAt, baseline + 7);
+        assert.equal(
+          state.records.find((record) => record.id === second.id)?.lifecycleCheckedAt,
+          baseline + 7,
+        );
       } else {
-        await assert.rejects(applied, race === 'reset' ? /notification-reset-stale-operation/ : /private-state-snapshot-conflict/);
-        assert.equal((await journal.read()).records.find((record) => record.id === first.id)?.retirement, undefined);
-        assert.equal(fixtureState.calls.some((call) => call.method === 'sessions.patch' && call.params.archived), false);
+        await assert.rejects(
+          applied,
+          race === 'reset'
+            ? /notification-reset-stale-operation/
+            : /private-state-snapshot-conflict/,
+        );
+        assert.equal(
+          (await journal.read()).records.find((record) => record.id === first.id)?.retirement,
+          undefined,
+        );
+        assert.equal(
+          fixtureState.calls.some(
+            (call) => call.method === 'sessions.patch' && call.params.archived,
+          ),
+          false,
+        );
       }
       assert.ok(interleaved);
     });
@@ -516,53 +544,86 @@ describe('agent/openclaw task-retirement', () => {
   it('should retain checkout custody across reset while git removal is in flight', async () => {
     await fixtureState.prepare(await fixtureState.next());
     const task = await fixtureState.record();
-    const {journal} = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
     const store = journal.contract.persistence.agentStorage;
     const path = task.worktree!;
     let removals = 0;
-    fixtureState.service.dependencies.worktrees.cleanupGitHub = async input => {
+    fixtureState.service.dependencies.worktrees.cleanupGitHub = async (input) => {
       if (!input.verifyOnly) {
         await journal.reset('during-removal');
-        await assert.rejects(store.claimCheckoutPreparation(path,'contender'), /worktree-custody-pending/);
-        await store.claimCheckoutPreparation(path+'-other','independent');
-        await store.releaseCheckout(path+'-other','independent','prepare');
+        await assert.rejects(
+          store.claimCheckoutPreparation(path, 'contender'),
+          /worktree-custody-pending/,
+        );
+        await store.claimCheckoutPreparation(path + '-other', 'independent');
+        await store.releaseCheckout(path + '-other', 'independent', 'prepare');
         removals++;
         assert.ok(input.confirmRemoved);
         await input.confirmRemoved();
         throw new Error('cleanup reply lost after Git exited');
       }
-      return {...input.worktree, repositoryId:'github-10', workId:'issue-20', status:input.verifyOnly?'preserved':'removed'};
+      return {
+        ...input.worktree,
+        repositoryId: 'github-10',
+        workId: 'issue-20',
+        status: input.verifyOnly ? 'preserved' : 'removed',
+      };
     };
     fixtureState.fixture.item.state = 'closed';
-    const poll = (runId:string) => fixtureState.service.run(fixtureState.manifest,fixtureState.root,{...fixtureState.coordinator,runId},{action:'next'});
+    const poll = (runId: string) =>
+      fixtureState.service.run(
+        fixtureState.manifest,
+        fixtureState.root,
+        { ...fixtureState.coordinator, runId },
+        { action: 'next' },
+      );
     await poll('closed');
-    fixtureState.service.dependencies.now = () => (baseline + 24*60*60_000);
+    fixtureState.service.dependencies.now = () => baseline + 24 * 60 * 60_000;
     await assert.rejects(poll('remove'), /notification-reset-stale-operation/);
     assert.equal(removals, 1);
-    await store.claimCheckoutPreparation(path,'after-confirmed-removal');
-    await store.releaseCheckout(path,'after-confirmed-removal','prepare');
+    await store.claimCheckoutPreparation(path, 'after-confirmed-removal');
+    await store.releaseCheckout(path, 'after-confirmed-removal', 'prepare');
   });
 
   it('should settle only the confirmed removal receipt when reset immediately precedes settlement', async () => {
     await fixtureState.prepare(await fixtureState.next());
     const task = await fixtureState.record();
-    const {journal} = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
     const store = journal.contract.persistence.agentStorage;
     fixtureState.fixture.item.state = 'closed';
-    await fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {action:'next'});
+    await fixtureState.service.run(
+      fixtureState.manifest,
+      fixtureState.root,
+      fixtureState.coordinator,
+      { action: 'next' },
+    );
     const snapshot = await journal.read();
-    await journal.checkpoint(snapshot.resetGeneration, state => {
-      state.records.find(r => r.id === task.id)!.retirement!.worktreeRemovalAttemptedAt = baseline;
+    await journal.checkpoint(snapshot.resetGeneration, (state) => {
+      state.records.find((r) => r.id === task.id)!.retirement!.worktreeRemovalAttemptedAt =
+        baseline;
     });
     await journal.reset('before-settlement');
-    const settle = (failure?: string) => store.settleCheckoutRemoval(journal.scope,
-      snapshot.resetGeneration, task.id, task.worktree!, baseline, failure);
+    const settle = (failure?: string) =>
+      store.settleCheckoutRemoval(
+        journal.scope,
+        snapshot.resetGeneration,
+        task.id,
+        task.worktree!,
+        baseline,
+        failure,
+      );
     assert.equal(await settle('unconfirmed'), 'reset');
-    await assert.rejects(store.claimCheckoutPreparation(task.worktree!, 'later'), /worktree-custody-pending/);
+    await assert.rejects(
+      store.claimCheckoutPreparation(task.worktree!, 'later'),
+      /worktree-custody-pending/,
+    );
     assert.equal(await settle(), 'reset');
     await store.claimCheckoutPreparation(task.worktree!, 'later');
     await settle();
-    await assert.rejects(store.claimCheckoutPreparation(task.worktree!, 'other'), /worktree-custody-pending/);
+    await assert.rejects(
+      store.claimCheckoutPreparation(task.worktree!, 'other'),
+      /worktree-custody-pending/,
+    );
     assert.equal((await journal.read()).records.length, 0);
   });
 
@@ -587,11 +648,12 @@ describe('agent/openclaw task-retirement', () => {
           observedClaim =
             current.records.find((record) => record.id === first.id)?.retirement
               ?.worktreeRemovalAttemptedAt !== undefined;
-          const acquire = (path: string) => journal.checkpoint(current.resetGeneration, (state) => {
-            const peer = state.records.find((record) => record.id === second.id)!;
-            peer.worktree = path;
-            peer.request!.cwd = path;
-          });
+          const acquire = (path: string) =>
+            journal.checkpoint(current.resetGeneration, (state) => {
+              const peer = state.records.find((record) => record.id === second.id)!;
+              peer.worktree = path;
+              peer.request!.cwd = path;
+            });
           if (removalClaimed) {
             await assert.rejects(acquire(task.worktree!), /retirement-worktree-removal-pending/);
             await acquire(join(fixtureState.root, 'independent-checkout'));
@@ -629,7 +691,7 @@ describe('agent/openclaw task-retirement', () => {
       }
       assert.equal(observedClaim, removalClaimed);
       if (removalClaimed) {
-        const peer = (await journal.read()).records.find(record => record.id === second.id);
+        const peer = (await journal.read()).records.find((record) => record.id === second.id);
         assert.equal(peer?.worktree, join(fixtureState.root, 'independent-checkout'));
         assert.equal(adopted, false);
         return;
@@ -812,7 +874,10 @@ describe('agent/openclaw task-retirement', () => {
       { ...fixtureState.coordinator, runId: 'recover' },
       { action: 'next' },
     );
-    assert.equal((await fixtureState.record()).retirement?.code, 'retirement-worktree-observation-required');
+    assert.equal(
+      (await fixtureState.record()).retirement?.code,
+      'retirement-worktree-observation-required',
+    );
     assert.equal(removals, 1);
     assert.equal(fixtureState.calls.filter((call) => call.method === 'sessions.patch').length, 1);
   });

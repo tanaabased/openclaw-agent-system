@@ -30,7 +30,17 @@ export const assignmentClaims = sqliteTable(
     cleanupPending: integer('cleanup_pending', { mode: 'boolean' }),
     cleaned: integer({ mode: 'boolean' }),
     data: text({ mode: 'json' })
-      .$type<Pick<AssignmentClaimRecord, 'nativeReceipt' | 'recovery' | 'acceptanceEditPending' | 'manualPostPending' | 'automaticPostPending' | 'cleanupRunning'>>()
+      .$type<
+        Pick<
+          AssignmentClaimRecord,
+          | 'nativeReceipt'
+          | 'recovery'
+          | 'acceptanceEditPending'
+          | 'manualPostPending'
+          | 'automaticPostPending'
+          | 'cleanupRunning'
+        >
+      >()
       .notNull(),
   },
   (table) => [primaryKey({ columns: [table.id] })],

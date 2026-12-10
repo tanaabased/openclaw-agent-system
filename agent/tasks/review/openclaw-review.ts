@@ -105,7 +105,8 @@ export default async function openClawReview(
       if (!operatorInput || !input.target) throw new Error('review-operator-target-required');
       const select = (state: OpenClawDispatchState) => {
         const found = state.records.filter(
-          (r) => r.reviewAdmission && !r.supersededBy && !r.reset && reviewTarget(r) === input.target,
+          (r) =>
+            r.reviewAdmission && !r.supersededBy && !r.reset && reviewTarget(r) === input.target,
         );
         if (found.length !== 1) throw new Error('review-target-unavailable');
         return found[0]!;
@@ -141,15 +142,17 @@ export default async function openClawReview(
         },
       );
     }
-    const result = await workflowFailureStep('review-lifecycle', () => reconcileOpenClawLifecycle({
-      service: new OpenClawDispatchContext(deps),
-      manifest,
-      workspace,
-      authority,
-      reviewOwner: caller.sessionKey,
-      activeSessionKey: caller.sessionKey,
-      targetId,
-    }));
+    const result = await workflowFailureStep('review-lifecycle', () =>
+      reconcileOpenClawLifecycle({
+        service: new OpenClawDispatchContext(deps),
+        manifest,
+        workspace,
+        authority,
+        reviewOwner: caller.sessionKey,
+        activeSessionKey: caller.sessionKey,
+        targetId,
+      }),
+    );
     if (targetId) return result ?? { status: 'retirement-pending', target: input.target };
   }
   const run = async (
@@ -213,25 +216,46 @@ export default async function openClawReview(
       const source = reviewClaimSource(reserved.reviewAdmission);
       const select = (latest: OpenClawDispatchState) => {
         const live = latest.records.find((entry) => entry.id === reserved.id);
-        if (latest.resetGeneration !== state.resetGeneration || !live || !isDeepStrictEqual(live.claimAcceptancePending, reserved.claimAcceptancePending) ||
-            live.claimId !== commentId || live.threadId !== reserved.threadId ||
-            !live.sessionCreation?.verified || live.sessionCreation.sessionId !== sessionId ||
-            !live.reviewAdmission || !isDeepStrictEqual(reviewClaimSource(live.reviewAdmission), source))
+        if (
+          latest.resetGeneration !== state.resetGeneration ||
+          !live ||
+          !isDeepStrictEqual(live.claimAcceptancePending, reserved.claimAcceptancePending) ||
+          live.claimId !== commentId ||
+          live.threadId !== reserved.threadId ||
+          !live.sessionCreation?.verified ||
+          live.sessionCreation.sessionId !== sessionId ||
+          !live.reviewAdmission ||
+          !isDeepStrictEqual(reviewClaimSource(live.reviewAdmission), source)
+        )
           throw new Error('review-claim-reservation-changed');
         return live;
       };
       await acceptAssignmentClaim({
-        store: deps.claims.store, client: deps.claims.connect(client), source,
-        expectedCommentId: commentId, nativeReceipt: sessionId,
-        assertReserved: async () => { await fresh(); select(await journal.read()); },
+        store: deps.claims.store,
+        client: deps.claims.connect(client),
+        source,
+        expectedCommentId: commentId,
+        nativeReceipt: sessionId,
+        assertReserved: async () => {
+          await fresh();
+          select(await journal.read());
+        },
       });
-      return journal.transaction(async (latest, commit) => {
-        const live = select(latest);
-        live.claimAccepted = true;
-        delete live.claimAcceptancePending;
-        await commit();
-        return latest.records.find((entry) => entry.id === reserved.id)!;
-      }, { signal, reconcile: (_before, _proposed, latest) => { select(latest); } });
+      return journal.transaction(
+        async (latest, commit) => {
+          const live = select(latest);
+          live.claimAccepted = true;
+          delete live.claimAcceptancePending;
+          await commit();
+          return latest.records.find((entry) => entry.id === reserved.id)!;
+        },
+        {
+          signal,
+          reconcile: (_before, _proposed, latest) => {
+            select(latest);
+          },
+        },
+      );
     };
     // A previous edit may have landed even if retirement now excludes its review from routing.
     if (observing && input.operation === 'next') {
@@ -313,26 +337,48 @@ export default async function openClawReview(
       };
       // Reserve an unstarted review before taking the native creation path.
       const firstHandoff = !record.request && stage === 'review-action';
-      if (stage === 'review-acceptance' || stage === 'review-creation' || firstHandoff || (record.request && record.sessionCreation?.verified &&
-          (!record.claimId || record.claimAccepted || stage === 'feedback-delivery'))) {
-        return journal.transaction(async (latest, commit) => {
-          const live = structuredClone(check(latest));
-          const current = async () => {
-            await fresh();
-            check(await journal.read());
-          };
-          await current();
-          return action(latest, live, async () => {
-            latest.records[latest.records.findIndex((r) => r.id === live.id)] = structuredClone(live);
-            await commit();
-            expected = structuredClone(live);
-          }, current);
-        }, { signal, reconcile: (_before, _proposed, latest) => {
-          check(latest);
-          if (firstHandoff && record.reviewAdmission?.origin.kind === 'request' &&
-              openClawCapacity(latest, policy.maxConcurrentItems, latest.issuePickup).available < 1)
-            throw new ReviewCapacityTaken();
-        } });
+      if (
+        stage === 'review-acceptance' ||
+        stage === 'review-creation' ||
+        firstHandoff ||
+        (record.request &&
+          record.sessionCreation?.verified &&
+          (!record.claimId || record.claimAccepted || stage === 'feedback-delivery'))
+      ) {
+        return journal.transaction(
+          async (latest, commit) => {
+            const live = structuredClone(check(latest));
+            const current = async () => {
+              await fresh();
+              check(await journal.read());
+            };
+            await current();
+            return action(
+              latest,
+              live,
+              async () => {
+                latest.records[latest.records.findIndex((r) => r.id === live.id)] =
+                  structuredClone(live);
+                await commit();
+                expected = structuredClone(live);
+              },
+              current,
+            );
+          },
+          {
+            signal,
+            reconcile: (_before, _proposed, latest) => {
+              check(latest);
+              if (
+                firstHandoff &&
+                record.reviewAdmission?.origin.kind === 'request' &&
+                openClawCapacity(latest, policy.maxConcurrentItems, latest.issuePickup).available <
+                  1
+              )
+                throw new ReviewCapacityTaken();
+            },
+          },
+        );
       }
       return journal.exclusive(
         async (latest, commit, held) => {
@@ -884,20 +930,30 @@ export default async function openClawReview(
           }
         };
         const evidenceGuard = (record: NoticeRecord, fresh: () => Promise<void>) => async () => {
-            const admission = record.reviewAdmission!;
-            await fresh();
-            const live = await observeReview(
-              admission,
-              client,
-              policy,
-              !!record.sessionCreation?.verified,
-            );
-            if (live.status !== 'ready' || live.fingerprint !== observed.fingerprint)
-              throw new Error('review-evidence-changed');
-          };
-        const create = (record: NoticeRecord, save: () => Promise<void>, fresh: () => Promise<void>) =>
-          createIssueSession({ record, save, authority, config: deps.config(),
-            credential: new OpenClawDispatchContext(deps).guardedCredential(evidenceGuard(record, fresh)),
+          const admission = record.reviewAdmission!;
+          await fresh();
+          const live = await observeReview(
+            admission,
+            client,
+            policy,
+            !!record.sessionCreation?.verified,
+          );
+          if (live.status !== 'ready' || live.fingerprint !== observed.fingerprint)
+            throw new Error('review-evidence-changed');
+        };
+        const create = (
+          record: NoticeRecord,
+          save: () => Promise<void>,
+          fresh: () => Promise<void>,
+        ) =>
+          createIssueSession({
+            record,
+            save,
+            authority,
+            config: deps.config(),
+            credential: new OpenClawDispatchContext(deps).guardedCredential(
+              evidenceGuard(record, fresh),
+            ),
           });
         const deliver = async (
           _state: OpenClawDispatchState,
@@ -989,32 +1045,52 @@ export default async function openClawReview(
         let reserved = record;
         if (!record.request) {
           const result = observing
-            ? await withCurrentReview(record, 'review-action', async (latest, live, commit, current) => {
-                const result = await reserve(latest, live, commit, current);
-                reserved = latest.records.find((r) => r.id === live.id)!;
-                return result;
-              })
+            ? await withCurrentReview(
+                record,
+                'review-action',
+                async (latest, live, commit, current) => {
+                  const result = await reserve(latest, live, commit, current);
+                  reserved = latest.records.find((r) => r.id === live.id)!;
+                  return result;
+                },
+              )
             : await reserve(state, record, save, fresh);
           if (result) return finish(result);
           if (!reserved.request) continue;
         }
         if (observing && !reserved.sessionCreation?.verified) {
-          reserved = await withCurrentReview(reserved, 'review-creation', async (_latest, live, commit, current) => {
-            // Persist the fence with attempted=true, before the native request can escape.
-            live.sessionCreation!.resetFence = true;
-            await create(live, commit, current);
-            return live;
-          });
+          reserved = await withCurrentReview(
+            reserved,
+            'review-creation',
+            async (_latest, live, commit, current) => {
+              // Persist the fence with attempted=true, before the native request can escape.
+              live.sessionCreation!.resetFence = true;
+              await create(live, commit, current);
+              return live;
+            },
+          );
         }
         if (observing && reserved.claimId && !reserved.claimAccepted) {
           if (!reserved.claimAcceptancePending)
-            reserved = await withCurrentReview(reserved, 'review-acceptance', async (_latest, live, commit) => {
-              if (live.retirement || live.reset || live.supersededBy || !live.sessionCreation?.verified)
-                throw new Error('review-claim-reservation-changed');
-              live.claimAcceptancePending = { commentId: live.claimId!, sessionId: live.sessionCreation.sessionId! };
-              await commit();
-              return live;
-            });
+            reserved = await withCurrentReview(
+              reserved,
+              'review-acceptance',
+              async (_latest, live, commit) => {
+                if (
+                  live.retirement ||
+                  live.reset ||
+                  live.supersededBy ||
+                  !live.sessionCreation?.verified
+                )
+                  throw new Error('review-claim-reservation-changed');
+                live.claimAcceptancePending = {
+                  commentId: live.claimId!,
+                  sessionId: live.sessionCreation.sessionId!,
+                };
+                await commit();
+                return live;
+              },
+            );
           reserved = await finishAcceptance(reserved);
           if (reserved.retirement || reserved.reset || reserved.supersededBy)
             return { status: 'retirement-pending', target: url };
@@ -1027,7 +1103,12 @@ export default async function openClawReview(
         signal.throwIfAborted();
         if (error instanceof ReviewCapacityTaken) {
           waiting.push({ target: reviewTarget(record), code: 'at-capacity' });
-          if (target) return { status: 'at-capacity', target, presentation: reviewIntake('waiting', waiting) };
+          if (target)
+            return {
+              status: 'at-capacity',
+              target,
+              presentation: reviewIntake('waiting', waiting),
+            };
           continue;
         }
         if (target) throw error;
@@ -1062,8 +1143,11 @@ export default async function openClawReview(
       : input.operation === 'next'
         ? 'review-next'
         : 'review-dispatch';
-  if (coordinator && ((['next', 'scan'].includes(input.operation) && !input.target) ||
-      (input.operation === 'prepare' && !!input.target)))
+  if (
+    coordinator &&
+    ((['next', 'scan'].includes(input.operation) && !input.target) ||
+      (input.operation === 'prepare' && !!input.target))
+  )
     return journal.transaction((state, save, signal) => run(state, save, signal, true), {
       signal: authority.signal,
     });

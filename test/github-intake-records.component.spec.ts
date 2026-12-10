@@ -678,7 +678,9 @@ describe('channels/github/intake/records', () => {
       return read(...args);
     };
     const partial = await scanAssignments({
-      ...input, now: baseline + 120000, budget: new DiscoveryBudget(20000, timer.signal),
+      ...input,
+      now: baseline + 120000,
+      budget: new DiscoveryBudget(20000, timer.signal),
     });
     assert.equal(partial.more, true);
     assert.equal(partial.diagnostic?.reason, 'discovery-budget-exhausted');

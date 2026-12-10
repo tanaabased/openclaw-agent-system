@@ -133,7 +133,8 @@ export default async function reconcileOpenClawLifecycle(input: {
       record,
       manifest.agent.id,
       owner,
-      issueClosed || (record.retirement?.operatorRequest?.targetId === record.id ? 'operator' : false),
+      issueClosed ||
+        (record.retirement?.operatorRequest?.targetId === record.id ? 'operator' : false),
     );
     if (observed && !observed.unavailableSession && !record.retirement)
       record.nativeInactive = observed.idle;
@@ -186,516 +187,534 @@ export default async function reconcileOpenClawLifecycle(input: {
     const target = input.targetId && state.records.find((record) => record.id === input.targetId);
     if (input.targetId && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
       throw new Error('dispatch-retire-target-mismatch');
-    if (!target || !target.claimAcceptancePending) await reconcileAssignmentLifecycle({
-      observed,
-      workflow: input.reviewOwner ? 'review-request' : 'issue-assignment',
-      configuration,
-      configurationDiagnostic: cleanupConfigurationDiagnostic(
-        'plugins.entries.agent-system.config.cleanup.graceMinutes in OpenClaw configuration',
-      ),
-      readConfiguration,
-      records: state.records,
-      admitted: current.admitted.records,
-      policy: current.policy,
-      client,
-      targetId: input.targetId,
-      budget: input.budget,
-      now,
-      fresh,
-      save,
-      prepare: async (record, intake) => {
-        await retirementConsumption(
-          current.store,
-          intake,
-          record.id,
-          now,
-          record.retirement?.operatorRequest?.at ?? record.retirement?.at ?? now,
-        );
-        current.journal.retainRetirementEffects(state, retirementEffects(record, intake));
-        pendingRetirement(record);
-        await save();
-      },
-      dispose: async (record, intake) => {
-        if (record.threadId && record.sessionCreation?.sessionId)
-          await retirementLocalData({
-            sessionStorage: current.sessionStorage,
-            binding: {
-              runtime: 'openclaw',
-              agentId: manifest.agent.id,
-              workspace,
-              namespace: service.dependencies.taskContext.namespace,
-              session: record.threadId,
-              incarnation: record.sessionCreation.sessionId,
-            },
-            intake,
-            retain: async (effects) => {
-              current.journal.retainRetirementEffects(state, effects);
-              await save();
-            },
-          });
-        await current.journal.dispose(state, record);
-      },
-      observe: (record, issueClosed) =>
-        service.dependencies.credential.use(authority, (request) =>
-          observe(request, record, issueClosed),
+    if (!target || !target.claimAcceptancePending)
+      await reconcileAssignmentLifecycle({
+        observed,
+        workflow: input.reviewOwner ? 'review-request' : 'issue-assignment',
+        configuration,
+        configurationDiagnostic: cleanupConfigurationDiagnostic(
+          'plugins.entries.agent-system.config.cleanup.graceMinutes in OpenClaw configuration',
         ),
-      reactivate: async (record, intake) => {
-        if ('origin' in intake) return false;
-        const pr = taskPullRequest(record);
-        return reactivateAssignmentFeedback({
-          record,
-          intake,
-          policy: current.policy,
-          client,
-          now,
-          save,
-          budget: feedbackBudget,
-          comments: async () => {
-            const provider = await service.dependencies.feedbackConnect?.(
-              { manifest, workspaceDir: workspace },
-              authority.signal ?? AbortSignal.timeout(20000),
-              client,
-            );
-            if (!provider) throw new Error('feedback-provider-unavailable');
-            return provider;
-          },
-          announcement: record.announcement,
-          ownReplies: async () => {
-            const provider = await service.dependencies.feedbackConnect?.(
-              { manifest, workspaceDir: workspace },
-              authority.signal ?? AbortSignal.timeout(20000),
-              client,
-            );
-            if (!provider) throw new Error('feedback-provider-unavailable');
-            return replyOwnPublications({
+        readConfiguration,
+        records: state.records,
+        admitted: current.admitted.records,
+        policy: current.policy,
+        client,
+        targetId: input.targetId,
+        budget: input.budget,
+        now,
+        fresh,
+        save,
+        prepare: async (record, intake) => {
+          await retirementConsumption(
+            current.store,
+            intake,
+            record.id,
+            now,
+            record.retirement?.operatorRequest?.at ?? record.retirement?.at ?? now,
+          );
+          current.journal.retainRetirementEffects(state, retirementEffects(record, intake));
+          pendingRetirement(record);
+          await save();
+        },
+        dispose: async (record, intake) => {
+          if (record.threadId && record.sessionCreation?.sessionId)
+            await retirementLocalData({
               sessionStorage: current.sessionStorage,
               binding: {
                 runtime: 'openclaw',
                 agentId: manifest.agent.id,
                 workspace,
                 namespace: service.dependencies.taskContext.namespace,
-                session: record.threadId!,
-                incarnation: record.sessionCreation!.sessionId!,
+                session: record.threadId,
+                incarnation: record.sessionCreation.sessionId,
               },
-              client: provider,
-              replies: provider.replies,
+              intake,
+              retain: async (effects) => {
+                current.journal.retainRetirementEffects(state, effects);
+                await save();
+              },
             });
-          },
-          pullRequest: pr
-            ? { number: pr.pullRequestNumber, nodeId: pr.pullRequestNodeId }
-            : undefined,
-        });
-      },
-      cleanup: async (record, intake, checkLifecycle, shared, _observed, issueClosed) => {
-        const discard = issueClosed || Boolean(record.retirement?.operatorRequest);
-        if (!record.request) return { archived: true, worktreeRemoved: true };
-        const cleanup = service.dependencies.worktrees.cleanupGitHub;
-        if (!cleanup)
-          return {
-            archived: false,
-            worktreeRemoved: false,
-            code: 'retirement-worktree-cleanup-unavailable',
-          };
-        return service.dependencies.credential.use(authority, async (request) => {
-          const observed = await observe(request, record, issueClosed);
-          if (
-            !observed ||
-            (!observed.idle && observed.unavailableSession !== 'not-found') ||
-            (!discard && observed.row?.pinned === true) ||
-            observed.row?.key === owner
-          )
-            throw new Error('retirement-native-resource-protected');
-          const projectless = Boolean(record.reviewAdmission && !record.worktree);
-          const held = archiveHolds.get(record.id);
-          if (held && !record.retirement!.archiveRequest && observed.row) {
-            record.retirement!.archiveRequest = {
-              ...held,
-              sessionId: String(observed.row.sessionId),
+          await current.journal.dispose(state, record);
+        },
+        observe: (record, issueClosed) =>
+          service.dependencies.credential.use(authority, (request) =>
+            observe(request, record, issueClosed),
+          ),
+        reactivate: async (record, intake) => {
+          if ('origin' in intake) return false;
+          const pr = taskPullRequest(record);
+          return reactivateAssignmentFeedback({
+            record,
+            intake,
+            policy: current.policy,
+            client,
+            now,
+            save,
+            budget: feedbackBudget,
+            comments: async () => {
+              const provider = await service.dependencies.feedbackConnect?.(
+                { manifest, workspaceDir: workspace },
+                authority.signal ?? AbortSignal.timeout(20000),
+                client,
+              );
+              if (!provider) throw new Error('feedback-provider-unavailable');
+              return provider;
+            },
+            announcement: record.announcement,
+            ownReplies: async () => {
+              const provider = await service.dependencies.feedbackConnect?.(
+                { manifest, workspaceDir: workspace },
+                authority.signal ?? AbortSignal.timeout(20000),
+                client,
+              );
+              if (!provider) throw new Error('feedback-provider-unavailable');
+              return replyOwnPublications({
+                sessionStorage: current.sessionStorage,
+                binding: {
+                  runtime: 'openclaw',
+                  agentId: manifest.agent.id,
+                  workspace,
+                  namespace: service.dependencies.taskContext.namespace,
+                  session: record.threadId!,
+                  incarnation: record.sessionCreation!.sessionId!,
+                },
+                client: provider,
+                replies: provider.replies,
+              });
+            },
+            pullRequest: pr
+              ? { number: pr.pullRequestNumber, nodeId: pr.pullRequestNodeId }
+              : undefined,
+          });
+        },
+        cleanup: async (record, intake, checkLifecycle, shared, _observed, issueClosed) => {
+          const discard = issueClosed || Boolean(record.retirement?.operatorRequest);
+          if (!record.request) return { archived: true, worktreeRemoved: true };
+          const cleanup = service.dependencies.worktrees.cleanupGitHub;
+          if (!cleanup)
+            return {
+              archived: false,
+              worktreeRemoved: false,
+              code: 'retirement-worktree-cleanup-unavailable',
             };
-            await save();
-          }
-          const custody = async () => {
-            // this enrolled operator transport has no per-session list visibility filter.
-            const before = retirementObject(await request('cron.status', {}), 'cron-status');
-            const jobs = await listNativeAutomations(async (method, params) =>
-              retirementObject(await request(method, params), 'cron-list'),
-            );
-            const after = retirementObject(await request('cron.status', {}), 'cron-status');
+          return service.dependencies.credential.use(authority, async (request) => {
+            const observed = await observe(request, record, issueClosed);
             if (
-              !Number.isSafeInteger(before.jobs) ||
-              before.jobs !== jobs.length ||
-              after.jobs !== before.jobs
+              !observed ||
+              (!observed.idle && observed.unavailableSession !== 'not-found') ||
+              (!discard && observed.row?.pinned === true) ||
+              observed.row?.key === owner
             )
-              throw new Error('retirement-automation-ownership-unavailable');
-            if (projectless) {
+              throw new Error('retirement-native-resource-protected');
+            const projectless = Boolean(record.reviewAdmission && !record.worktree);
+            const held = archiveHolds.get(record.id);
+            if (held && !record.retirement!.archiveRequest && observed.row) {
+              record.retirement!.archiveRequest = {
+                ...held,
+                sessionId: String(observed.row.sessionId),
+              };
+              await save();
+            }
+            const custody = async () => {
+              // this enrolled operator transport has no per-session list visibility filter.
+              const before = retirementObject(await request('cron.status', {}), 'cron-status');
+              const jobs = await listNativeAutomations(async (method, params) =>
+                retirementObject(await request(method, params), 'cron-list'),
+              );
+              const after = retirementObject(await request('cron.status', {}), 'cron-status');
+              if (
+                !Number.isSafeInteger(before.jobs) ||
+                before.jobs !== jobs.length ||
+                after.jobs !== before.jobs
+              )
+                throw new Error('retirement-automation-ownership-unavailable');
+              if (projectless) {
+                if (
+                  jobs.some(
+                    (job) =>
+                      (job.enabled || job.state.runningAtMs !== undefined) &&
+                      [record.threadId, 'session:' + record.threadId].some(
+                        (key) => key === job.sessionTarget || key === job.sessionKey,
+                      ),
+                  )
+                )
+                  throw new Error('retirement-automation-owner');
+                return new Map<string, Record<string, unknown>>();
+              }
+              const custodians = state.records.filter(
+                (entry) => entry.id !== record.id && entry.worktree === record.worktree,
+              );
+              for (const other of custodians) {
+                const peer = await observe(request, other);
+                if (
+                  !peer ||
+                  (!peer.idle && peer.unavailableSession !== 'not-found') ||
+                  (!discard && peer.row?.pinned === true) ||
+                  peer.row?.key === owner
+                )
+                  throw new Error('retirement-native-resource-protected');
+              }
+              const owners = new Set(
+                [record, ...custodians].flatMap((entry) => {
+                  const key = entry.threadId ?? entry.request?.key;
+                  return key ? [key, `session:${key}`] : [];
+                }),
+              );
+              let totalCount: number | undefined;
+              const nativeOwners = new Map<string, Record<string, unknown>>();
+              for (let offset = 0; ; offset += 100) {
+                const inventory = retirementObject(
+                  await request('sessions.list', {
+                    archived: 'all',
+                    workspaceDir: record.worktree,
+                    includeGlobal: true,
+                    includeUnknown: true,
+                    limit: 100,
+                    offset,
+                  }),
+                  'sessions-list',
+                );
+                if (
+                  !Array.isArray(inventory.sessions) ||
+                  inventory.sessions.length > 100 ||
+                  !Number.isSafeInteger(inventory.totalCount) ||
+                  Number(inventory.totalCount) < 0 ||
+                  (totalCount !== undefined && inventory.totalCount !== totalCount)
+                )
+                  throw new Error('retirement-native-inventory-unresolved');
+                totalCount = Number(inventory.totalCount);
+                for (const value of inventory.sessions) {
+                  const session = retirementObject(value, 'sessions-list-session');
+                  if (typeof session.key !== 'string' || nativeOwners.has(session.key))
+                    throw new Error('retirement-native-inventory-unresolved');
+                  nativeOwners.set(session.key, session);
+                }
+                if (nativeOwners.size === totalCount) {
+                  if (inventory.hasMore === true)
+                    throw new Error('retirement-native-inventory-unresolved');
+                  break;
+                }
+                if (inventory.sessions.length !== 100 || nativeOwners.size > totalCount)
+                  throw new Error('retirement-native-inventory-unresolved');
+              }
+              const children = new Map<string, Record<string, unknown>>();
+              const parents = new Set([record.threadId ?? record.request!.key]);
+              if (discard) {
+                // list can omit an intermediate helper; describe its exact native parent before classification.
+                const inspected = new Set(nativeOwners.keys());
+                for (const [key, row] of nativeOwners) {
+                  if (owners.has(key) || row.agentId !== manifest.agent.id) continue;
+                  const parent = row.parentSessionKey;
+                  if (
+                    typeof parent !== 'string' ||
+                    parents.has(parent) ||
+                    inspected.has(parent) ||
+                    (!issueClosed && !parent.startsWith(`agent:${manifest.agent.id}:subagent:`))
+                  )
+                    continue;
+                  inspected.add(parent);
+                  const ancestor = retirementObject(
+                    retirementObject(
+                      await request('sessions.describe', { key: parent }),
+                      'sessions-describe',
+                    ).session,
+                    'sessions-describe-session',
+                  );
+                  if (
+                    ancestor.key !== parent ||
+                    ancestor.agentId !== manifest.agent.id ||
+                    (ancestor.spawnedCwd ??
+                      ancestor.spawnedWorkspaceDir ??
+                      ancestor.workspaceDir) !== record.worktree
+                  )
+                    continue;
+                  nativeOwners.set(parent, ancestor);
+                }
+                let added = true;
+                while (added) {
+                  added = false;
+                  for (const [key, row] of nativeOwners) {
+                    if (
+                      parents.has(key) ||
+                      (!issueClosed && !key.startsWith(`agent:${manifest.agent.id}:subagent:`)) ||
+                      row.agentId !== manifest.agent.id ||
+                      typeof row.sessionId !== 'string' ||
+                      !row.sessionId ||
+                      !parents.has(String(row.parentSessionKey))
+                    )
+                      continue;
+                    children.set(key, row);
+                    parents.add(key);
+                    owners.add(key);
+                    owners.add(`session:${key}`);
+                    added = true;
+                  }
+                }
+              }
+              for (const key of nativeOwners.keys())
+                if (!owners.has(key)) throw new Error('retirement-worktree-shared');
+              for (const [key, child] of children) {
+                const live = await observeRetiringResource(
+                  request,
+                  {
+                    key,
+                    sessionId: String(child.sessionId),
+                    agentId: manifest.agent.id,
+                    cwd: record.worktree!,
+                  },
+                  issueClosed ||
+                    (record.retirement?.operatorRequest?.targetId === record.id
+                      ? 'operator'
+                      : false),
+                );
+                if (!live.idle || live.row.parentSessionKey !== child.parentSessionKey)
+                  throw new Error('retirement-native-resource-protected');
+                children.set(key, live.row);
+              }
               if (
                 jobs.some(
                   (job) =>
                     (job.enabled || job.state.runningAtMs !== undefined) &&
-                    [record.threadId, 'session:' + record.threadId].some(
-                      (key) => key === job.sessionTarget || key === job.sessionKey,
-                    ),
+                    (owners.has(String(job.sessionTarget)) ||
+                      owners.has(String(job.sessionKey)) ||
+                      (job.payload.kind === 'command' && job.payload.cwd === record.worktree)),
                 )
               )
                 throw new Error('retirement-automation-owner');
-              return new Map<string, Record<string, unknown>>();
-            }
-            const custodians = state.records.filter(
-              (entry) => entry.id !== record.id && entry.worktree === record.worktree,
+              return children;
+            };
+            const recheck = async () => {
+              await checkLifecycle();
+              return custody();
+            };
+            await custody();
+            const repo = await client.getRepository(
+              intake.repository.owner.login,
+              intake.repository.name,
             );
-            for (const other of custodians) {
+            if (
+              repo.nodeId !== intake.repository.nodeId ||
+              repo.databaseId !== intake.repository.databaseId
+            )
+              throw new Error('retirement-repository-identity-changed');
+            const worktreeInput = {
+              agentId: manifest.agent.id,
+              attemptId: record.worktreeAttemptId,
+              separateCheckout: Boolean(
+                record.separateCheckout || record.manualIssue?.fresh || record.predecessorId,
+              ),
+              cloneUrl: repo.cloneUrl,
+              defaultBranch: repo.defaultBranch,
+              repositoryDatabaseId: repo.databaseId,
+              itemDatabaseId: intake.issue.databaseId,
+              itemNumber: intake.issue.number,
+              itemType:
+                'origin' in intake || managedPullRequest(intake)
+                  ? ('pull-request' as const)
+                  : ('issue' as const),
+              ...(discard ? { closedIssueWorktree: record.worktree } : {}),
+            };
+            const worktree = projectless
+              ? undefined
+              : await service.dependencies.worktrees.inspectGitHub(worktreeInput);
+            if (worktree && worktree.path !== record.worktree)
+              throw new Error('retirement-worktree-identity-changed');
+            if (worktree) {
+              const proof = await cleanup.call(service.dependencies.worktrees, {
+                ...worktreeInput,
+                worktree,
+                verifyOnly: true,
+                purge: discard,
+              });
+              if (proof.status !== 'preserved')
+                throw new Error('retirement-worktree-' + proof.status);
+            } else if (!projectless && !record.retirement?.worktreeRemovedAt) {
+              // native custody and managed inventory are checked before observing external removal.
+              const absent =
+                record.worktree &&
+                (await lstat(record.worktree).then(
+                  () => false,
+                  (error: NodeJS.ErrnoException) => {
+                    if (error.code === 'ENOENT') return true;
+                    throw error;
+                  },
+                ));
+              if (!absent || record.retirement?.worktreeRemovalAttemptedAt !== undefined)
+                throw new Error('retirement-worktree-observation-required');
+              await recheck();
+              record.retirement!.worktreeRemovalObserved = {
+                at: now,
+                source: record.retirement!.worktreeRemovalAttemptedAt
+                  ? 'retirement-attempt'
+                  : 'external-cleanup',
+              };
+              record.retirement!.worktreeRemovedAt = now;
+              await save();
+            }
+            const children = await recheck();
+            let childArchiveCode: string | undefined;
+            for (const [key, child] of children) {
+              const retirement = record.retirement!;
+              const requests = (retirement.childArchiveRequests ??= {});
+              const attempted = requests[key];
+              if (attempted && attempted.sessionId !== child.sessionId)
+                throw new Error('retirement-session-identity-changed');
+              if (child.archived !== true && !child.archivedAt && !attempted) {
+                const target = archiveTarget(key, child, true);
+                if (deferArchive) {
+                  deferArchive(target);
+                  return { archived: false, worktreeRemoved: false };
+                }
+                requests[key] = { at: now, sessionId: String(child.sessionId) };
+                await save();
+                try {
+                  await patchArchive(request, target);
+                } catch (error) {
+                  requests[key]!.code = workflowFailure(
+                    error,
+                    'retirement-archive-unverified',
+                  ).code;
+                  await save();
+                }
+              }
+              const row = retirementObject(
+                retirementObject(await request('sessions.describe', { key }), 'sessions-describe')
+                  .session,
+                'sessions-describe-session',
+              );
+              if (
+                row.key !== key ||
+                row.sessionId !== child.sessionId ||
+                row.agentId !== manifest.agent.id ||
+                row.parentSessionKey !== child.parentSessionKey ||
+                (row.spawnedCwd ?? row.spawnedWorkspaceDir ?? row.workspaceDir) !== record.worktree
+              )
+                throw new Error('retirement-session-identity-changed');
+              if (row.archived !== true && !row.archivedAt)
+                childArchiveCode ??= requests[key]?.code ?? 'retirement-archive-unverified';
+            }
+            let archiveObserved = false;
+            if (observed.unavailableSession) {
+              record.retirement!.sessionUnavailableObserved = {
+                at: now,
+                session: observed.unavailableSession,
+              };
+            } else {
+              const retirement = record.retirement!;
+              if (
+                retirement.archiveRequest &&
+                retirement.archiveRequest.sessionId !== observed.row.sessionId
+              )
+                throw new Error('retirement-session-identity-changed');
+              if (!observed.archived && !retirement.archiveRequest) {
+                const target = archiveTarget(String(observed.row.key), observed.row, false);
+                if (deferArchive) {
+                  deferArchive(target);
+                  return { archived: false, worktreeRemoved: false };
+                }
+                retirement.archiveRequest = { at: now, sessionId: String(observed.row.sessionId) };
+                await save();
+                try {
+                  await patchArchive(request, target);
+                } catch (error) {
+                  retirement.archiveRequest.code = workflowFailure(
+                    error,
+                    'retirement-archive-unverified',
+                  ).code;
+                  await save();
+                }
+              }
+              const archived = await observe(request, record, issueClosed);
+              if (!archived?.idle) throw new Error('retirement-native-resource-protected');
+              archiveObserved = archived.archived;
+              if (archived.archived) retirement.archivedAt ??= now;
+            }
+            await save();
+            const settled = {
+              archived: archiveObserved && !childArchiveCode,
+              ...(!observed.unavailableSession && !archiveObserved
+                ? {
+                    code:
+                      record.retirement!.archiveRequest?.code ?? 'retirement-archive-unverified',
+                  }
+                : {}),
+              ...(observed.unavailableSession
+                ? { unavailableSession: observed.unavailableSession }
+                : {}),
+            };
+            if (childArchiveCode)
+              return { ...settled, code: childArchiveCode, worktreeRemoved: false };
+            if (!archiveObserved && !observed.unavailableSession)
+              return { ...settled, worktreeRemoved: false };
+            for (const other of shared) {
               const peer = await observe(request, other);
               if (
                 !peer ||
-                (!peer.idle && peer.unavailableSession !== 'not-found') ||
-                (!discard && peer.row?.pinned === true) ||
-                peer.row?.key === owner
+                (peer.unavailableSession !== 'not-found' && (!peer.archived || !peer.idle))
               )
-                throw new Error('retirement-native-resource-protected');
+                return {
+                  ...settled,
+                  worktreeRemoved: false,
+                  code: 'retirement-shared-archive-pending',
+                };
             }
-            const owners = new Set(
-              [record, ...custodians].flatMap((entry) => {
-                const key = entry.threadId ?? entry.request?.key;
-                return key ? [key, `session:${key}`] : [];
-              }),
-            );
-            let totalCount: number | undefined;
-            const nativeOwners = new Map<string, Record<string, unknown>>();
-            for (let offset = 0; ; offset += 100) {
-              const inventory = retirementObject(
-                await request('sessions.list', {
-                  archived: 'all',
-                  workspaceDir: record.worktree,
-                  includeGlobal: true,
-                  includeUnknown: true,
-                  limit: 100,
-                  offset,
-                }),
-                'sessions-list',
-              );
-              if (
-                !Array.isArray(inventory.sessions) ||
-                inventory.sessions.length > 100 ||
-                !Number.isSafeInteger(inventory.totalCount) ||
-                Number(inventory.totalCount) < 0 ||
-                (totalCount !== undefined && inventory.totalCount !== totalCount)
-              )
-                throw new Error('retirement-native-inventory-unresolved');
-              totalCount = Number(inventory.totalCount);
-              for (const value of inventory.sessions) {
-                const session = retirementObject(value, 'sessions-list-session');
-                if (typeof session.key !== 'string' || nativeOwners.has(session.key))
-                  throw new Error('retirement-native-inventory-unresolved');
-                nativeOwners.set(session.key, session);
-              }
-              if (nativeOwners.size === totalCount) {
-                if (inventory.hasMore === true)
-                  throw new Error('retirement-native-inventory-unresolved');
-                break;
-              }
-              if (inventory.sessions.length !== 100 || nativeOwners.size > totalCount)
-                throw new Error('retirement-native-inventory-unresolved');
-            }
-            const children = new Map<string, Record<string, unknown>>();
-            const parents = new Set([record.threadId ?? record.request!.key]);
-            if (discard) {
-              // list can omit an intermediate helper; describe its exact native parent before classification.
-              const inspected = new Set(nativeOwners.keys());
-              for (const [key, row] of nativeOwners) {
-                if (owners.has(key) || row.agentId !== manifest.agent.id) continue;
-                const parent = row.parentSessionKey;
-                if (
-                  typeof parent !== 'string' ||
-                  parents.has(parent) ||
-                  inspected.has(parent) ||
-                  (!issueClosed && !parent.startsWith(`agent:${manifest.agent.id}:subagent:`))
-                )
-                  continue;
-                inspected.add(parent);
-                const ancestor = retirementObject(
-                  retirementObject(
-                    await request('sessions.describe', { key: parent }),
-                    'sessions-describe',
-                  ).session,
-                  'sessions-describe-session',
-                );
-                if (
-                  ancestor.key !== parent ||
-                  ancestor.agentId !== manifest.agent.id ||
-                  (ancestor.spawnedCwd ?? ancestor.spawnedWorkspaceDir ?? ancestor.workspaceDir) !==
-                    record.worktree
-                )
-                  continue;
-                nativeOwners.set(parent, ancestor);
-              }
-              let added = true;
-              while (added) {
-                added = false;
-                for (const [key, row] of nativeOwners) {
-                  if (
-                    parents.has(key) ||
-                    (!issueClosed && !key.startsWith(`agent:${manifest.agent.id}:subagent:`)) ||
-                    row.agentId !== manifest.agent.id ||
-                    typeof row.sessionId !== 'string' ||
-                    !row.sessionId ||
-                    !parents.has(String(row.parentSessionKey))
-                  )
-                    continue;
-                  children.set(key, row);
-                  parents.add(key);
-                  owners.add(key);
-                  owners.add(`session:${key}`);
-                  added = true;
+            if (worktree && !record.retirement!.worktreeRemovedAt) {
+              await recheck();
+              if (record.retirement!.worktreeRemovalAttemptedAt)
+                return {
+                  ...settled,
+                  worktreeRemoved: false,
+                  code:
+                    record.retirement!.worktreeRemovalCode ??
+                    'retirement-worktree-removal-unverified',
+                };
+              record.retirement!.worktreeRemovalAttemptedAt ??= now;
+              await save();
+              const remove = async () => {
+                try {
+                  const result = await cleanup.call(service.dependencies.worktrees, {
+                    ...worktreeInput,
+                    ...(deferRemoval
+                      ? {
+                          confirmRemoved: async () => {
+                            await current.journal.contract.persistence.agentStorage.settleCheckoutRemoval(
+                              current.journal.scope,
+                              snapshot.resetGeneration,
+                              record.id,
+                              worktree.path,
+                              now,
+                            );
+                          },
+                        }
+                      : {}),
+                    worktree,
+                    purge: discard,
+                  });
+                  if (result.status !== 'removed')
+                    throw new Error('retirement-worktree-' + result.status);
+                } catch (error) {
+                  return workflowFailure(error, 'retirement-worktree-removal-unverified').code;
                 }
-              }
-            }
-            for (const key of nativeOwners.keys())
-              if (!owners.has(key)) throw new Error('retirement-worktree-shared');
-            for (const [key, child] of children) {
-              const live = await observeRetiringResource(
-                request,
-                {
-                  key,
-                  sessionId: String(child.sessionId),
-                  agentId: manifest.agent.id,
-                  cwd: record.worktree!,
-                },
-                issueClosed || (record.retirement?.operatorRequest?.targetId === record.id ? 'operator' : false),
-              );
-              if (!live.idle || live.row.parentSessionKey !== child.parentSessionKey)
-                throw new Error('retirement-native-resource-protected');
-              children.set(key, live.row);
-            }
-            if (
-              jobs.some(
-                (job) =>
-                  (job.enabled || job.state.runningAtMs !== undefined) &&
-                  (owners.has(String(job.sessionTarget)) ||
-                    owners.has(String(job.sessionKey)) ||
-                    (job.payload.kind === 'command' && job.payload.cwd === record.worktree)),
-              )
-            )
-              throw new Error('retirement-automation-owner');
-            return children;
-          };
-          const recheck = async () => {
-            await checkLifecycle();
-            return custody();
-          };
-          await custody();
-          const repo = await client.getRepository(
-            intake.repository.owner.login,
-            intake.repository.name,
-          );
-          if (
-            repo.nodeId !== intake.repository.nodeId ||
-            repo.databaseId !== intake.repository.databaseId
-          )
-            throw new Error('retirement-repository-identity-changed');
-          const worktreeInput = {
-            agentId: manifest.agent.id,
-            attemptId: record.worktreeAttemptId,
-            separateCheckout: Boolean(
-              record.separateCheckout || record.manualIssue?.fresh || record.predecessorId,
-            ),
-            cloneUrl: repo.cloneUrl,
-            defaultBranch: repo.defaultBranch,
-            repositoryDatabaseId: repo.databaseId,
-            itemDatabaseId: intake.issue.databaseId,
-            itemNumber: intake.issue.number,
-            itemType:
-              'origin' in intake || managedPullRequest(intake)
-                ? ('pull-request' as const)
-                : ('issue' as const),
-            ...(discard ? { closedIssueWorktree: record.worktree } : {}),
-          };
-          const worktree = projectless
-            ? undefined
-            : await service.dependencies.worktrees.inspectGitHub(worktreeInput);
-          if (worktree && worktree.path !== record.worktree)
-            throw new Error('retirement-worktree-identity-changed');
-          if (worktree) {
-            const proof = await cleanup.call(service.dependencies.worktrees, {
-              ...worktreeInput,
-              worktree,
-              verifyOnly: true,
-              purge: discard,
-            });
-            if (proof.status !== 'preserved')
-              throw new Error('retirement-worktree-' + proof.status);
-          } else if (!projectless && !record.retirement?.worktreeRemovedAt) {
-            // native custody and managed inventory are checked before observing external removal.
-            const absent =
-              record.worktree &&
-              (await lstat(record.worktree).then(
-                () => false,
-                (error: NodeJS.ErrnoException) => {
-                  if (error.code === 'ENOENT') return true;
-                  throw error;
-                },
-              ));
-            if (!absent || record.retirement?.worktreeRemovalAttemptedAt !== undefined)
-              throw new Error('retirement-worktree-observation-required');
-            await recheck();
-            record.retirement!.worktreeRemovalObserved = {
-              at: now,
-              source: record.retirement!.worktreeRemovalAttemptedAt
-                ? 'retirement-attempt'
-                : 'external-cleanup',
-            };
-            record.retirement!.worktreeRemovedAt = now;
-            await save();
-          }
-          const children = await recheck();
-          let childArchiveCode: string | undefined;
-          for (const [key, child] of children) {
-            const retirement = record.retirement!;
-            const requests = (retirement.childArchiveRequests ??= {});
-            const attempted = requests[key];
-            if (attempted && attempted.sessionId !== child.sessionId)
-              throw new Error('retirement-session-identity-changed');
-            if (child.archived !== true && !child.archivedAt && !attempted) {
-              const target = archiveTarget(key, child, true);
-              if (deferArchive) {
-                deferArchive(target);
-                return { archived: false, worktreeRemoved: false };
-              }
-              requests[key] = { at: now, sessionId: String(child.sessionId) };
-              await save();
-              try {
-                await patchArchive(request, target);
-              } catch (error) {
-                requests[key]!.code = workflowFailure(error, 'retirement-archive-unverified').code;
-                await save();
-              }
-            }
-            const row = retirementObject(
-              retirementObject(await request('sessions.describe', { key }), 'sessions-describe')
-                .session,
-              'sessions-describe-session',
-            );
-            if (
-              row.key !== key ||
-              row.sessionId !== child.sessionId ||
-              row.agentId !== manifest.agent.id ||
-              row.parentSessionKey !== child.parentSessionKey ||
-              (row.spawnedCwd ?? row.spawnedWorkspaceDir ?? row.workspaceDir) !== record.worktree
-            )
-              throw new Error('retirement-session-identity-changed');
-            if (row.archived !== true && !row.archivedAt)
-              childArchiveCode ??= requests[key]?.code ?? 'retirement-archive-unverified';
-          }
-          let archiveObserved = false;
-          if (observed.unavailableSession) {
-            record.retirement!.sessionUnavailableObserved = {
-              at: now,
-              session: observed.unavailableSession,
-            };
-          } else {
-            const retirement = record.retirement!;
-            if (
-              retirement.archiveRequest &&
-              retirement.archiveRequest.sessionId !== observed.row.sessionId
-            )
-              throw new Error('retirement-session-identity-changed');
-            if (!observed.archived && !retirement.archiveRequest) {
-              const target = archiveTarget(String(observed.row.key), observed.row, false);
-              if (deferArchive) {
-                deferArchive(target);
-                return { archived: false, worktreeRemoved: false };
-              }
-              retirement.archiveRequest = { at: now, sessionId: String(observed.row.sessionId) };
-              await save();
-              try {
-                await patchArchive(request, target);
-              } catch (error) {
-                retirement.archiveRequest.code = workflowFailure(
-                  error,
-                  'retirement-archive-unverified',
-                ).code;
-                await save();
-              }
-            }
-            const archived = await observe(request, record, issueClosed);
-            if (!archived?.idle) throw new Error('retirement-native-resource-protected');
-            archiveObserved = archived.archived;
-            if (archived.archived) retirement.archivedAt ??= now;
-          }
-          await save();
-          const settled = {
-            archived: archiveObserved && !childArchiveCode,
-            ...(!observed.unavailableSession && !archiveObserved
-              ? {
-                  code: record.retirement!.archiveRequest?.code ?? 'retirement-archive-unverified',
-                }
-              : {}),
-            ...(observed.unavailableSession
-              ? { unavailableSession: observed.unavailableSession }
-              : {}),
-          };
-          if (childArchiveCode)
-            return { ...settled, code: childArchiveCode, worktreeRemoved: false };
-          if (!archiveObserved && !observed.unavailableSession)
-            return { ...settled, worktreeRemoved: false };
-          for (const other of shared) {
-            const peer = await observe(request, other);
-            if (
-              !peer ||
-              (peer.unavailableSession !== 'not-found' && (!peer.archived || !peer.idle))
-            )
-              return {
-                ...settled,
-                worktreeRemoved: false,
-                code: 'retirement-shared-archive-pending',
+                return undefined;
               };
-          }
-          if (worktree && !record.retirement!.worktreeRemovedAt) {
-            await recheck();
-            if (record.retirement!.worktreeRemovalAttemptedAt)
-              return {
-                ...settled,
-                worktreeRemoved: false,
-                code:
-                  record.retirement!.worktreeRemovalCode ??
-                  'retirement-worktree-removal-unverified',
-              };
-            record.retirement!.worktreeRemovalAttemptedAt ??= now;
-            await save();
-            const remove = async () => {
-              try {
-              const result = await cleanup.call(service.dependencies.worktrees, {
-                ...worktreeInput,
-                ...(deferRemoval ? {confirmRemoved: async () => {
-                  await current.journal.contract.persistence.agentStorage.settleCheckoutRemoval(
-                    current.journal.scope, snapshot.resetGeneration, record.id, worktree.path, now);
-                }} : {}),
-                worktree,
-                purge: discard,
-              });
-              if (result.status !== 'removed')
-                throw new Error('retirement-worktree-' + result.status);
-            } catch (error) {
-                return workflowFailure(error, 'retirement-worktree-removal-unverified').code;
+              if (deferRemoval) {
+                deferRemoval(remove);
+                return { ...settled, worktreeRemoved: false };
               }
-              return undefined;
-            };
-            if (deferRemoval) {
-              deferRemoval(remove);
-              return { ...settled, worktreeRemoved: false };
-            }
-            const failure = await remove();
-            if (failure) {
-              record.retirement!.worktreeRemovalCode = failure;
+              const failure = await remove();
+              if (failure) {
+                record.retirement!.worktreeRemovalCode = failure;
+                await save();
+                throw new Error(failure);
+              }
+              record.retirement!.worktreeRemovedAt = now;
               await save();
-              throw new Error(failure);
             }
-            record.retirement!.worktreeRemovedAt = now;
-            await save();
-          }
-          return { ...settled, worktreeRemoved: true };
-        });
-      },
-    });
+            return { ...settled, worktreeRemoved: true };
+          });
+        },
+      });
     if (target)
       return {
         ...(target.retirement?.retiredAt !== undefined && state.records.includes(target)
@@ -765,15 +784,19 @@ export default async function reconcileOpenClawLifecycle(input: {
             // Let the lifecycle owner classify an unavailable observation.
           }
           if (routine) {
-            await current.journal.checkpoint(snapshot.resetGeneration, (state) => {
-              const record = state.records.find((entry) => entry.id === expected.id);
-              if (!record || !isDeepStrictEqual(record, expected))
-                throw new Error('private-state-snapshot-conflict');
-              record.lifecycleCheckedAt = now;
-              delete record.lifecyclePending;
-              if (copy.nativeInactive === undefined) delete record.nativeInactive;
-              else record.nativeInactive = copy.nativeInactive;
-            }, authority.signal);
+            await current.journal.checkpoint(
+              snapshot.resetGeneration,
+              (state) => {
+                const record = state.records.find((entry) => entry.id === expected.id);
+                if (!record || !isDeepStrictEqual(record, expected))
+                  throw new Error('private-state-snapshot-conflict');
+                record.lifecycleCheckedAt = now;
+                delete record.lifecyclePending;
+                if (copy.nativeInactive === undefined) delete record.nativeInactive;
+                else record.nativeInactive = copy.nativeInactive;
+              },
+              authority.signal,
+            );
             break;
           }
         }
@@ -789,9 +812,17 @@ export default async function reconcileOpenClawLifecycle(input: {
             }
             let target: ArchiveTarget | undefined;
             let remove: (() => Promise<string | undefined>) | undefined;
-            await reconcile(state, save, { record, apply }, (value) => {
-              target = value;
-            }, (effect) => { remove = effect; });
+            await reconcile(
+              state,
+              save,
+              { record, apply },
+              (value) => {
+                target = value;
+              },
+              (effect) => {
+                remove = effect;
+              },
+            );
             if (remove) return { remove };
             // Compare the persisted JSON form (optional undefined fields are not stored).
             return (
@@ -808,15 +839,28 @@ export default async function reconcileOpenClawLifecycle(input: {
         if (!intent) break;
         if (intent.remove) {
           const failure = await intent.remove();
-          const outcome = await current.journal.contract.persistence.agentStorage.settleCheckoutRemoval(
-            current.journal.scope, snapshot.resetGeneration, expected.id, expected.worktree!, now, failure);
+          const outcome =
+            await current.journal.contract.persistence.agentStorage.settleCheckoutRemoval(
+              current.journal.scope,
+              snapshot.resetGeneration,
+              expected.id,
+              expected.worktree!,
+              now,
+              failure,
+            );
           if (outcome === 'reset') throw new Error('notification-reset-stale-operation');
           if (outcome !== 'settled' || failure) break;
           const after = await current.journal.read();
-          if (after.resetGeneration !== snapshot.resetGeneration) throw new Error('notification-reset-stale-operation');
-          const live = after.records.find(record => record.id === expected.id && !record.reset &&
-            !record.supersededBy && record.worktree === expected.worktree &&
-            record.retirement?.worktreeRemovedAt === now);
+          if (after.resetGeneration !== snapshot.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          const live = after.records.find(
+            (record) =>
+              record.id === expected.id &&
+              !record.reset &&
+              !record.supersededBy &&
+              record.worktree === expected.worktree &&
+              record.retirement?.worktreeRemovedAt === now,
+          );
           if (!live) break;
           expected = live;
           continue;

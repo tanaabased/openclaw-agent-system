@@ -585,7 +585,9 @@ describe('agent/codex-feedback', () => {
     });
     const snapshot = await store.read();
     const scans = snapshot.records.map((record) => ({
-      id: record.id, before: feedbackDiscoveryOwner(record), resetGeneration: snapshot.resetGeneration,
+      id: record.id,
+      before: feedbackDiscoveryOwner(record),
+      resetGeneration: snapshot.resetGeneration,
       feedback: { startedAt: baseline, baseline: {}, events: [], scannedTime: baseline },
     }));
     const [a, b] = scans;
@@ -594,10 +596,17 @@ describe('agent/codex-feedback', () => {
       await discoveryCheckpoint(store, a, () => discoveryCheckpoint(store, b));
     });
     const saved = await store.read();
-    assert.deepEqual(saved.records.map((record) => record.feedback), [a.feedback, b.feedback]);
-    await assert.rejects(discoveryCheckpoint(store, {
-      ...a, feedback: { ...a.feedback, scannedTime: baseline + 1 },
-    }), /discovery-checkpoint-changed/);
+    assert.deepEqual(
+      saved.records.map((record) => record.feedback),
+      [a.feedback, b.feedback],
+    );
+    await assert.rejects(
+      discoveryCheckpoint(store, {
+        ...a,
+        feedback: { ...a.feedback, scannedTime: baseline + 1 },
+      }),
+      /discovery-checkpoint-changed/,
+    );
     assert.deepEqual((await store.read()).records[0]!.feedback, a.feedback);
     await store.reset('later-generation');
     await assert.rejects(discoveryCheckpoint(store, a), /notification-reset-stale-operation/);

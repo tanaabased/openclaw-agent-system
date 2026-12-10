@@ -167,7 +167,8 @@ export default class OpenClawDispatchAdmission {
       const worktree = await this.context.dependencies.worktrees.prepareGitHub({
         ...worktreeInput,
         reserveCheckout: async (path) => {
-          if (record.worktree && record.worktree !== path) throw new Error('dispatch-worktree-identity-changed');
+          if (record.worktree && record.worktree !== path)
+            throw new Error('dispatch-worktree-identity-changed');
           record.worktree = path;
           await save();
         },

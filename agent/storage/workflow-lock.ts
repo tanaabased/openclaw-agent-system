@@ -9,8 +9,7 @@ import {
   withPrivateStateLock,
 } from '../../core/private-state-lock-context.ts';
 
-export type AgentLockFamily =
-  'dispatch' | 'notification-reset' | 'automation-threads';
+export type AgentLockFamily = 'dispatch' | 'notification-reset' | 'automation-threads';
 
 /** Lock the same SQLite resource regardless of the caller's legacy journal directory. */
 export function agentWorkflowLockPath(database: string, family: AgentLockFamily, scope: string) {

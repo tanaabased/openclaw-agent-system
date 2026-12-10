@@ -9,14 +9,13 @@ import type { IssuePickupClient } from '../channels/github/provider/issue-pickup
 import { bindPickupStore } from './storage/pickup-backend.ts';
 import DiscoveryBudget from './discovery-budget.ts';
 import { assertDispatchStorage } from './tasks/dispatch/dispatch-storage.ts';
-import type { IssuePickupAuthority } from './issue-pickup-authority.ts';
 import IssuePickupFailure from './issue-pickup-failure.ts';
 import {
   issuePickupAutomationId,
   issuePickupConfigurationCode,
   issuePickupErrorCode,
 } from './automations/issue-pickup-jobs.ts';
-import { issuePickupPolicyDigest } from './issue-pickup-authority.ts';
+import { issuePickupPolicyDigest, type IssuePickupAuthority } from './issue-pickup-authority.ts';
 import workflowNotice from './workflow-notice.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
@@ -220,26 +219,35 @@ export default class OpenClawIntake {
     const resetGeneration = await journal.transaction(async (state) => state.resetGeneration);
     const digest = issuePickupPolicyDigest(selected.policy);
     return pickupStore.prepare({
-        policy: selected.policy,
-        runtime: 'openclaw',
-        scope: store.location.scope,
-        workspaceDir: workspace,
-        agentId: manifest.agent.id,
-        client,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        now: (this.dependencies.now ?? Date.now)(),
-        preparation: {
-          storageScope: journal.contract.persistence.storageScope,
-          resetGeneration,
-          assertCurrent: async () => {
-            const loaded = await this.dependencies.manifestService.loadForAgentId(manifest.agent.id, 'service');
-            const live = loaded.status === 'loaded' && assignmentIntakePolicy(loaded.manifest, 'openclaw');
-            if (loaded.status !== 'loaded' || (await realpath(loaded.scope.workspaceDir)) !== workspace ||
-              !live || live.username !== selected.username || !live.policy.issuePickup ||
-              issuePickupPolicyDigest(live.policy) !== digest)
-              throw new IntakeError('issue-pickup-enrollment-changed');
-          },
+      policy: selected.policy,
+      runtime: 'openclaw',
+      scope: store.location.scope,
+      workspaceDir: workspace,
+      agentId: manifest.agent.id,
+      client,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      now: (this.dependencies.now ?? Date.now)(),
+      preparation: {
+        storageScope: journal.contract.persistence.storageScope,
+        resetGeneration,
+        assertCurrent: async () => {
+          const loaded = await this.dependencies.manifestService.loadForAgentId(
+            manifest.agent.id,
+            'service',
+          );
+          const live =
+            loaded.status === 'loaded' && assignmentIntakePolicy(loaded.manifest, 'openclaw');
+          if (
+            loaded.status !== 'loaded' ||
+            (await realpath(loaded.scope.workspaceDir)) !== workspace ||
+            !live ||
+            live.username !== selected.username ||
+            !live.policy.issuePickup ||
+            issuePickupPolicyDigest(live.policy) !== digest
+          )
+            throw new IntakeError('issue-pickup-enrollment-changed');
         },
+      },
     });
   }
   async inspectPickup(manifest: AgentManifest, workspaceDir: string) {

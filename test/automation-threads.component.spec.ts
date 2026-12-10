@@ -81,7 +81,7 @@ describe('agent/automation-threads', () => {
         });
       const held = Promise.withResolvers<string>();
       const release = Promise.withResolvers<void>();
-      const first = handoff('first', async target => {
+      const first = handoff('first', async (target) => {
         held.resolve(target);
         await release.promise;
       });

@@ -132,8 +132,12 @@ export default class AssignmentClaimStore {
 
   async assertClaimCurrent(expected: AssignmentClaimState, key: string) {
     const current = await this.read();
-    if (!current || current.instanceId !== expected.instanceId || current.displayName !== expected.displayName ||
-        !isDeepStrictEqual(current.claims[key], expected.claims[key]))
+    if (
+      !current ||
+      current.instanceId !== expected.instanceId ||
+      current.displayName !== expected.displayName ||
+      !isDeepStrictEqual(current.claims[key], expected.claims[key])
+    )
       throw new Error('claim-checkpoint-conflict');
   }
 
@@ -154,8 +158,11 @@ export default class AssignmentClaimStore {
     const existing = await this.inspect();
     if (existing) return existing;
     const state: AssignmentClaimState = {
-      version: 1, instanceId: randomUUID(), displayName: words.map((list) => list[randomInt(list.length)]).join('-'),
-      retiredInstanceIds: [], claims: {},
+      version: 1,
+      instanceId: randomUUID(),
+      displayName: words.map((list) => list[randomInt(list.length)]).join('-'),
+      retiredInstanceIds: [],
+      claims: {},
     };
     try {
       await this.persistence.save(state);

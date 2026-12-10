@@ -31,7 +31,10 @@ export interface RetirementCleanupResult {
 type MembershipReason = 'issue-closed' | 'assignment-removed' | undefined;
 
 export function lifecycleCandidates<R extends SharedDispatchRecord>(input: {
-  records: R[]; workflow?: 'issue-assignment' | 'review-request'; targetId?: string; now: number;
+  records: R[];
+  workflow?: 'issue-assignment' | 'review-request';
+  targetId?: string;
+  now: number;
 }) {
   return input.records
     .filter((record) => Boolean(record.reviewAdmission) === (input.workflow === 'review-request'))
@@ -53,7 +56,12 @@ export function lifecycleCandidates<R extends SharedDispatchRecord>(input: {
 }
 
 export async function observeMembership(
-  input: { client: GitHubNotificationIntakeClient; policy: NonNullable<ReturnType<typeof assignmentIntakePolicy>>; budget?: DiscoveryBudget; now: number },
+  input: {
+    client: GitHubNotificationIntakeClient;
+    policy: NonNullable<ReturnType<typeof assignmentIntakePolicy>>;
+    budget?: DiscoveryBudget;
+    now: number;
+  },
   admission: TaskAdmission,
   target: SharedDispatchRecord,
 ): Promise<MembershipReason> {
@@ -143,7 +151,7 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
   fresh(): Promise<void>;
   save(): Promise<void>;
 }) {
-  const { now, client, policy, configurationDiagnostic = cleanupConfigurationDiagnostic() } = input;
+  const { now, client, configurationDiagnostic = cleanupConfigurationDiagnostic() } = input;
   const read = <T>(operation: string, run: () => Promise<T>) =>
     input.budget ? input.budget.read(operation, run) : run();
   const configuration = input.configuration;

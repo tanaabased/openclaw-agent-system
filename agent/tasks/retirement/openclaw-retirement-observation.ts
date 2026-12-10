@@ -82,8 +82,11 @@ export async function observeRetiringResource(
   let total: number | undefined;
   let before: number | undefined;
   const seen = new Set<string>();
-  let idle = info.hasActiveRun === false && row.hasActiveRun !== true &&
-    row.status !== 'running' && row.status !== 'queued';
+  let idle =
+    info.hasActiveRun === false &&
+    row.hasActiveRun !== true &&
+    row.status !== 'running' &&
+    row.status !== 'queued';
   for (;;) {
     if (page.sessionId !== row.sessionId) throw new Error('retirement-session-history-unavailable');
     const execution = retirementObject(page.sessionInfo, 'chat-history-session-info');
@@ -119,10 +122,20 @@ export async function observeRetiringResource(
         const run = active === true ? 'yes' : active === false ? 'no' : 'unknown';
         // For explicit disposal of an already archived session, missing display
         // history alone is not a veto. Keep all observed live-work checks.
-        if (!(mode === 'operator' && archived && seen.size < total &&
-          typeof active === 'boolean' && pending.queuedCount !== undefined))
+        if (!(
+          mode === 'operator' &&
+          archived &&
+          seen.size < total &&
+          typeof active === 'boolean' &&
+          pending.queuedCount !== undefined
+        ))
           throw new Error('retirement-pending-inputs-unresolved', {
-            cause: { total, visible: seen.size, queued: pending.queuedCount ?? null, activeRun: run },
+            cause: {
+              total,
+              visible: seen.size,
+              queued: pending.queuedCount ?? null,
+              activeRun: run,
+            },
           });
       }
       break;

@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type DispatchStore from '../dispatch/dispatch-state.ts';
 import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
-import { workflowFailureStep } from '../workflow-failure.ts';
 import type { RetirementEffect } from './retirement-effects.ts';
 import type { FeedbackProvider } from '../feedback/feedback-provider.ts';
 import type IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
@@ -10,7 +9,7 @@ import GitHubNotificationCommentPublisher, {
   type GitHubNotificationCommentPublicationInput,
 } from '../../../channels/github/publication/comment-publisher.ts';
 import redactFeedback from '../feedback/feedback-redaction.ts';
-import workflowFailure from '../workflow-failure.ts';
+import workflowFailure, { workflowFailureStep } from '../workflow-failure.ts';
 import reviewPublisher from '../../../channels/github/publication/review-publisher.ts';
 
 /** recovery has no write route: absent or changed evidence retains only the original receipt. */
@@ -96,8 +95,13 @@ export async function reconcileStoredRetirementEffects<R extends SharedDispatchR
   signal: AbortSignal,
 ) {
   const snapshot = await store.transaction(async (state) => state, { signal });
-  return reconcileRetirementSnapshot(store, snapshot.resetGeneration,
-    snapshot.retirementEffects ?? [], providers, signal);
+  return reconcileRetirementSnapshot(
+    store,
+    snapshot.resetGeneration,
+    snapshot.retirementEffects ?? [],
+    providers,
+    signal,
+  );
 }
 
 export async function reconcileRetirementSnapshot<R extends SharedDispatchRecord>(
@@ -114,16 +118,21 @@ export async function reconcileRetirementSnapshot<R extends SharedDispatchRecord
     await reconcileRetirementEffects({
       ...providers,
       effects,
-      save: () => workflowFailureStep('retirement-effect-checkpoint', () =>
-        store.checkpoint(generation, (state) => {
-          const pending = state.retirementEffects;
-          const index = pending?.findIndex((entry) => entry.id === receipt.id) ?? -1;
-          if (!pending || index < 0 || !isDeepStrictEqual(pending[index], receipt)) return;
-          if (effects.length) pending[index] = effects[0]!;
-          else pending.splice(index, 1);
-          if (!pending.length) delete state.retirementEffects;
-        }, signal),
-      ),
+      save: () =>
+        workflowFailureStep('retirement-effect-checkpoint', () =>
+          store.checkpoint(
+            generation,
+            (state) => {
+              const pending = state.retirementEffects;
+              const index = pending?.findIndex((entry) => entry.id === receipt.id) ?? -1;
+              if (!pending || index < 0 || !isDeepStrictEqual(pending[index], receipt)) return;
+              if (effects.length) pending[index] = effects[0]!;
+              else pending.splice(index, 1);
+              if (!pending.length) delete state.retirementEffects;
+            },
+            signal,
+          ),
+        ),
     });
   }
 }

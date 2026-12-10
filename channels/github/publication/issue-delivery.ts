@@ -406,29 +406,56 @@ export default class IssueDeliveryProvider {
         'branch',
       );
       if (ref.sha !== pending.pendingPush.head) {
-        if (typeof ref.sha !== 'string' || !/^[a-f0-9]{40,64}$/u.test(ref.sha) ||
-            !/^[a-f0-9]{40,64}$/u.test(pending.pendingPush.head)) return false;
-        const comparison = record(await this.#github(this.client, [
-          'api', `repos/${repository}/compare/${pending.pendingPush.head}...${ref.sha}`,
-          '--jq', '{status}',
-        ], input.signal), 'branch ancestry');
+        if (
+          typeof ref.sha !== 'string' ||
+          !/^[a-f0-9]{40,64}$/u.test(ref.sha) ||
+          !/^[a-f0-9]{40,64}$/u.test(pending.pendingPush.head)
+        )
+          return false;
+        const comparison = record(
+          await this.#github(
+            this.client,
+            [
+              'api',
+              `repos/${repository}/compare/${pending.pendingPush.head}...${ref.sha}`,
+              '--jq',
+              '{status}',
+            ],
+            input.signal,
+          ),
+          'branch ancestry',
+        );
         if (comparison.status !== 'ahead') return false;
       }
     }
     if (!pending.creationAttempted && !input.contentUpdate) return true;
     const pullRequest = await this.#find(input);
     if (!pullRequest) return false;
-    if (pending.creationAttempted && !input.expectedPullRequest && !(input.recoverCreation && input.creationAttemptId)) {
+    if (
+      pending.creationAttempted &&
+      !input.expectedPullRequest &&
+      !(input.recoverCreation && input.creationAttemptId)
+    ) {
       // A reused branch can still list a different PR by the same account.
       const candidate = record(
-        await this.#github(this.client, [
-          'api', `repos/${repository}/pulls/${pullRequest.number}`, '--jq',
-          '{nodeId:.node_id,headSha:.head.sha}',
-        ], input.signal),
+        await this.#github(
+          this.client,
+          [
+            'api',
+            `repos/${repository}/pulls/${pullRequest.number}`,
+            '--jq',
+            '{nodeId:.node_id,headSha:.head.sha}',
+          ],
+          input.signal,
+        ),
         'pull request creation readback',
       );
-      if (!input.headSha || candidate.nodeId !== pullRequest.itemNodeId ||
-          candidate.headSha !== input.headSha) return false;
+      if (
+        !input.headSha ||
+        candidate.nodeId !== pullRequest.itemNodeId ||
+        candidate.headSha !== input.headSha
+      )
+        return false;
     }
     await this.#verify({ ...input, headSha: undefined }, pullRequest, false, true);
     return (
@@ -550,9 +577,16 @@ export default class IssueDeliveryProvider {
       ],
       input.signal,
     );
-    if (input.recoverCreation && input.creationAttemptId && !input.expectedPullRequest && Array.isArray(pullRequests)) {
+    if (
+      input.recoverCreation &&
+      input.creationAttemptId &&
+      !input.expectedPullRequest &&
+      Array.isArray(pullRequests)
+    ) {
       const marker = creationMarker(input.creationAttemptId);
-      pullRequests = pullRequests.filter((row) => parsePullRequest(row).body.split('\n').includes(marker));
+      pullRequests = pullRequests.filter((row) =>
+        parsePullRequest(row).body.split('\n').includes(marker),
+      );
       if (!(pullRequests as unknown[]).length) throw new Error('delivery-creation-uncertain');
     }
     if (!Array.isArray(pullRequests) || pullRequests.length > 1) {

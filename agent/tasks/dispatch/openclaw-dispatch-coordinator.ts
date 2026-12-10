@@ -13,7 +13,6 @@ import { assignmentClaimRoute } from './assignment-claim-source.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { announcementRecoveryAction } from '../delivery/delivery-announcement-recovery.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
-import { saveFeedbackCheckpoint } from '../feedback/openclaw-feedback-scan.ts';
 import dispatchContext from './dispatch-context.ts';
 import pendingAssignments, { issueKey } from './dispatch-pending.ts';
 import { dispatchRetryDue, scheduleDispatchRetry } from './dispatch-retry.ts';
@@ -42,6 +41,7 @@ import {
 import type OpenClawDispatchIssue from './openclaw-dispatch-issue.ts';
 import { type OpenClawDispatchRecord } from './openclaw-dispatch-state.ts';
 import {
+  saveFeedbackCheckpoint,
   applyOpenClawFeedbackScans,
   openClawFeedbackRecords,
   type OpenClawFeedbackScan,
@@ -241,16 +241,18 @@ export default class OpenClawDispatchCoordinator {
       ),
     );
     state.discoveryProgress = await current.journal.saveDiscovery({
-        scope: reporting.dispatchState.scope,
-        resetGeneration: reporting.dispatchState.resetGeneration,
-        revision: reporting.dispatchState.discoveryRevision,
-        pending: incomplete, cycleAt, sources: owners.length,
-        timings: {
-          assignmentMs: Math.max(0, assignmentAt - startedAt),
-          lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
-          feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
-        },
-      });
+      scope: reporting.dispatchState.scope,
+      resetGeneration: reporting.dispatchState.resetGeneration,
+      revision: reporting.dispatchState.discoveryRevision,
+      pending: incomplete,
+      cycleAt,
+      sources: owners.length,
+      timings: {
+        assignmentMs: Math.max(0, assignmentAt - startedAt),
+        lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
+        feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
+      },
+    });
     const more = !!state.discoveryProgress?.pending;
     const feedbackPending = issues.some(
       (record) =>
@@ -367,41 +369,45 @@ export default class OpenClawDispatchCoordinator {
         ? await this.context.dependencies.claimStore?.read()
         : undefined;
     await authority.assertCurrent?.();
-    return current.journal.checkpoint(current.dispatchState.resetGeneration, (state) => {
-      if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
-      const report = openclawIntakeReport({
-        state,
-        intake,
-        observation,
-        claims,
-        slots: current.selected.policy.maxConcurrentItems,
-      });
-      const response = report.changed ? report.response : '';
-      state.intakeReport = {
-        fingerprint: report.fingerprint,
-        problems: report.problems,
-        runId: caller.runId,
-        response,
-      };
-      for (const record of state.records)
-        if (record.retirement && report.cleanupReported.includes(record.id))
-          record.retirement.cleanupReportedAt = (this.context.dependencies.now ?? Date.now)();
-      for (const record of state.records)
-        if (report.started.includes(record.id))
-          record.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
-      for (const record of state.records)
-        for (const event of record.feedback?.events ?? [])
-          if (
-            report.delivered.some((entry) => entry.id === record.id && entry.eventId === event.id)
-          )
-            event.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
-      return {
-        status: 'reported' as const,
-        response,
-        instructions:
-          'Reproduce response unchanged. An empty response means no card. This receipt records report preparation, not verified visible delivery.',
-      };
-    }, authority.signal);
+    return current.journal.checkpoint(
+      current.dispatchState.resetGeneration,
+      (state) => {
+        if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
+        const report = openclawIntakeReport({
+          state,
+          intake,
+          observation,
+          claims,
+          slots: current.selected.policy.maxConcurrentItems,
+        });
+        const response = report.changed ? report.response : '';
+        state.intakeReport = {
+          fingerprint: report.fingerprint,
+          problems: report.problems,
+          runId: caller.runId,
+          response,
+        };
+        for (const record of state.records)
+          if (record.retirement && report.cleanupReported.includes(record.id))
+            record.retirement.cleanupReportedAt = (this.context.dependencies.now ?? Date.now)();
+        for (const record of state.records)
+          if (report.started.includes(record.id))
+            record.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
+        for (const record of state.records)
+          for (const event of record.feedback?.events ?? [])
+            if (
+              report.delivered.some((entry) => entry.id === record.id && entry.eventId === event.id)
+            )
+              event.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
+        return {
+          status: 'reported' as const,
+          response,
+          instructions:
+            'Reproduce response unchanged. An empty response means no card. This receipt records report preparation, not verified visible delivery.',
+        };
+      },
+      authority.signal,
+    );
   }
   async next(tx: OpenClawDispatchTransaction) {
     const {

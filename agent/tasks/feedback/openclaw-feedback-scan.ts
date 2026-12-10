@@ -28,7 +28,9 @@ export interface OpenClawFeedbackScan {
   before: string;
   feedback: NonNullable<OpenClawDispatchRecord['feedback']>;
 }
-type FeedbackCheckpoint = OpenClawFeedbackScan & { resetGeneration: OpenClawDispatchState['resetGeneration'] };
+type FeedbackCheckpoint = OpenClawFeedbackScan & {
+  resetGeneration: OpenClawDispatchState['resetGeneration'];
+};
 
 export async function saveFeedbackCheckpoint(
   journal: OpenClawDispatchStore,
@@ -91,7 +93,12 @@ export async function scanOpenClawFeedback(input: {
     };
     const save = async () => {
       if (!input.checkpoint) return;
-      await input.checkpoint({ id: record.id, before, feedback, resetGeneration: input.state.resetGeneration });
+      await input.checkpoint({
+        id: record.id,
+        before,
+        feedback,
+        resetGeneration: input.state.resetGeneration,
+      });
       record.feedback = structuredClone(feedback);
       before = feedbackDiscoveryOwner(record);
     };

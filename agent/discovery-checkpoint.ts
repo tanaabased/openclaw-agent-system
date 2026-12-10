@@ -9,15 +9,24 @@ export default async function discoveryCheckpoint<R extends { id: string; feedba
       signal?: AbortSignal,
     ): Promise<T>;
   },
-  scan: { id: string; before: string; feedback: NonNullable<R['feedback']>; resetGeneration: string | undefined },
+  scan: {
+    id: string;
+    before: string;
+    feedback: NonNullable<R['feedback']>;
+    resetGeneration: string | undefined;
+  },
   assertCurrent?: () => Promise<void>,
   signal?: AbortSignal,
 ) {
   await assertCurrent?.();
-  await store.checkpoint(scan.resetGeneration, (state) => {
-    const record = state.records.find((entry) => entry.id === scan.id);
-    if (!record || feedbackDiscoveryOwner(record) !== scan.before)
-      throw new Error('discovery-checkpoint-changed');
-    record.feedback = structuredClone(scan.feedback);
-  }, signal);
+  await store.checkpoint(
+    scan.resetGeneration,
+    (state) => {
+      const record = state.records.find((entry) => entry.id === scan.id);
+      if (!record || feedbackDiscoveryOwner(record) !== scan.before)
+        throw new Error('discovery-checkpoint-changed');
+      record.feedback = structuredClone(scan.feedback);
+    },
+    signal,
+  );
 }

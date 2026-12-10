@@ -237,7 +237,9 @@ describe('agent/assignment-claim', () => {
   it('initializes one identity across simultaneous first uses', async () => {
     const location = codexStoragePaths(root);
     await bindSqliteInstallation(location).install();
-    const ids = await Promise.all(Array.from({ length: 4 }, () => bindInstanceStore(location).identity()));
+    const ids = await Promise.all(
+      Array.from({ length: 4 }, () => bindInstanceStore(location).identity()),
+    );
     for (const id of ids) assert.deepEqual(id, ids[0]);
     assert.deepEqual(await bindInstanceStore(location).inspect(), ids[0]);
   });
@@ -304,9 +306,17 @@ describe('agent/assignment-claim', () => {
       });
       assert.deepEqual(await peer.identity(), identity);
       await assert.rejects(peer.rotate(identity.instanceId), /claim-publication-unconfirmed/);
-      await assert.rejects(claimManualAssignment({ store: peer, client, source, requestId: 'duplicate' }), /claim-publication-unconfirmed/);
+      await assert.rejects(
+        claimManualAssignment({ store: peer, client, source, requestId: 'duplicate' }),
+        /claim-publication-unconfirmed/,
+      );
       const other = { ...source, issueNodeId: 'other', assignmentEventId: 'other-event' };
-      await claimManualAssignment({ store: peer, client: { ...client, create }, source: other, requestId: 'independent' });
+      await claimManualAssignment({
+        store: peer,
+        client: { ...client, create },
+        source: other,
+        requestId: 'independent',
+      });
     } finally {
       resume.resolve();
       await publishing;
@@ -512,35 +522,59 @@ describe('agent/assignment-claim', () => {
     assert.equal(writes, 1);
   });
 
-  for (const change of ['rotate', 'transfer', 'unrelated']) it('checks final ownership after ' + change, async () => {
-    await pass(0, 'first');
-    await pass(0, 'second');
-    await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'old' });
-    const peer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
-    let reads = 0;
-    const result = pass(0, 'third', { verify: async () => {
-      if (++reads !== 2) return;
-      if (change === 'rotate') await peer.rotate((await peer.identity()).instanceId);
-      else if (change === 'transfer') {
-        const input = { store: peer, client, source, predecessorReceipt: 'old', recoveryId: 'transfer' };
-        await recoverAssignmentClaim({ ...input, operation: 'reserve' });
-        await recoverAssignmentClaim({ ...input, operation: 'accept', successorReceipt: 'new' });
-      } else await claimManualAssignment({ store: peer, client, source: { ...source, issueNodeId: 'other', assignmentEventId: 'other' }, requestId: 'independent' });
-    } });
-    if (change === 'unrelated') assert.equal((await result).status, 'owned');
-    else await assert.rejects(result, /claim-checkpoint-conflict/);
-    assert.equal(reads, 2);
-  });
+  for (const change of ['rotate', 'transfer', 'unrelated'])
+    it('checks final ownership after ' + change, async () => {
+      await pass(0, 'first');
+      await pass(0, 'second');
+      await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'old' });
+      const peer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+      let reads = 0;
+      const result = pass(0, 'third', {
+        verify: async () => {
+          if (++reads !== 2) return;
+          if (change === 'rotate') await peer.rotate((await peer.identity()).instanceId);
+          else if (change === 'transfer') {
+            const input = {
+              store: peer,
+              client,
+              source,
+              predecessorReceipt: 'old',
+              recoveryId: 'transfer',
+            };
+            await recoverAssignmentClaim({ ...input, operation: 'reserve' });
+            await recoverAssignmentClaim({
+              ...input,
+              operation: 'accept',
+              successorReceipt: 'new',
+            });
+          } else
+            await claimManualAssignment({
+              store: peer,
+              client,
+              source: { ...source, issueNodeId: 'other', assignmentEventId: 'other' },
+              requestId: 'independent',
+            });
+        },
+      });
+      if (change === 'unrelated') assert.equal((await result).status, 'owned');
+      else await assert.rejects(result, /claim-checkpoint-conflict/);
+      assert.equal(reads, 2);
+    });
 
   it('keeps a pending automatic post scoped to its event and installation identity', async () => {
     const identity = await stores[0]!.identity();
-    const result = await pass(0, 'first', { create: async (...args) => {
-      assert.equal((await pass(0, 'second')).code, 'claim-publication-unconfirmed');
-      await assert.rejects(stores[0]!.rotate(identity.instanceId), /claim-publication-unconfirmed/);
-      const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
-      assert.equal((await pass(0, 'independent', {}, true, undefined, other)).status, 'pending');
-      return client.create(...args);
-    } });
+    const result = await pass(0, 'first', {
+      create: async (...args) => {
+        assert.equal((await pass(0, 'second')).code, 'claim-publication-unconfirmed');
+        await assert.rejects(
+          stores[0]!.rotate(identity.instanceId),
+          /claim-publication-unconfirmed/,
+        );
+        const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
+        assert.equal((await pass(0, 'independent', {}, true, undefined, other)).status, 'pending');
+        return client.create(...args);
+      },
+    });
     assert.equal(result.status, 'pending');
     assert.equal((await pass(0, 'second')).status, 'owned');
     assert.equal(writes, 2);
@@ -588,12 +622,24 @@ describe('agent/assignment-claim', () => {
     let edits = 0;
     client.update = async (...args) => {
       edits++;
-      await assert.rejects(acceptAssignmentClaim({
-        store: peer, client, source, nativeReceipt: 'other-chat',
-      }), /claim-native-receipt-conflict/);
-      await assert.rejects(acceptAssignmentClaim({
-        store: peer, client, source, nativeReceipt: 'same-chat',
-      }), /claim-acceptance-unconfirmed/);
+      await assert.rejects(
+        acceptAssignmentClaim({
+          store: peer,
+          client,
+          source,
+          nativeReceipt: 'other-chat',
+        }),
+        /claim-native-receipt-conflict/,
+      );
+      await assert.rejects(
+        acceptAssignmentClaim({
+          store: peer,
+          client,
+          source,
+          nativeReceipt: 'same-chat',
+        }),
+        /claim-acceptance-unconfirmed/,
+      );
       await assert.rejects(peer.rotate(identity.instanceId), /claim-acceptance-unconfirmed/);
       const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
       await claimManualAssignment({ store: peer, client, source: other, requestId: 'independent' });

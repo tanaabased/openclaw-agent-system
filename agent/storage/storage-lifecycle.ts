@@ -72,7 +72,13 @@ export interface SessionStorage {
     checkSelection: boolean,
   ): Promise<void>;
   readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectEntry[]>;
-  removeImplementationEntries(scope: string, repositoryId: string, subjectId: string, expected: DirectEntry[], receipts: ReadonlyMap<string | undefined, string>): Promise<void>;
+  removeImplementationEntries(
+    scope: string,
+    repositoryId: string,
+    subjectId: string,
+    expected: DirectEntry[],
+    receipts: ReadonlyMap<string | undefined, string>,
+  ): Promise<void>;
   saveDirectEntries(
     scope: string,
     kind: DirectRow['kind'],
@@ -132,12 +138,21 @@ export interface BoundStorage {
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },
       ): Promise<string[]>;
-      saveDiscovery(scope: string, checkpoint: DiscoveryCheckpoint): Promise<DispatchEnvelope['discoveryProgress']>;
+      saveDiscovery(
+        scope: string,
+        checkpoint: DiscoveryCheckpoint,
+      ): Promise<DispatchEnvelope['discoveryProgress']>;
       listIntakeScopes(): Promise<string[]>;
       readIntake(scope: string): Promise<IntakeState | undefined>;
       readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
-      settleCheckoutRemoval(scope: string, generation: string | undefined, id: string, path: string,
-        attemptedAt: number, failure?: string): Promise<'reset' | 'settled' | 'changed'>;
+      settleCheckoutRemoval(
+        scope: string,
+        generation: string | undefined,
+        id: string,
+        path: string,
+        attemptedAt: number,
+        failure?: string,
+      ): Promise<'reset' | 'settled' | 'changed'>;
       claimCheckoutPreparation(path: string, owner: string): Promise<void>;
       releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove'): Promise<void>;
       readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
@@ -177,7 +192,10 @@ export interface BoundStorage {
     };
   installation: StorageDatabase &
     WorkflowRecords<InstallationRows> & {
-      activateGoogle(row: InstallationRows['googleActivations'], previousGeneration?: string): Promise<boolean>;
+      activateGoogle(
+        row: InstallationRows['googleActivations'],
+        previousGeneration?: string,
+      ): Promise<boolean>;
       readScheduleOwner(
         scope: string,
       ): Promise<InstallationRows['codexScheduleOwners'] | undefined>;

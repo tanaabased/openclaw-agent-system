@@ -20,7 +20,6 @@ import {
 import assessmentMaterial from '../assessment/assessment-material.ts';
 import renderNativeAssessment, { renderBoundAssessment } from '../assessment/assessment-render.ts';
 import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
-import { saveFeedbackCheckpoint } from '../feedback/openclaw-feedback-scan.ts';
 import discoveryNotice from '../../discovery-notice.ts';
 import dispatchInspection, { dispatchInspectionSummary } from './dispatch-inspection.ts';
 import {
@@ -74,6 +73,7 @@ import {
 import openClawEntryContext from '../context/openclaw-entry-context.ts';
 import { resolveOpenClawTurnFeedback } from '../feedback/openclaw-feedback-input.ts';
 import {
+  saveFeedbackCheckpoint,
   applyOpenClawFeedbackScans,
   scanOpenClawFeedback,
 } from '../feedback/openclaw-feedback-scan.ts';
@@ -846,8 +846,9 @@ export default class OpenClawDispatch {
                 throw new Error('notification-reset-stale-operation');
               if (
                 !isDeepStrictEqual(latest.openclawOccurrence, snapshot.openclawOccurrence) ||
-                (!operator && (!latest.openclawOccurrence ||
-                  !sameIntakeRun(latest.openclawOccurrence, caller))) ||
+                (!operator &&
+                  (!latest.openclawOccurrence ||
+                    !sameIntakeRun(latest.openclawOccurrence, caller))) ||
                 (!isDeepStrictEqual(latest.discoveryRun, snapshot.discoveryRun) &&
                   !(latest.discoveryRun && sameIntakeRun(latest.discoveryRun, caller)))
               )
@@ -904,7 +905,13 @@ export default class OpenClawDispatch {
           sourceThreadId,
           authority,
           now: (this.dependencies.now ?? Date.now)(),
-          checkpoint: (scan) => saveFeedbackCheckpoint(current.journal, scan, authority.assertCurrent, authority.signal),
+          checkpoint: (scan) =>
+            saveFeedbackCheckpoint(
+              current.journal,
+              scan,
+              authority.assertCurrent,
+              authority.signal,
+            ),
         })
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {

@@ -150,7 +150,12 @@ describe('agent/tasks/review native first review', () => {
 
   it('allows assignment to settle a retirement receipt during Codex provider readback', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, f.deps);
-    const receipt = { id: 'c'.repeat(64), kind: 'comment' as const, accountId: 'account', publication: '{}' };
+    const receipt = {
+      id: 'c'.repeat(64),
+      kind: 'comment' as const,
+      accountId: 'account',
+      publication: '{}',
+    };
     await journal.exclusive(async (state, save) => {
       state.retirementEffects = [receipt];
       await save();
@@ -159,11 +164,15 @@ describe('agent/tasks/review native first review', () => {
     await reconcileCodexRetirementEffects(f.pluginData, {
       ...f.deps,
       feedbackConnect: async () => {
-        await journal.exclusive(async (state, save) => {
-          delete state.retirementEffects;
-          await save();
-          settled = true;
-        }, false, 'assignment-next');
+        await journal.exclusive(
+          async (state, save) => {
+            delete state.retirementEffects;
+            await save();
+            settled = true;
+          },
+          false,
+          'assignment-next',
+        );
         throw new Error('readback interrupted');
       },
     });
@@ -174,10 +183,19 @@ describe('agent/tasks/review native first review', () => {
   it('allows assignment registration while the review coordinator checks a retired review', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const receipt = {
-      id: 'c'.repeat(64), kind: 'review' as const, accountId: account.nodeId,
+      id: 'c'.repeat(64),
+      kind: 'review' as const,
+      accountId: account.nodeId,
       publication: JSON.stringify({
-        item: { lifecycleId: 'pull-request-review', repositoryOwner: 'owner', repositoryName: 'repo', repositoryNodeId: 'R_repo', number: 3 },
-        head: ci.head, publicationId: 'retired-review',
+        item: {
+          lifecycleId: 'pull-request-review',
+          repositoryOwner: 'owner',
+          repositoryName: 'repo',
+          repositoryNodeId: 'R_repo',
+          number: 3,
+        },
+        head: ci.head,
+        publicationId: 'retired-review',
         draft: { event: 'COMMENT', body: 'Needs a follow-up.', comments: [] },
       }),
     };
@@ -189,13 +207,23 @@ describe('agent/tasks/review native first review', () => {
     const list = client.reviews.listReviews;
     let registered = false;
     client.reviews.listReviews = async (...args) => {
-      await journal.exclusive(async (state, save) => {
-        await acceptCodexIntakeOccurrence(state, {
-          id: 'other-assignment', automationId: 'issue-assignments',
-          currentTimeIso: new Date(f.now).toISOString(),
-        }, async () => {}, save);
-        registered = true;
-      }, false, 'occurrence-registration');
+      await journal.exclusive(
+        async (state, save) => {
+          await acceptCodexIntakeOccurrence(
+            state,
+            {
+              id: 'other-assignment',
+              automationId: 'issue-assignments',
+              currentTimeIso: new Date(f.now).toISOString(),
+            },
+            async () => {},
+            save,
+          );
+          registered = true;
+        },
+        false,
+        'occurrence-registration',
+      );
       return list(...args);
     };
     deps.connect = async () => client;
@@ -275,7 +303,10 @@ describe('agent/tasks/review native first review', () => {
             await Promise.race([
               scan,
               new Promise<never>((_, reject) => {
-                timer = setTimeout(() => reject(new Error('review admission waited for assignment lock')), 2000);
+                timer = setTimeout(
+                  () => reject(new Error('review admission waited for assignment lock')),
+                  2000,
+                );
               }),
             ]);
           } finally {

@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Type, type Static, type TObject, type TSchema } from 'typebox';
 import { Value } from 'typebox/value';
 import type { PrivateStateLockOperation } from '../../../core/private-state-lock-operations.ts';
-import { withDispatchLock } from '../../storage/dispatch-backend.ts';
+import { withDispatchLock, type DiscoveryCheckpoint } from '../../storage/dispatch-backend.ts';
 import mergeStateSnapshot, {
   refreshStateSnapshot,
   stateSnapshotConflictCode,
@@ -260,8 +260,11 @@ export function normalizeDispatchPickup(state: unknown): unknown {
 }
 
 export interface DispatchPersistence<R extends SharedDispatchRecord> {
-  checkpoint<T>(scope: string, change: (current: unknown) => { state?: DispatchState<R>; result: T }): Promise<T>;
-  saveDiscovery(checkpoint: import('../../storage/dispatch-backend.ts').DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
+  checkpoint<T>(
+    scope: string,
+    change: (current: unknown) => { state?: DispatchState<R>; result: T },
+  ): Promise<T>;
+  saveDiscovery(checkpoint: DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
   storageScope: string;
   lockPath: string;
   agentStorage: BoundStorage['agent'];
@@ -711,25 +714,29 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     const fields = (state: DispatchState<R>) => ({ run: state.run, checked: state.checked });
     let expected = fields(snapshot);
     const observation = structuredClone(expected);
-    return run(observation, async () => {
-      await this.assertManagement();
-      const next = structuredClone({ run: observation.run, checked: observation.checked });
-      await this.contract.persistence.checkpoint(this.scope, (stored) => {
-        const current = normalizeDispatchPickup(stored);
-        this.validateEnvelope(current);
-        if (current.resetGeneration !== snapshot.resetGeneration)
-          throw new Error('notification-reset-stale-operation');
-        if (!isDeepStrictEqual(fields(current), expected)) {
-          if (isDeepStrictEqual(fields(current), next)) return { result: undefined };
-          throw new Error(stateSnapshotConflictCode);
-        }
-        const proposed = { ...current, ...next };
-        this.validateEnvelope(proposed);
-        const state = JSON.parse(assertDispatchStorage(proposed, false)) as DispatchState<R>;
-        return { state, result: undefined };
-      });
-      expected = next;
-    }, () => this.project(structuredClone(snapshot)));
+    return run(
+      observation,
+      async () => {
+        await this.assertManagement();
+        const next = structuredClone({ run: observation.run, checked: observation.checked });
+        await this.contract.persistence.checkpoint(this.scope, (stored) => {
+          const current = normalizeDispatchPickup(stored);
+          this.validateEnvelope(current);
+          if (current.resetGeneration !== snapshot.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          if (!isDeepStrictEqual(fields(current), expected)) {
+            if (isDeepStrictEqual(fields(current), next)) return { result: undefined };
+            throw new Error(stateSnapshotConflictCode);
+          }
+          const proposed = { ...current, ...next };
+          this.validateEnvelope(proposed);
+          const state = JSON.parse(assertDispatchStorage(proposed, false)) as DispatchState<R>;
+          return { state, result: undefined };
+        });
+        expected = next;
+      },
+      () => this.project(structuredClone(snapshot)),
+    );
   }
   /** A hint for native context discovery. The caller must verify the owner against the full journal. */
   async threadContextCandidates(threadId: string): Promise<R[]> {
@@ -767,7 +774,10 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
     committed: DispatchState<R>,
     intake: boolean,
-    restore: (proposed: DispatchState<R>, snapshot: { raw: DispatchState<R>; state: DispatchState<R> }) => DispatchState<R>,
+    restore: (
+      proposed: DispatchState<R>,
+      snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
+    ) => DispatchState<R>,
   ) {
     const retained = structuredClone(state);
     const originalBytes = dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
@@ -828,7 +838,13 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       const state = structuredClone(current);
       const result = change(state);
       if (isDeepStrictEqual(current, state)) return { result };
-      const saved = this.prepareSave(state, { raw, state: current }, current, false, this.restore.bind(this));
+      const saved = this.prepareSave(
+        state,
+        { raw, state: current },
+        current,
+        false,
+        this.restore.bind(this),
+      );
       return { state: saved.raw, result };
     });
   }
@@ -899,7 +915,11 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
           options.validate?.(current, merged);
           if (isDeepStrictEqual(current, merged)) return { result: current };
           const saved = this.prepareSave(
-            merged, { raw, state: current }, current, false, this.restore.bind(this),
+            merged,
+            { raw, state: current },
+            current,
+            false,
+            this.restore.bind(this),
           );
           return { state: saved.raw, result: this.project(saved.raw) };
         });

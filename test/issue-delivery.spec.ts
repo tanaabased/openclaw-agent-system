@@ -83,10 +83,11 @@ describe('github delivery head observation', () => {
         ? { nodeId: repositoryId }
         : argv.includes('repos/owner/repo/git/ref/heads/task')
           ? { sha: remoteHead }
-          : argv.includes(`repos/owner/repo/compare/${f.input.headSha}...${remoteHead}`) ? { status: ancestry }
-          : argv.includes('{nodeId:.user.node_id}')
-            ? { nodeId: 'U_agent' }
-            : undefined;
+          : argv.includes(`repos/owner/repo/compare/${f.input.headSha}...${remoteHead}`)
+            ? { status: ancestry }
+            : argv.includes('{nodeId:.user.node_id}')
+              ? { nodeId: 'U_agent' }
+              : undefined;
       if (value)
         return {
           exitCode: 0,
@@ -117,14 +118,22 @@ describe('github delivery head observation', () => {
     const execute = f.provider.client.execute;
     f.provider.client.execute = async (argv, ...rest) => {
       assert.ok(!argv.includes('POST') && !argv.includes('PATCH'));
-      const nodeId = argv.includes('repos/owner/repo') ? 'R_repo' :
-        argv.includes('{nodeId:.user.node_id}') ? 'U_agent' : undefined;
+      const nodeId = argv.includes('repos/owner/repo')
+        ? 'R_repo'
+        : argv.includes('{nodeId:.user.node_id}')
+          ? 'U_agent'
+          : undefined;
       if (!nodeId) return execute(argv, ...rest);
-      return { exitCode: 0, stdout: 'HTTP/2 200 OK\n\n' + JSON.stringify({ nodeId }),
-        stderr: '', timedOut: false, truncated: false };
+      return {
+        exitCode: 0,
+        stdout: 'HTTP/2 200 OK\n\n' + JSON.stringify({ nodeId }),
+        stderr: '',
+        timedOut: false,
+        truncated: false,
+      };
     };
     // GitHub still lists the same agent's previous PR; this create never reached GitHub.
-    const { expectedPullRequest: _old, ...input } = f.input;
+    const input = { ...f.input, expectedPullRequest: undefined };
     assert.notEqual(f.observed.headSha, input.headSha);
     assert.equal(await f.provider.retirementOutcome(input, { creationAttempted: true }), false);
   });
@@ -132,22 +141,52 @@ describe('github delivery head observation', () => {
   it('requires the retained create marker when the same branch and commit were reused', async () => {
     const f = fixture();
     const id = '54ac022e-13e5-4e0d-a406-cc026b667c56';
-    const input = { ...f.input, expectedPullRequest: undefined,
-      creationAttemptId: id, recoverCreation: true };
+    const input = {
+      ...f.input,
+      expectedPullRequest: undefined,
+      creationAttemptId: id,
+      recoverCreation: true,
+    };
     const execute = f.provider.client.execute;
     let marked = false;
     f.provider.client.execute = async (argv, ...rest) => {
       assert.ok(!argv.includes('POST') && !argv.includes('PATCH'));
-      const value = argv.includes('repos/owner/repo/pulls') ? [{
-        baseRef: 'main', body: marked ? `description\n\n<!-- agent-system:pr-create:${id} -->` : 'old description',
-        headRef: 'task', headRepository: 'owner/repo', itemNodeId: 'PR_7', number: 7, state: 'open', title: 'Title',
-      }] : argv.includes('repos/owner/repo') ? { nodeId: 'R_repo' } :
-        argv.includes('{nodeId:.user.node_id}') ? { nodeId: 'U_agent' } :
-        argv.includes('{nodeId:.node_id,headSha:.head.sha}') ? { nodeId: 'PR_7', headSha: 'c'.repeat(40) } : undefined;
-      return value ? {exitCode: 0, stdout: 'HTTP/2 200 OK\n\n' + JSON.stringify(value),
-        stderr: '', truncated: false, timedOut: false} : execute(argv, ...rest);
+      const value = argv.includes('repos/owner/repo/pulls')
+        ? [
+            {
+              baseRef: 'main',
+              body: marked
+                ? `description\n\n<!-- agent-system:pr-create:${id} -->`
+                : 'old description',
+              headRef: 'task',
+              headRepository: 'owner/repo',
+              itemNodeId: 'PR_7',
+              number: 7,
+              state: 'open',
+              title: 'Title',
+            },
+          ]
+        : argv.includes('repos/owner/repo')
+          ? { nodeId: 'R_repo' }
+          : argv.includes('{nodeId:.user.node_id}')
+            ? { nodeId: 'U_agent' }
+            : argv.includes('{nodeId:.node_id,headSha:.head.sha}')
+              ? { nodeId: 'PR_7', headSha: 'c'.repeat(40) }
+              : undefined;
+      return value
+        ? {
+            exitCode: 0,
+            stdout: 'HTTP/2 200 OK\n\n' + JSON.stringify(value),
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+          }
+        : execute(argv, ...rest);
     };
-    await assert.rejects(f.provider.retirementOutcome(input, { creationAttempted: true }), /delivery-creation-uncertain/);
+    await assert.rejects(
+      f.provider.retirementOutcome(input, { creationAttempted: true }),
+      /delivery-creation-uncertain/,
+    );
     marked = true;
     assert.equal(await f.provider.retirementOutcome(input, { creationAttempted: true }), true);
   });

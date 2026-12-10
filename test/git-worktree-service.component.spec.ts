@@ -236,39 +236,83 @@ describe('tools/git/worktree-service', () => {
     const f = await fixture();
     const source = join(f.workspaceDir, 'seed');
     const url = 'https://fixture.invalid/repository.git';
-    const env = {PATH: process.env.PATH, HOME: f.workspaceDir, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null', GIT_ALLOW_PROTOCOL:'file'};
-    const execGit = (cwd: string, args: string[]) => promisify(execFile)(process.platform === 'darwin' ? '/usr/bin/git' : 'git',args,{cwd, env, timeout:5000});
-    const entered = Promise.withResolvers<void>(), contended = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const env = {
+      PATH: process.env.PATH,
+      HOME: f.workspaceDir,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_ALLOW_PROTOCOL: 'file',
+    };
+    const execGit = (cwd: string, args: string[]) =>
+      promisify(execFile)(process.platform === 'darwin' ? '/usr/bin/git' : 'git', args, {
+        cwd,
+        env,
+        timeout: 5000,
+      });
+    const entered = Promise.withResolvers<void>(),
+      contended = Promise.withResolvers<void>(),
+      resume = Promise.withResolvers<void>();
     let clones = 0;
     const jobs: Promise<unknown>[] = [];
-    const git: GitWorktreeGitRunner = { async run({cwd,argv}) {
-      if (argv[0] === 'clone') { clones++; entered.resolve(); await resume.promise; }
-      const args = ['clone','fetch'].includes(argv[0]!) ? ['-c', 'url.'+pathToFileURL(source).href+'.insteadOf='+url,...argv] : argv;
-      try { return {exitCode:0,...await execGit(cwd,args)}; }
-      catch(error) {
-        const e = error as {code?:number;stderr?:string;stdout?:string};
-        if(typeof e.code !== 'number') throw error;
-        return {exitCode:e.code,stderr:e.stderr??'',stdout:e.stdout??''};
-      }
-    }};
+    const git: GitWorktreeGitRunner = {
+      async run({ cwd, argv }) {
+        if (argv[0] === 'clone') {
+          clones++;
+          entered.resolve();
+          await resume.promise;
+        }
+        const args = ['clone', 'fetch'].includes(argv[0]!)
+          ? ['-c', 'url.' + pathToFileURL(source).href + '.insteadOf=' + url, ...argv]
+          : argv;
+        try {
+          return { exitCode: 0, ...(await execGit(cwd, args)) };
+        } catch (error) {
+          const e = error as { code?: number; stderr?: string; stdout?: string };
+          if (typeof e.code !== 'number') throw error;
+          return { exitCode: e.code, stderr: e.stderr ?? '', stdout: e.stdout ?? '' };
+        }
+      },
+    };
     try {
-      await execGit(f.workspaceDir,['init','-q','-b','main',source]);
-      await execGit(source,['-c','user.name=Fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','seed']);
-      const context = {...f.context, git};
-      const input = {repositoryId:'shared',cloneUrl:url,baseRef:'main'};
-      const first = f.service.prepare(context,{...input,workId:'one'}); jobs.push(first);
-      await Promise.race([entered.promise,first]);
-      const second = f.createService(observeContention(contended.resolve)).prepare(context,{...input,workId:'two'}); jobs.push(second);
-      await Promise.race([contended.promise,second]);
+      await execGit(f.workspaceDir, ['init', '-q', '-b', 'main', source]);
+      await execGit(source, [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=test@example.invalid',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'seed',
+      ]);
+      const context = { ...f.context, git };
+      const input = { repositoryId: 'shared', cloneUrl: url, baseRef: 'main' };
+      const first = f.service.prepare(context, { ...input, workId: 'one' });
+      jobs.push(first);
+      await Promise.race([entered.promise, first]);
+      const second = f
+        .createService(observeContention(contended.resolve))
+        .prepare(context, { ...input, workId: 'two' });
+      jobs.push(second);
+      await Promise.race([contended.promise, second]);
       resume.resolve();
-      const [a,b] = await Promise.all([first,second]);
-      assert.equal(clones,1); assert.notEqual(a.path,b.path); assert.notEqual(a.branch,b.branch);
-      const seed = (await execGit(source,['rev-parse','HEAD'])).stdout;
-      for(const wt of [a,b]) {
-        assert.equal((await execGit(wt.path,['branch','--show-current'])).stdout.trim(),wt.branch);
-        assert.equal((await execGit(wt.path,['rev-parse','HEAD'])).stdout,seed);
+      const [a, b] = await Promise.all([first, second]);
+      assert.equal(clones, 1);
+      assert.notEqual(a.path, b.path);
+      assert.notEqual(a.branch, b.branch);
+      const seed = (await execGit(source, ['rev-parse', 'HEAD'])).stdout;
+      for (const wt of [a, b]) {
+        assert.equal(
+          (await execGit(wt.path, ['branch', '--show-current'])).stdout.trim(),
+          wt.branch,
+        );
+        assert.equal((await execGit(wt.path, ['rev-parse', 'HEAD'])).stdout, seed);
       }
-    } finally { resume.resolve(); await Promise.allSettled(jobs); await rm(f.workspaceDir,{recursive:true,force:true}); }
+    } finally {
+      resume.resolve();
+      await Promise.allSettled(jobs);
+      await rm(f.workspaceDir, { recursive: true, force: true });
+    }
   });
 
   it('should serialize first clone and reuse across services while another repository proceeds', async () => {

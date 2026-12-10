@@ -37,7 +37,11 @@ export default async function publishIssueDelivery(input: {
   if (publication.adoptedPullRequest && !remoteHead)
     throw new Error('delivery-source-branch-missing');
   if (remoteHead && remoteHead !== head) {
-    if (input.reconcileMarkedCreate && publication.recoverCreation && publication.creationAttemptId) {
+    if (
+      input.reconcileMarkedCreate &&
+      publication.recoverCreation &&
+      publication.creationAttemptId
+    ) {
       if (!/^[a-f0-9]{40,64}$/u.test(remoteHead)) throw new Error('delivery-head-invalid');
       // Recover the original create, never push the old commit over a later fast-forward.
       await git(['merge-base', '--is-ancestor', head, remoteHead]);

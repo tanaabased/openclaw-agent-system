@@ -122,7 +122,11 @@ export default class IssuePickupEnrollmentStore {
     client: IssuePickupClient;
     timezone: string;
     now: number;
-    preparation?: { storageScope: string; resetGeneration?: string; assertCurrent(): Promise<void> };
+    preparation?: {
+      storageScope: string;
+      resetGeneration?: string;
+      assertCurrent(): Promise<void>;
+    };
     reconcile?: (record: PickupEnrollment, commit: () => Promise<void>) => Promise<void>;
   }) {
     const identity = await this.owner();
@@ -188,7 +192,8 @@ export default class IssuePickupEnrollmentStore {
         existing.enrollment.milestoneNodeId !== milestoneNodeId ||
         existing.enrollment.policyDigest !== issuePickupPolicyDigest(input.policy) ||
         existing.timezone !== input.timezone;
-      if (changed && !input.reconcile && !input.preparation) throw new IntakeError('issue-pickup-enrollment-changed');
+      if (changed && !input.reconcile && !input.preparation)
+        throw new IntakeError('issue-pickup-enrollment-changed');
       let updated: PickupEnrollment = changed
         ? {
             ...existing,

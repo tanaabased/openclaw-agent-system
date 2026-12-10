@@ -1536,7 +1536,9 @@ describe('agent/automation-service', () => {
     // An unrelated registration holds the scope lease: toggling this exact
     // schedule revision must still finish without selecting another binding.
     const { store: registration } = await service.scope(manifest, root);
-    await registration.withLock(true, () => service.notificationResetToggle(manifest, root, expected, false));
+    await registration.withLock(true, () =>
+      service.notificationResetToggle(manifest, root, expected, false),
+    );
     sessions.get(installedKey)!.archived = true;
     let attempted = false;
     saveCategory = false;

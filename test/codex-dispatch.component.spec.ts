@@ -2544,7 +2544,8 @@ describe('agent/codex dispatch', () => {
         // Commit another writer's progress after next reads but before it claims an action.
         await journal.transaction(async (state, save) => {
           state.continuationRun = { id: occurrence.id, actions: 11 };
-          state.records.find((record) => record.id === work.id)!.intakeReportedAt = fixtureState.now;
+          state.records.find((record) => record.id === work.id)!.intakeReportedAt =
+            fixtureState.now;
           await save();
         });
         return occurrence;

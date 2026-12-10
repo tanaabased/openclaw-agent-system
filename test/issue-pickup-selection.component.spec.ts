@@ -285,10 +285,14 @@ describe('issue pickup selection through native journals', () => {
       const f = await fixture(runtime);
       const discover = f.client.discoverProject;
       f.client.discoverProject = async (...args) => {
-        await f.journal.exclusive(async (state, save) => {
-          state.checked = { at: 9, digest: 'd'.repeat(64) };
-          await save();
-        }, false, 'assignment-next');
+        await f.journal.exclusive(
+          async (state, save) => {
+            state.checked = { at: 9, digest: 'd'.repeat(64) };
+            await save();
+          },
+          false,
+          'assignment-next',
+        );
         return discover(...args);
       };
       assert.equal((await f.pickup()).status, 'selection-required');
@@ -304,11 +308,18 @@ describe('issue pickup selection through native journals', () => {
         config.github['issue-pickup'].projects[0]!.limit = 2;
       });
       const preview = await f.pickup();
-      assert.ok('candidates' in preview && preview.candidates?.some((c) => c.nodeId === other.nodeId));
-      const results = await Promise.allSettled([f.item, other].map(({ nodeId }) =>
-        f.pickup({ selection: { issueNodeId: nodeId, rationale: 'ready' } }),
-      ));
-      assert.equal(results.filter((r) => r.status === 'fulfilled' && r.value.status === 'assigned').length, 1);
+      assert.ok(
+        'candidates' in preview && preview.candidates?.some((c) => c.nodeId === other.nodeId),
+      );
+      const results = await Promise.allSettled(
+        [f.item, other].map(({ nodeId }) =>
+          f.pickup({ selection: { issueNodeId: nodeId, rationale: 'ready' } }),
+        ),
+      );
+      assert.equal(
+        results.filter((r) => r.status === 'fulfilled' && r.value.status === 'assigned').length,
+        1,
+      );
       assert.equal(f.effects.writes, 1);
     });
 
@@ -323,7 +334,10 @@ describe('issue pickup selection through native journals', () => {
       };
       await assert.rejects(f.pickup(), /private-state-snapshot-conflict/);
       assert.equal(f.effects.writes, 1);
-      assert.equal((await f.journal.read()).issuePickup?.operations[0]?.receipt?.issueNodeId, f.item.nodeId);
+      assert.equal(
+        (await f.journal.read()).issuePickup?.operations[0]?.receipt?.issueNodeId,
+        f.item.nodeId,
+      );
     });
 
     it(`does not restore stale ${runtime} pickup candidates after a reset during discovery`, async () => {
@@ -342,10 +356,14 @@ describe('issue pickup selection through native journals', () => {
       const f = await fixture(runtime);
       const get = f.client.getMilestone!;
       f.client.getMilestone = async (...args) => {
-        await f.journal.exclusive(async (state, save) => {
-          state.checked = { at: 1, digest: 'a'.repeat(64) };
-          await save();
-        }, false, 'assignment-next');
+        await f.journal.exclusive(
+          async (state, save) => {
+            state.checked = { at: 1, digest: 'a'.repeat(64) };
+            await save();
+          },
+          false,
+          'assignment-next',
+        );
         return get(...args);
       };
       await f.prepare();
@@ -357,7 +375,9 @@ describe('issue pickup selection through native journals', () => {
       const before = await f.enrollmentStore.read();
       const get = f.client.getMilestone!;
       f.client.getMilestone = async (...args) => {
-        await f.configure((config) => { config.github['issue-pickup'].window = '2 hours'; });
+        await f.configure((config) => {
+          config.github['issue-pickup'].window = '2 hours';
+        });
         return get(...args);
       };
       await assert.rejects(f.prepare(), /issue-pickup-enrollment-changed/);
@@ -367,7 +387,9 @@ describe('issue pickup selection through native journals', () => {
     it(`rolls back ${runtime} enrollment if a reset wins, then retries with the same native job`, async () => {
       const f = await fixture(runtime);
       const before = (await f.enrollmentStore.read()).records[0]!;
-      await f.configure((config) => { config.github['issue-pickup'].window = '2 hours'; });
+      await f.configure((config) => {
+        config.github['issue-pickup'].window = '2 hours';
+      });
       const get = f.client.getMilestone!;
       f.client.getMilestone = async (...args) => {
         await f.journal.reset('new-generation');

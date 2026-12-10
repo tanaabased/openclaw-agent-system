@@ -115,7 +115,9 @@ export default function createDispatchTool(input: {
     retirementDelivery: input.retirementDelivery,
     assessmentGit: input.assessmentGit,
     deliveryTrace: (call, operation, event) =>
-      api.logger?.debug?.(`code=dispatch-delivery-timing ${JSON.stringify({call,operation,...event})}`),
+      api.logger?.debug?.(
+        `code=dispatch-delivery-timing ${JSON.stringify({ call, operation, ...event })}`,
+      ),
     discoveryTrace: (event) =>
       api.logger?.debug?.(`code=dispatch-discovery ${JSON.stringify(event)}`),
     reviewBaseline: (manifest, workspace, login) =>
@@ -347,13 +349,24 @@ export default function createDispatchTool(input: {
                       event: 'failure',
                       changed: true,
                       ...failure,
-                      ...(['dispatch-operation-failed', 'private-state-snapshot-conflict'].includes(failure.code) && diagnostic && {
-                        facts: [{
-                          label: 'Dispatch diagnostic',
-                          value: [scope.operation, diagnostic.step, diagnostic.category, diagnostic.code]
-                            .filter(Boolean).join(' · '),
-                        }],
-                      }),
+                      ...(['dispatch-operation-failed', 'private-state-snapshot-conflict'].includes(
+                        failure.code,
+                      ) &&
+                        diagnostic && {
+                          facts: [
+                            {
+                              label: 'Dispatch diagnostic',
+                              value: [
+                                scope.operation,
+                                diagnostic.step,
+                                diagnostic.category,
+                                diagnostic.code,
+                              ]
+                                .filter(Boolean)
+                                .join(' · '),
+                            },
+                          ],
+                        }),
                       ...(params.action === 'review' &&
                         params.operation === 'scan' && { scan: 'Review requests' }),
                     }),

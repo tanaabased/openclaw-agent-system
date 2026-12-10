@@ -104,7 +104,12 @@ describe('agent/implementation-entry', () => {
 
   for (const change of ['retire', 'restrict'] as const)
     it(`rejects a pending context save after a concurrent ${change}`, async () => {
-      const store = new DirectEntryStore(deps.binding, implementationEntriesSchema, 'implementation', deps.sessionStorage);
+      const store = new DirectEntryStore(
+        deps.binding,
+        implementationEntriesSchema,
+        'implementation',
+        deps.sessionStorage,
+      );
       const resolve = deps.resolveSkill;
       deps.resolveSkill = async (name) => {
         await store.exclusive(async (entries, save) => {
@@ -117,7 +122,10 @@ describe('agent/implementation-entry', () => {
         });
         return resolve(name);
       };
-      await assert.rejects(call('context', { scope: 'pull-request' }), /implementation-entry-conflict/);
+      await assert.rejects(
+        call('context', { scope: 'pull-request' }),
+        /implementation-entry-conflict/,
+      );
       const entries = await store.inspect();
       if (change === 'retire') assert.deepEqual(entries, []);
       else {
@@ -133,7 +141,9 @@ describe('agent/implementation-entry', () => {
       return {
         ...provider,
         getItem: async (owner, repo, number) => ({
-          ...(await provider.getItem(owner, repo, 3)), number, nodeId: 'issue-' + number,
+          ...(await provider.getItem(owner, repo, 3)),
+          number,
+          nodeId: 'issue-' + number,
         }),
       };
     };
@@ -142,12 +152,20 @@ describe('agent/implementation-entry', () => {
     deps.resolveSkill = async (name) => {
       if (!nested) {
         nested = true;
-        assert.equal((await call('context', { target: target.replace('/3', '/4') })).status, 'verified');
+        assert.equal(
+          (await call('context', { target: target.replace('/3', '/4') })).status,
+          'verified',
+        );
       }
       return resolve(name);
     };
     assert.equal((await call()).status, 'verified');
-    const store = new DirectEntryStore(deps.binding, implementationEntriesSchema, 'implementation', deps.sessionStorage);
+    const store = new DirectEntryStore(
+      deps.binding,
+      implementationEntriesSchema,
+      'implementation',
+      deps.sessionStorage,
+    );
     assert.equal((await store.inspect()).filter((entry) => entry.progression).length, 2);
   });
 
@@ -640,46 +658,97 @@ describe('agent/implementation-entry', () => {
   for (const shared of [false, true])
     it(`coordinates concurrent direct publications with shared branch=${shared}`, async () => {
       await call('context', { scope: 'pull-request' });
-      const store = new DirectEntryStore(deps.binding, implementationEntriesSchema, 'implementation', deps.sessionStorage);
+      const store = new DirectEntryStore(
+        deps.binding,
+        implementationEntriesSchema,
+        'implementation',
+        deps.sessionStorage,
+      );
       const [first] = await store.inspect();
-      const second = { ...first!, id: 'f'.repeat(64), subjectId: 'I_second', target: target.replace('/3', '/4') };
-      await store.checkpoint(async (entries, save) => { entries.push(second); await save(); });
+      const second = {
+        ...first!,
+        id: 'f'.repeat(64),
+        subjectId: 'I_second',
+        target: target.replace('/3', '/4'),
+      };
+      await store.checkpoint(async (entries, save) => {
+        entries.push(second);
+        await save();
+      });
       const head = 'a'.repeat(40);
       const remotes = new Map<string, string>();
-      const pushes: string[] = [], creates: string[] = [];
+      const pushes: string[] = [],
+        creates: string[] = [];
       const run = (id: string, branch: string, before: () => Promise<void>) =>
-        store.checkpoint(async (entries, save) => {
-          const entry = entries.find((v) => v.id === id)!;
-          const delivery = entry.delivery = {
-            publicationAttempt: id === second.id ? '00000000-0000-4000-8000-000000000002' : '00000000-0000-4000-8000-000000000001',
-            id, binding: { repositoryId: entry.repositoryId, issueId: entry.subjectId,
-              sessionId: 'session', threadId: 'chat', worktree: root, branch, base: 'main',
-              head, authorId: 'U_agent' },
-            creationAttempted: false, reconciled: false, attached: false,
-          };
-          await publishIssueDelivery({
-            delivery, save, authorize: async () => {},
-            publication: { item: { number: id === second.id ? 4 : 3, itemDatabaseId: 3,
-              itemNodeId: entry.subjectId, repositoryOwner: 'owner', repositoryName: 'repo',
-              repositoryDefaultBranch: 'main' }, repositoryNodeId: entry.repositoryId, branch,
-              headSha: head, title: 'Update', body: 'Update' },
-            git: async (args) => {
-              if (args[0] === 'ls-remote') return remotes.get(branch) ?? '';
-              if (args[0] === 'remote') return 'git@github.com:owner/repo.git';
-              if (args[0] === 'push') { pushes.push(branch); remotes.set(branch, head); }
-              return '';
-            },
-            provider: {
-              inspect: async () => { await before(); return undefined; },
-              publish: async (operation) => {
-                await operation.beforeCreate!();
-                creates.push(branch);
-                throw new Error('lost-create-response');
+        store.checkpoint(
+          async (entries, save) => {
+            const entry = entries.find((v) => v.id === id)!;
+            const delivery = (entry.delivery = {
+              publicationAttempt:
+                id === second.id
+                  ? '00000000-0000-4000-8000-000000000002'
+                  : '00000000-0000-4000-8000-000000000001',
+              id,
+              binding: {
+                repositoryId: entry.repositoryId,
+                issueId: entry.subjectId,
+                sessionId: 'session',
+                threadId: 'chat',
+                worktree: root,
+                branch,
+                base: 'main',
+                head,
+                authorId: 'U_agent',
               },
-            },
-          });
-        }, { id });
-      const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+              creationAttempted: false,
+              reconciled: false,
+              attached: false,
+            });
+            await publishIssueDelivery({
+              delivery,
+              save,
+              authorize: async () => {},
+              publication: {
+                item: {
+                  number: id === second.id ? 4 : 3,
+                  itemDatabaseId: 3,
+                  itemNodeId: entry.subjectId,
+                  repositoryOwner: 'owner',
+                  repositoryName: 'repo',
+                  repositoryDefaultBranch: 'main',
+                },
+                repositoryNodeId: entry.repositoryId,
+                branch,
+                headSha: head,
+                title: 'Update',
+                body: 'Update',
+              },
+              git: async (args) => {
+                if (args[0] === 'ls-remote') return remotes.get(branch) ?? '';
+                if (args[0] === 'remote') return 'git@github.com:owner/repo.git';
+                if (args[0] === 'push') {
+                  pushes.push(branch);
+                  remotes.set(branch, head);
+                }
+                return '';
+              },
+              provider: {
+                inspect: async () => {
+                  await before();
+                  return undefined;
+                },
+                publish: async (operation) => {
+                  await operation.beforeCreate!();
+                  creates.push(branch);
+                  throw new Error('lost-create-response');
+                },
+              },
+            });
+          },
+          { id },
+        );
+      const entered = Promise.withResolvers<void>(),
+        resume = Promise.withResolvers<void>();
       const firstResult = run(first!.id, 'first', async () => {
         entered.resolve();
         await resume.promise;
@@ -687,12 +756,18 @@ describe('agent/implementation-entry', () => {
       await entered.promise;
       let secondResult;
       try {
-        secondResult = await run(second.id, shared ? 'first' : 'second', async () => {})
-          .catch((error: Error) => error.message);
-      } finally { resume.resolve(); }
+        secondResult = await run(second.id, shared ? 'first' : 'second', async () => {}).catch(
+          (error: Error) => error.message,
+        );
+      } finally {
+        resume.resolve();
+      }
       const firstError = await firstResult;
       assert.match(String(secondResult), /lost-create-response/);
-      assert.match(String(firstError), shared ? /delivery-destination-in-use/ : /lost-create-response/);
+      assert.match(
+        String(firstError),
+        shared ? /delivery-destination-in-use/ : /lost-create-response/,
+      );
       assert.deepEqual(creates, shared ? ['first'] : ['second', 'first']);
     });
 

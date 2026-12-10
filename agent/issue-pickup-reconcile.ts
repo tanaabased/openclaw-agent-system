@@ -17,7 +17,10 @@ export default async function reconcileIssuePickup(
   await commit();
 }
 
-export function reconcilePickupState(previous: IssuePickupState | undefined, record: Pick<PickupEnrollment, 'enrollment' | 'timezone'>) {
+export function reconcilePickupState(
+  previous: IssuePickupState | undefined,
+  record: Pick<PickupEnrollment, 'enrollment' | 'timezone'>,
+) {
   const changed =
     previous &&
     (automationHash(previous.enrollment) !== automationHash(record.enrollment) ||

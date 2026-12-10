@@ -210,7 +210,10 @@ describe('agent/notification reset recovery', () => {
   it('rejects a reset inventory if a dispatch claim commits before reset admission', async () => {
     const peer = new CodexDispatchStore(
       scope,
-      sqliteDispatchPersistence(bindSqliteStorage(sqlite.sqliteInstallation, 'tester').agent, scope),
+      sqliteDispatchPersistence(
+        bindSqliteStorage(sqlite.sqliteInstallation, 'tester').agent,
+        scope,
+      ),
     );
     const preview = await previewNotificationReset(store, adapter, false);
     adapter.snapshot = async () => {

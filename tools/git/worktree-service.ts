@@ -146,7 +146,11 @@ export default class GitWorktreeService {
     this.#validatePrepareInput(input);
     const layout = await this.#readyLayout(context);
     await input.issueBranch?.reserveCheckout?.(
-      this.#worktreePath(layout, input.repositoryId, gitWorktreeDirectoryName(input.repositoryId, input.workId)),
+      this.#worktreePath(
+        layout,
+        input.repositoryId,
+        gitWorktreeDirectoryName(input.repositoryId, input.workId),
+      ),
     );
     const lease = await this.#repositoryService.acquire(
       context,
@@ -156,19 +160,27 @@ export default class GitWorktreeService {
     );
     try {
       context.signal?.throwIfAborted();
-      const store = context.agentId ? await bindAgentStore(context.agentId, this.#installation) : undefined;
-      const path = this.#worktreePath(layout, input.repositoryId, gitWorktreeDirectoryName(input.repositoryId, input.workId));
+      const store = context.agentId
+        ? await bindAgentStore(context.agentId, this.#installation)
+        : undefined;
+      const path = this.#worktreePath(
+        layout,
+        input.repositoryId,
+        gitWorktreeDirectoryName(input.repositoryId, input.workId),
+      );
       const owner = randomUUID();
       await store?.claimCheckoutPreparation(path, owner);
       try {
-      return await withPrivateStateLock(lease, () =>
-        this.#prepare(
-          { ...context, signal: privateStateLockSignal(context.signal) },
-          input,
-          layout,
-        ),
-      );
-      } finally { await store?.releaseCheckout(path, owner, 'prepare'); }
+        return await withPrivateStateLock(lease, () =>
+          this.#prepare(
+            { ...context, signal: privateStateLockSignal(context.signal) },
+            input,
+            layout,
+          ),
+        );
+      } finally {
+        await store?.releaseCheckout(path, owner, 'prepare');
+      }
     } finally {
       await lease.release();
     }
