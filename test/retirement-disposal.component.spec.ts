@@ -190,7 +190,7 @@ describe('agent/retirement disposal', () => {
       scopeSource: source,
       caller: source,
     };
-    const unrelated = { ...entry, id: 'b'.repeat(64), subjectId: 'I_other' };
+    const unrelated = { ...entry, id: 'b'.repeat(64), subjectId: 'I_other', target: entry.target.replace('/3', '/4') };
     await store.exclusive(async (entries, save) => {
       entries.push(entry, unrelated);
       await save();
@@ -203,12 +203,35 @@ describe('agent/retirement disposal', () => {
       at: 1,
     };
     await agent.saveDirectEntries(store.scope, 'native-retirement', [retirement], []);
-    await retirementLocalData({
-      binding,
-      intake,
-      sessionStorage: agent,
-      retain: async () => {},
-    });
+    const delivery: IssueDeliveryState = {
+      id: entry.id, binding: {
+        repositoryId: entry.repositoryId, issueId: entry.subjectId,
+        threadId: 'task', worktree: root, branch: 'task', base: 'main',
+        head: 'a'.repeat(40), authorId: account.nodeId,
+      },
+      creationAttempted: true, reconciled: false, attached: false,
+    };
+    const retire = (retain: Parameters<typeof retirementLocalData>[0]['retain']) =>
+      retirementLocalData({ binding, intake, sessionStorage: agent, retain });
+    await store.exclusive(async (entries, save) => {
+      entries[0]!.delivery = delivery;
+      await save();
+      // Publication checkpoints a new uncertain effect while retirement transfers the first one.
+      await assert.rejects(retire(async (effects) => {
+        if (!effects.length) return;
+        entries[0]!.delivery!.pendingPush = { previousHead: '', head: delivery.binding.head };
+        await save();
+      }), /implementation-entry-conflict/);
+      const pending = (await store.inspect()).find((value) => value.id === entry.id)!;
+      assert.ok(pending.delivery?.pendingPush);
+      const expected = retirementDeliveryEffects(pending.delivery, intake);
+      const retained: typeof expected = [];
+      await retire(async (effects) => { retained.push(...effects); });
+      assert.deepEqual(retained, expected);
+      assert.ok(retained[0]?.creationAttempted && retained[0]?.pendingPush);
+      // A late publisher cannot recreate the retired entry when its response arrives.
+      await assert.rejects(save(), /implementation-entry-conflict/);
+    }, { id: entry.id });
     assert.deepEqual(await agent.readDirectEntries(store.scope, 'native-retirement'), [retirement]);
     await store.exclusive(async (entries) => {
       assert.deepEqual(entries, [unrelated]);

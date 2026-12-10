@@ -1149,6 +1149,20 @@ class SqliteAgentStore extends SqliteDatabase {
     return rows.directEntries.map(directValue);
   }
 
+  removeImplementationEntries(scope: string, repositoryId: string, subjectId: string, expected: DirectEntry[]) {
+    return this.use(false, (db) => db.transaction((tx) => {
+      assertPrivateStateLocksHeld();
+      const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, 'implementation'),
+        eq(directEntries.repositoryId, repositoryId), eq(directEntries.subjectId, subjectId));
+      const rows = tx.select().from(directEntries).where(key).all();
+      const observed = new Map(expected.map((entry) => ['id' in entry ? entry.id : undefined, entry]));
+      if (rows.length !== expected.length ||
+          rows.some((row) => !isDeepStrictEqual(directValue(row), observed.get(row.id))))
+        throw new Error('implementation-entry-conflict');
+      tx.delete(directEntries).where(key).run();
+    }, { behavior: 'immediate' }));
+  }
+
   saveDirectEntries(
     scope: string,
     kind: AgentRows['directEntries']['kind'],

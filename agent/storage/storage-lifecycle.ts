@@ -72,6 +72,7 @@ export interface SessionStorage {
     checkSelection: boolean,
   ): Promise<void>;
   readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectEntry[]>;
+  removeImplementationEntries(scope: string, repositoryId: string, subjectId: string, expected: DirectEntry[]): Promise<void>;
   saveDirectEntries(
     scope: string,
     kind: DirectRow['kind'],
