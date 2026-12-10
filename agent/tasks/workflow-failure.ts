@@ -13,6 +13,8 @@ type FailureStep =
   | 'dispatch'
   | 'review-lifecycle'
   | 'retirement-effect-checkpoint'
+  | 'dispatch-scope'
+  | 'task-validation'
   | 'session-validation'
   | 'input-verification'
   | 'decision-persistence'

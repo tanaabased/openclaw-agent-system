@@ -89,7 +89,7 @@ import {
   IssueSessionMismatchError,
   type DispatchCaller,
 } from '../../openclaw-session-create.ts';
-import workflowFailure from '../workflow-failure.ts';
+import workflowFailure, { workflowFailureStep } from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
 export { openClawDispatchFailureCode } from './openclaw-dispatch-context.ts';
@@ -299,10 +299,12 @@ export default class OpenClawDispatch {
     }
     if (isNativeContextRequest('dispatch', input)) {
       assertNativeContextInput(input);
-      const current = await this.scope(manifest, workspace);
-      const owners = (await current.journal.read()).records.filter(
-        (record) => record.threadId === caller.sessionKey,
+      const current = await workflowFailureStep('dispatch-scope', () =>
+        this.scope(manifest, workspace),
       );
+      const owners = (
+        await workflowFailureStep('task-validation', () => current.journal.read())
+      ).records.filter((record) => record.threadId === caller.sessionKey);
       if (owners.length > 1) throw new Error('native-context-owner-ambiguous');
       const owner = owners[0];
       if (!owner && input.action === 'feedback' && input.operation === 'reconcile') {
@@ -425,7 +427,9 @@ export default class OpenClawDispatch {
                 ...(input.target ? { target: input.target } : {}),
               }
             : { action: 'implementation-context', id: input.id };
-        return implementationMaterial(response, request, input.material);
+        return workflowFailureStep('implementation-material', () =>
+          implementationMaterial(response, request, input.material),
+        );
       }
     }
     if (
@@ -732,7 +736,9 @@ export default class OpenClawDispatch {
       input.action === 'delivery';
     const feedbackChild = input.action === 'feedback' && input.operation !== 'reconcile';
     const childAction = input.action === 'context' || workAction || feedbackChild;
-    let current = await this.scope(manifest, workspace);
+    let current = await workflowFailureStep('dispatch-scope', () =>
+      this.scope(manifest, workspace),
+    );
     const retained =
       'id' in input
         ? (await current.journal.read()).records.find((record) => record.id === input.id)
@@ -1051,19 +1057,21 @@ export default class OpenClawDispatch {
             !nativeTurnFor(record, 'assessment'))
         )
           throw new Error('dispatch-assessment-caller-mismatch');
-        const verified = await this.validate(
-          manifest,
-          workspace,
-          record,
-          workAction,
-          false,
-          undefined,
-          authority.signal
-            ? AbortSignal.any([authority.signal, transactionSignal])
-            : transactionSignal,
-          !(
-            input.action === 'delivery' &&
-            ['link', 'compose', 'candidate', 'announce'].includes(input.operation)
+        const verified = await workflowFailureStep('task-validation', () =>
+          this.validate(
+            manifest,
+            workspace,
+            record,
+            workAction,
+            false,
+            undefined,
+            authority.signal
+              ? AbortSignal.any([authority.signal, transactionSignal])
+              : transactionSignal,
+            !(
+              input.action === 'delivery' &&
+              ['link', 'compose', 'candidate', 'announce'].includes(input.operation)
+            ),
           ),
         );
         if (childAction) return this.issue.run(input, record, tx, verified, operator);
