@@ -983,7 +983,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     );
   }
   async reset(generation: string): Promise<void> {
-    await this.exclusive(async (state, save) => {
+    const expected = (await this.read()).resetGeneration;
+    await this.checkpoint(expected, (state) => {
       if (state.resetGeneration === generation) return;
       const pickup = resetIssuePickup(state.issuePickup, state.records);
       const version = state.version;
@@ -995,7 +996,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         records: [],
         ...(pickup ? { issuePickup: pickup } : {}),
       });
-      await save();
-    }, true, 'dispatch-reset');
+    });
   }
 }

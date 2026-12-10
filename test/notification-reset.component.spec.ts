@@ -309,6 +309,17 @@ describe('agent/notification reset recovery', () => {
     assert.ok(!('request' in retry));
   });
 
+  it('should reset while a prior dispatch writer holds the lock and reject its stale save', async () => {
+    const journal = new CodexDispatchStore(scope, sqliteDispatchPersistence(sqlite.agent, scope));
+    const resetter = new CodexDispatchStore(scope, sqliteDispatchPersistence(sqlite.agent, scope));
+    await journal.exclusive(async (state, save) => {
+      await resetter.reset('replacement');
+      state.resetGeneration = 'stale';
+      await assert.rejects(save(), { message: 'notification-reset-stale-operation' });
+    });
+    assert.equal((await journal.read()).resetGeneration, 'replacement');
+  });
+
   it('should atomically keep the latest pickup evidence and retain it when clear is replayed', async () => {
     const f = selectionFixture();
     await f.run({ selection: await f.select() });
