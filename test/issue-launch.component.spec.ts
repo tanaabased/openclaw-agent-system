@@ -113,6 +113,36 @@ describe('agent/issue-launch', () => {
     });
 
   for (const runtime of ['codex', 'openclaw'] as const) {
+    it(`admits a different issue during ${runtime} retained destination verification`, async () => {
+      context.binding.runtime = runtime;
+      await launch();
+      await journal.exclusive(async (state, save) => {
+        state.records[0]!.threadId = 'existing-thread';
+        await save();
+      });
+      const other = { ...fixture.item, number: 4, nodeId: 'I_other', databaseId: 44 };
+      const original = fixture.client.getItem;
+      fixture.client.getItem = async (...args) =>
+        args[2] === 4 ? other : original(...args);
+      let replace = false;
+      const verify = () => issueLaunch({
+        action: { action: 'launch', operation: 'context', target: 'owner/repo#3' },
+        context, journal, scope: journal.scope, intakeStore: store, client: client(),
+        create: (record) => record,
+        verifyExisting: async () => {
+          if (replace) await journal.exclusive(async (state, save) => {
+            state.records[0]!.threadId = 'replacement-thread';
+            await save();
+          });
+          else assert.equal((await launch('owner/repo#4')).status, 'routing-required');
+        },
+      });
+      assert.equal((await verify()).status, 'existing');
+      replace = true;
+      await assert.rejects(verify(), /launch-owner-changed/);
+      assert.equal((await journal.read()).records.length, 2);
+    });
+
     it(`should assign and consume one ${runtime} event before setup, retaining other assignees`, async () => {
       context.binding.runtime = runtime;
       const other = { login: 'other', nodeId: 'U_other', type: 'User' };

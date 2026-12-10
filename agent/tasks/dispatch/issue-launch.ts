@@ -159,7 +159,7 @@ export default async function issueLaunch<
     for (const branch of [adopted.branch, adopted.base])
       await context.git(context.binding.workspace, ['check-ref-format', `refs/heads/${branch}`]);
   await context.assertCurrent();
-  return journal.exclusive(async (state, save) => {
+  const admitted = await journal.exclusive(async (state, save) => {
     const manual: OperatorIssue = {
       version: 1,
       id: automationHash([
@@ -269,9 +269,12 @@ export default async function issueLaunch<
       if ('project' in record) delete record.project;
     }
     if (record?.threadId) {
-      await input.verifyExisting(record);
-      await context.assertCurrent();
-      return {
+      const retained = record;
+      const related = (records: R[]) => records.filter((entry) =>
+        entry.issueKey === key || entry.threadId === context.binding.session ||
+        (pullRequest && entry.delivery?.pullRequest?.pullRequestNodeId === item.nodeId));
+      const expected = automationHash(related(state.records));
+      const existing = {
         status: 'existing' as const,
         id: record.id,
         destination: record.threadId,
@@ -280,6 +283,15 @@ export default async function issueLaunch<
         pending: launchPending(record),
         instruction:
           'Reuse this managed issue destination and its current stage. Do not create another session or repeat completed setup. If creation or assessment dispatch is pending, call launch reconcile with this target from the original launching conversation.',
+      };
+      return async () => {
+        await input.verifyExisting(retained);
+        await context.assertCurrent();
+        const fresh = await journal.read();
+        if (fresh.resetGeneration !== state.resetGeneration ||
+            automationHash(related(fresh.records)) !== expected)
+          throw new Error('launch-owner-changed');
+        return existing;
       };
     }
     if (
@@ -385,4 +397,5 @@ export default async function issueLaunch<
         issueChatTitleGuidance,
     };
   }, true, 'issue-launch');
+  return typeof admitted === 'function' ? admitted() : admitted;
 }
