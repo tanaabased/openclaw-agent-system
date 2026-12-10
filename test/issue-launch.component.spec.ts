@@ -198,6 +198,54 @@ describe('agent/issue-launch', () => {
       assert.ok((await store.read())?.observedAssignments?.[0]?.consumedBy);
     });
 
+    it(`recovers the exact ${runtime} assignment after an overlapping launch and lost response`, async () => {
+      context.binding.runtime = runtime;
+      fixture.item.assignees = [];
+      const other = { ...fixture.item, number: 4, nodeId: 'I_other', databaseId: 44 };
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const enteredB = Promise.withResolvers<void>();
+      const original = fixture.client.getItem;
+      fixture.client.getItem = async (...args) => {
+        if (args[2] !== 4) return original(...args);
+        return other;
+      };
+      const originalExclusive = journal.exclusive.bind(journal);
+      let admissions = 0;
+      journal.exclusive = (...args) => {
+        if (++admissions === 2) enteredB.resolve();
+        return originalExclusive(...args);
+      };
+      const writes: number[] = [];
+      fixture.client.assignProjectIssue = async (_owner, _repo, number) => {
+        writes.push(number);
+        if (number === 4) return;
+        fixture.item.assignees = [fixture.client.identity];
+        reached.resolve();
+        await release.promise;
+        throw new Error('response-lost');
+      };
+      const a = launch();
+      await reached.promise;
+      const b = launch('owner/repo#4');
+      try {
+        await enteredB.promise;
+        // B reached the same admission boundary. Whether it waits is a performance
+        // property; the contract is that A's lost response never repeats its write.
+      } finally {
+        release.resolve();
+        await Promise.allSettled([a, b]);
+      }
+      const first = await a;
+      assert.ok('id' in first);
+      assert.equal((await b).status, 'routing-required');
+      const retry = await launch();
+      assert.ok('id' in retry && retry.id === first.id);
+      assert.deepEqual(writes, [3, 4]);
+      const event = (await store.read())?.observedAssignments?.find(entry => entry.consumedBy === first.id);
+      assert.equal(event?.assignment.nodeId, fixture.events[0]!.nodeId);
+    });
+
     it(`should use configured ${runtime} claims without making placement a launch gate`, async () => {
       context.binding.runtime = runtime;
       context.manifest.github = {
