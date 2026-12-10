@@ -4,6 +4,7 @@ import { GitHubWorkEventClientError } from '../../../channels/github/provider/wo
 import { GitHubAccountClientError } from '../../../core/github-account-client.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
+import discoveryCheckpoint from '../../discovery-checkpoint.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../../discovery-budget.ts';
 import feedbackDiscoveryOwner from './feedback-discovery-owner.ts';
 import feedbackOwnPublications from './feedback-own-publications.ts';
@@ -35,13 +36,7 @@ export async function saveFeedbackCheckpoint(
   assertCurrent?: () => Promise<void>,
   signal?: AbortSignal,
 ) {
-  await assertCurrent?.();
-  await journal.checkpoint(scan.resetGeneration, (state) => {
-    const owner = state.records.find((record) => record.id === scan.id);
-    if (!owner || feedbackDiscoveryOwner(owner) !== scan.before)
-      throw new Error('discovery-checkpoint-changed');
-    owner.feedback = structuredClone(scan.feedback);
-  }, signal);
+  return discoveryCheckpoint(journal, scan, assertCurrent, signal);
 }
 
 export function openClawFeedbackRecords(state: OpenClawDispatchState) {

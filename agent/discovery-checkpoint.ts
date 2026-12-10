@@ -1,29 +1,23 @@
 import feedbackDiscoveryOwner from './tasks/feedback/feedback-discovery-owner.ts';
 
-/** compare-and-save each observation without replacing concurrently advanced workflow state. */
-export default async function discoveryCheckpoint<R extends { id: string; feedback?: F }, F>(
+/** Apply a scan only to its original owner in the same reset generation. */
+export default async function discoveryCheckpoint<R extends { id: string; feedback?: unknown }>(
   store: {
-    exclusive<T>(
-      run: (state: { records: R[] }, save: () => Promise<void>) => Promise<T>,
-      waitForLock?: boolean,
-      operation?: 'delivery-checkpoint',
+    checkpoint<T>(
+      generation: string | undefined,
+      change: (state: { records: R[] }) => T,
       signal?: AbortSignal,
     ): Promise<T>;
   },
-  scan: { id: string; before: string; feedback: F },
+  scan: { id: string; before: string; feedback: NonNullable<R['feedback']>; resetGeneration: string | undefined },
   assertCurrent?: () => Promise<void>,
-  waitForLock = true,
+  signal?: AbortSignal,
 ) {
-  await store.exclusive(
-    async (state, save) => {
-      await assertCurrent?.();
-      const record = state.records.find((entry) => entry.id === scan.id);
-      if (!record || feedbackDiscoveryOwner(record) !== scan.before)
-        throw new Error('discovery-checkpoint-changed');
-      record.feedback = structuredClone(scan.feedback);
-      await save();
-    },
-    waitForLock,
-    'delivery-checkpoint',
-  );
+  await assertCurrent?.();
+  await store.checkpoint(scan.resetGeneration, (state) => {
+    const record = state.records.find((entry) => entry.id === scan.id);
+    if (!record || feedbackDiscoveryOwner(record) !== scan.before)
+      throw new Error('discovery-checkpoint-changed');
+    record.feedback = structuredClone(scan.feedback);
+  }, signal);
 }
