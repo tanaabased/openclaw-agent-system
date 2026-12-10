@@ -196,7 +196,21 @@ describe('agent/tasks/review native first review', () => {
       ]);
       // Fail immediately if discovery holds the real per-agent dispatch lock.
       await journal.exclusive(
-        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        async (state, save) => {
+          await acceptCodexIntakeOccurrence(state, assignment, async () => {}, save);
+          resume.resolve();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              scan,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('review admission waited for assignment lock')), 2000);
+              }),
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+        },
         false,
         'occurrence-registration',
       );

@@ -160,11 +160,9 @@ export default async function codexReview(
     )
       throw new Error('review-policy-changed');
   };
-  const retain = async (
+  const retain = (
     admission: ReturnType<typeof admitReview>,
     state: DispatchState,
-    save: () => Promise<void>,
-    signal: AbortSignal,
     scanOwners?: Map<string, string>,
   ) => {
     if (state.records.some((entry) => entry.id === admission.id)) return false;
@@ -174,7 +172,6 @@ export default async function codexReview(
     );
     if (existing?.request) return false;
     if (scanOwners && existing?.id !== scanOwners.get(key)) throw new Error('review-owner-changed');
-    await fresh(signal);
     if (existing) existing.supersededBy = admission.id;
     state.records.push({
       id: admission.id,
@@ -184,8 +181,6 @@ export default async function codexReview(
       createdAt: admission.admittedAt,
       manifestDigest: current.digest,
     });
-    await save();
-    scanOwners?.set(key, admission.id);
     return true;
   };
   try {
@@ -220,11 +215,11 @@ export default async function codexReview(
         await activation.baseline(client.identity.login),
         signal,
         async (admission) => {
-          await journal.exclusive(async (state, save, commitSignal) => {
-            if (state.resetGeneration !== resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            if (await retain(admission, state, save, commitSignal, owners)) admitted++;
-          });
+          await fresh(signal);
+          if (await journal.checkpoint(resetGeneration, (state) => retain(admission, state, owners), signal)) {
+            owners.set(reviewKey(admission), admission.id);
+            admitted++;
+          }
         },
       );
       if (scan.status === 'failed') {
@@ -318,8 +313,10 @@ export default async function codexReview(
           now,
         });
         if (input.overrides) admission.selections = input.overrides;
-        if (!selected[0]) await retain(admission, state, save, signal);
-        else if (
+        if (!selected[0]) {
+          await fresh(signal);
+          if (retain(admission, state)) await save();
+        } else if (
           input.overrides &&
           automationHash(selected[0].reviewAdmission!.selections) !==
             automationHash(input.overrides)
