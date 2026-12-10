@@ -575,6 +575,8 @@ export default class OpenClawDispatchCoordinator {
         caller,
       });
     }
+    // Compare activity against committed turn progress, not our own pending completion.
+    await save();
     // Both workflows share the slot limit. Observing activity does not advance a task.
     const observations = new Map<string, { record: OpenClawDispatchRecord; inactive: boolean }>();
     for (const record of state.records.filter(
