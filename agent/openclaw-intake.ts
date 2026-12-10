@@ -112,7 +112,7 @@ export default class OpenClawIntake {
         authority = { enrollment: retained.enrollment, receipts: [] };
       }
       const journal = dispatch(store.location.root);
-      return await journal.exclusive(async (state, save, signal) => {
+      return await journal.runPickup(input, async (state, save, signal) => {
         const readPolicy = async () => {
           const loaded = await this.dependencies.manifestService.loadForAgentId(
             manifest.agent.id,
@@ -196,7 +196,7 @@ export default class OpenClawIntake {
               ? result.instructions
               : 'Reproduce response unchanged as the whole final report. An empty response means no card. Report preparation does not prove visible delivery.',
         };
-      }, true, 'issue-pickup-run');
+      });
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
       throw new IssuePickupFailure(error, { debug: manifest.debug, scan: !input.selection });

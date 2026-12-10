@@ -281,6 +281,63 @@ describe('issue pickup selection through native journals', () => {
   }
 
   for (const runtime of ['openclaw', 'codex'] as const) {
+    it(`allows unrelated dispatch writes during ${runtime} pickup discovery`, async () => {
+      const f = await fixture(runtime);
+      const discover = f.client.discoverProject;
+      f.client.discoverProject = async (...args) => {
+        await f.journal.exclusive(async (state, save) => {
+          state.checked = { at: 9, digest: 'd'.repeat(64) };
+          await save();
+        }, false, 'assignment-next');
+        return discover(...args);
+      };
+      assert.equal((await f.pickup()).status, 'selection-required');
+      assert.equal((await f.journal.read()).checked?.at, 9);
+      assert.equal(f.effects.writes, 0);
+    });
+
+    it(`assigns only one of two eligible issues competing for the last ${runtime} slot`, async () => {
+      const f = await fixture(runtime);
+      const other = f.addRepository('other').items.values().next().value!;
+      await f.configure((config) => {
+        config.github['issue-pickup'].projects.push({ repository: 'owner/other', limit: 2 });
+        config.github['issue-pickup'].projects[0]!.limit = 2;
+      });
+      const preview = await f.pickup();
+      assert.ok('candidates' in preview && preview.candidates?.some((c) => c.nodeId === other.nodeId));
+      const results = await Promise.allSettled([f.item, other].map(({ nodeId }) =>
+        f.pickup({ selection: { issueNodeId: nodeId, rationale: 'ready' } }),
+      ));
+      assert.equal(results.filter((r) => r.status === 'fulfilled' && r.value.status === 'assigned').length, 1);
+      assert.equal(f.effects.writes, 1);
+    });
+
+    it(`preserves the last-slot assignment when an older ${runtime} pickup search resumes`, async () => {
+      const f = await fixture(runtime);
+      const discover = f.client.discoverProject;
+      f.client.discoverProject = async (...args) => {
+        f.client.discoverProject = discover;
+        f.tick.id = 'competing-pickup';
+        assert.equal((await f.pickup({ selection: await f.select() })).status, 'assigned');
+        return discover(...args);
+      };
+      await assert.rejects(f.pickup(), /private-state-snapshot-conflict/);
+      assert.equal(f.effects.writes, 1);
+      assert.equal((await f.journal.read()).issuePickup?.operations[0]?.receipt?.issueNodeId, f.item.nodeId);
+    });
+
+    it(`does not restore stale ${runtime} pickup candidates after a reset during discovery`, async () => {
+      const f = await fixture(runtime);
+      const discover = f.client.discoverProject;
+      f.client.discoverProject = async (...args) => {
+        await f.journal.reset('during-discovery');
+        return discover(...args);
+      };
+      await assert.rejects(f.pickup(), /notification-reset-stale-operation/);
+      assert.ok(!(await f.journal.read()).issuePickup?.operations.length);
+      assert.equal(f.effects.writes, 0);
+    });
+
     it(`allows unrelated dispatch writes during ${runtime} pickup preparation`, async () => {
       const f = await fixture(runtime);
       const get = f.client.getMilestone!;

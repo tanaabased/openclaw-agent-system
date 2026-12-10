@@ -909,6 +909,26 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       signal,
     );
   }
+  async runPickup<T>(
+    input: { selection?: unknown; cancel?: string },
+    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const locked = () => this.exclusive(run, true, 'issue-pickup-run');
+    if (input.selection !== undefined || input.cancel !== undefined) return locked();
+    return this.transaction(
+      (state, save, signal) =>
+        state.issuePickup?.operations.some((op) => op.attemptedAt !== undefined && !op.receipt)
+          ? locked()
+          : run(state, save, signal),
+      {
+        reconcile: (before, _proposed, current) => {
+          // Discovery must not merge its candidates over another occurrence or assignment.
+          if (!isDeepStrictEqual(before.issuePickup, current.issuePickup))
+            throw new Error(stateSnapshotConflictCode);
+        },
+      },
+    );
+  }
   /** Check the current journal under its lock before accepting new effects. */
   async reconcile(signal?: AbortSignal) {
     await this.exclusive(async () => {}, true, 'dispatch-reconcile', signal);
