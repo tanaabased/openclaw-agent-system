@@ -167,6 +167,23 @@ describe('agent/codex task-handoff', () => {
     assert.equal((await fixtureState.report()).status, 'continue');
   });
 
+  it('allows dispatch to proceed during the report occurrence lookup without reviving a reset run', async () => {
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const native = fixtureState.deps.native!;
+    const occurrence = native.occurrence;
+    native.occurrence = async (...args) => {
+      const observed = await occurrence(...args);
+      await journal.exclusive(async (state, save) => {
+        state.checked = { at: 1, digest: 'a'.repeat(64) };
+        await save();
+      }, false);
+      await journal.reset('during-report');
+      return observed;
+    };
+    await assert.rejects(fixtureState.report(), /notification-reset-stale-operation/);
+    assert.equal((await journal.read()).run, undefined);
+  });
+
   it('should retain cards and require continuation after an early report', async () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
