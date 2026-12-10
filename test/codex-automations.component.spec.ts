@@ -3,6 +3,7 @@ import {
   readCodexAutomationSnapshot,
   type CodexAutomationDependencies,
 } from '../agent/automations/codex-automation-snapshot.ts';
+import { withRegistrationThread } from '../agent/storage/automation-backend.ts';
 import { scheduleHeader, scheduleHeaderRow } from '../agent/storage/automation-rows.ts';
 import type { AgentRows } from '../agent/storage/workflow-records.ts';
 import { codexInstanceStore } from '../agent/tasks/dispatch/codex-assignment-claims.ts';
@@ -2497,10 +2498,13 @@ describe('agent/codex-automations', () => {
     );
   });
 
-  it('should cancel a failed native write only while its original saved state remains unchanged', async () => {
+  it('should cancel a failed native write under an unrelated binding lease', async () => {
     const plan = await inspect();
     await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
-    await cancelCodexAutomation(pluginData, plan.digest, deps());
+    const selected = await readCodexAutomationSnapshot(pluginData, deps());
+    await withRegistrationThread(selected.agentStorage, selected.scope, () =>
+      cancelCodexAutomation(pluginData, plan.digest, deps()),
+    );
     assert.equal((await inspect()).status, 'requires-native-app-sync');
   });
 

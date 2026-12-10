@@ -1154,28 +1154,26 @@ export async function cancelCodexAutomation(
   digest: string,
   dependencies: CodexAutomationDependencies = {},
 ) {
-  const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
-    const selected = await snapshot(pluginData, dependencies);
-    const pending = selected.ledger.pending;
-    if (selected.scope !== initial.scope || !pending || pending.digest !== digest) {
-      throw new CodexAutomationError('automation-cancel-recovery-required');
-    }
-    const recovering =
-      pending.action.mode === 'create' &&
-      selected.ledger.records.some(({ id }) => id === pending.action.manifestId);
-    const saved = await readCodexAutomations(
-      selected.codexHome,
-      recovering || pending.action.mode === 'delete' ? { requireComplete: true } : undefined,
-    );
-    const before = pending.targetBefore;
-    const unchanged = before
-      ? automationHash(pendingTargets(saved, selected.scope, pending.action)) === before.hash &&
-        (pending.action.mode !== 'create' ||
-          saved.every((item) => before.nativeIds.includes(item.id)))
-      : automationHash(saved) === pending.beforeHash;
-    if (!unchanged) throw new CodexAutomationError('automation-cancel-recovery-required');
-    await selected.writeLedger({ ...selected.ledger, pending: undefined });
-    return { status: 'cancelled', digest };
-  });
+  // No conversation handoff: compare the original pending receipt at SQLite commit.
+  const selected = await snapshot(pluginData, dependencies);
+  const pending = selected.ledger.pending;
+  if (!pending || pending.digest !== digest) {
+    throw new CodexAutomationError('automation-cancel-recovery-required');
+  }
+  const recovering =
+    pending.action.mode === 'create' &&
+    selected.ledger.records.some(({ id }) => id === pending.action.manifestId);
+  const saved = await readCodexAutomations(
+    selected.codexHome,
+    recovering || pending.action.mode === 'delete' ? { requireComplete: true } : undefined,
+  );
+  const before = pending.targetBefore;
+  const unchanged = before
+    ? automationHash(pendingTargets(saved, selected.scope, pending.action)) === before.hash &&
+      (pending.action.mode !== 'create' ||
+        saved.every((item) => before.nativeIds.includes(item.id)))
+    : automationHash(saved) === pending.beforeHash;
+  if (!unchanged) throw new CodexAutomationError('automation-cancel-recovery-required');
+  await selected.writeLedger({ ...selected.ledger, pending: undefined });
+  return { status: 'cancelled', digest };
 }
