@@ -478,6 +478,27 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(records[0]?.reviewPublication?.receipt?.databaseId, 81);
   });
 
+  it('lets unrelated dispatch finish during review context but refuses a replaced owner', async () => {
+    await start();
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const native = deps.native!;
+    const find = native.find;
+    let replace = false;
+    native.find = async (...args) => {
+      const observed = await find(...args);
+      await journal.exclusive(async (state, save) => {
+        if (replace) state.records[0]!.threadId = 'replacement-thread';
+        else state.checked = { at: 1, digest: 'a'.repeat(64) };
+        await save();
+      }, false);
+      return observed;
+    };
+    assert.equal((await call('context', {}, 'issue-thread')).status, 'verified');
+    replace = true;
+    await assert.rejects(call('context', {}, 'issue-thread'), /review-owner-changed/);
+    assert.equal(writes, 0);
+  });
+
   it('should approve the reviewed revision after CI reruns successfully', async () => {
     await start();
     const thread = 'issue-thread';

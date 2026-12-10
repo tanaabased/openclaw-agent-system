@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import {
   reviewIntake,
@@ -183,7 +184,40 @@ export default async function codexReview(
     });
     return true;
   };
+  const ownerPath = (owner: NonNullable<Awaited<ReturnType<typeof selectCodexTaskOwner>>>) => {
+    const { record, native } = owner;
+    return record.project
+      ? verifyDispatchWorktree(record.project, native.cwd,
+          `${record.reviewAdmission!.repository.owner.login}/${record.reviewAdmission!.repository.name}`, deps.git)
+      : undefined;
+  };
   try {
+    if (input.operation === 'context') {
+      return await journal.transaction(async (state, _save, signal) => {
+        const possibleOwners = (snapshot: DispatchState) => {
+          const active = snapshot.records.filter((r) => !r.reset && !r.supersededBy);
+          const bound = active.filter((r) => r.threadId === caller);
+          return bound.length ? bound : active.filter((r) => !r.threadId && r.request);
+        };
+        const candidates = possibleOwners(state);
+        const owner = await selectCodexTaskOwner(candidates, caller, native.find);
+        if (!owner?.record.reviewAdmission) throw new Error('review-native-owner-required');
+        await connect(signal);
+        const path = await ownerPath(owner);
+        const context = await reviewContext({
+          record: { ...owner.record, worktree: path },
+          manifest: current.manifest,
+          workspace: current.workspace,
+          resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
+        });
+        await fresh(signal);
+        const latest = await journal.read();
+        if (latest.resetGeneration !== state.resetGeneration ||
+            !isDeepStrictEqual(candidates, possibleOwners(latest)))
+          throw new Error('review-owner-changed');
+        return context;
+      });
+    }
     if (input.operation === 'scan') {
       const now = Date.now();
       const { occurrence, activation, resetGeneration, owners } = await journal.observeIntake(
@@ -258,7 +292,7 @@ export default async function codexReview(
         : [];
       if (selected.length > 1) throw new Error('review-target-ambiguous');
       const currentOwner =
-        ['context', 'publish', 'reconcile'].includes(input.operation) && !input.target
+        ['publish', 'reconcile'].includes(input.operation) && !input.target
           ? await selectCodexTaskOwner(state.records, caller, native.find)
           : undefined;
       if (currentOwner && !currentOwner.record.reviewAdmission)
@@ -334,24 +368,10 @@ export default async function codexReview(
           throw new Error('review-owner-selectors-forbidden');
         const owned = currentOwner.record;
         if (!owned.request) throw new Error('review-native-creation-unverified');
-        const path = owned.project
-          ? await verifyDispatchWorktree(
-              owned.project,
-              currentOwner.native.cwd,
-              `${owned.reviewAdmission!.repository.owner.login}/${owned.reviewAdmission!.repository.name}`,
-              deps.git,
-            )
-          : undefined;
-        if (input.operation === 'context')
-          return reviewContext({
-            record: { ...owned, worktree: path },
-            manifest: current.manifest,
-            workspace: current.workspace,
-            resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
-          });
+        await ownerPath(currentOwner);
         return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
       }
-      if (input.operation === 'context' || input.operation === 'publish')
+      if (input.operation === 'publish')
         throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
         if (!record || !operatorInput) throw new Error('review-operator-target-required');
