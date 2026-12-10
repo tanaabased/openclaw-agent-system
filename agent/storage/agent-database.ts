@@ -54,7 +54,11 @@ import {
 } from './dispatch-backend.ts';
 import { reconcilePickupState } from '../issue-pickup-reconcile.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
-import { DispatchSnapshotConflict } from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
+import {
+  DispatchSnapshotConflict,
+  rememberWriters,
+  priorWriters,
+} from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
 import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
 import { constants } from 'node:fs';
@@ -620,7 +624,13 @@ function readDispatch(tx: Transaction, scope: string) {
     .all();
   if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
     throw new Error('dispatch-state-invalid');
-  return header && { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) };
+  return (
+    header &&
+    rememberWriters(
+      { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) },
+      header.writers,
+    )
+  );
 }
 
 function readIntake(tx: Transaction, scope: string) {
@@ -826,7 +836,10 @@ class SqliteAgentStore extends SqliteDatabase {
             releaseInstallationCheckout(db.$client, path, this.agentId, owner, 'remove');
             tx.delete(claims).where(exact).run();
           }
-          tx.update(dispatchRecords).set(dispatchRecordRow(record)).where(key).run();
+          tx.update(dispatchRecords)
+            .set(dispatchRecordRow(record, dispatchRecordValue(row)))
+            .where(key)
+            .run();
           return 'settled' as const;
         },
         { behavior: 'immediate' },
@@ -1080,7 +1093,7 @@ class SqliteAgentStore extends SqliteDatabase {
               header.issuePickup = issuePickup;
               assertDispatchStorage({ ...header, records }, false);
               tx.update(dispatchState)
-                .set(dispatchStateRow(header))
+                .set(dispatchStateRow(header, current))
                 .where(eq(dispatchState.scope, scope))
                 .run();
             }
@@ -1633,6 +1646,7 @@ class SqliteAgentStore extends SqliteDatabase {
           if (current.resetGeneration !== checkpoint.resetGeneration)
             throw new Error('notification-reset-stale-operation');
           if (current.discoveryRevision !== checkpoint.revision) return current.discoveryProgress;
+          const original = rememberWriters({ ...current }, priorWriters(current));
           current.discoveryRevision = (current.discoveryRevision ?? 0) + 1;
           current.discoveryCheckedAt = Date.now();
           current.discoveryTimings = checkpoint.timings;
@@ -1648,7 +1662,7 @@ class SqliteAgentStore extends SqliteDatabase {
           assertDispatchStorage(current, false);
           const { records, ...header } = current;
           void records; // Records are persisted separately from the dispatch header.
-          const row = { scope, ...dispatchStateRow(header) };
+          const row = { scope, ...dispatchStateRow(header, original) };
           tx.insert(dispatchState)
             .values(row)
             .onConflictDoUpdate({ target: dispatchState.scope, set: row })
@@ -1708,9 +1722,14 @@ class SqliteAgentStore extends SqliteDatabase {
               current.records.map((entry) => (entry.id === record.id ? record : entry)),
               before,
             );
+            const original = tx
+              .select()
+              .from(dispatchRecords)
+              .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
+              .get();
             const written = tx
               .update(dispatchRecords)
-              .set(dispatchRecordRow(record))
+              .set(dispatchRecordRow(record, original && dispatchRecordValue(original)))
               .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
               .run();
             if (written.changes !== 1) throw new Error(stateSnapshotConflictCode);
@@ -1738,7 +1757,8 @@ class SqliteAgentStore extends SqliteDatabase {
               .get()
           )
             throw new Error('notification-reset-in-progress');
-          const { records, ...state } = readDispatch(tx, scope) ?? {
+          const original = readDispatch(tx, scope);
+          const { records, ...state } = original ?? {
             version: 4 as const,
             scope: expected.scope,
             resetGeneration: 'initial',
@@ -1754,7 +1774,7 @@ class SqliteAgentStore extends SqliteDatabase {
             throw new Error('dispatch-occurrence-mismatch');
           const next = { ...state, openclawOccurrence: occurrence };
           assertDispatchStorage({ ...next, records }, false);
-          const row = { scope, ...dispatchStateRow(next) };
+          const row = { scope, ...dispatchStateRow(next, original) };
           tx.insert(dispatchState)
             .values(row)
             .onConflictDoUpdate({ target: dispatchState.scope, set: row })
@@ -1818,7 +1838,16 @@ class SqliteAgentStore extends SqliteDatabase {
             const pendingPublications =
               current.retirementEffects?.filter((effect) => effect.publicationAttempt) ?? [];
             const before = custodyInputs(current.records);
-            const { state, result } = change(current);
+            const headerBefore = rememberWriters({ ...current }, priorWriters(current));
+            const changed = (() => {
+              try {
+                return change(current);
+              } catch (error) {
+                if (error instanceof DispatchSnapshotConflict) error.attribute(current);
+                throw error;
+              }
+            })();
+            const { state, result } = changed;
             if (!state) return { result };
             const { records, ...value } = state;
             if (state.resetGeneration === current.resetGeneration) {
@@ -1833,11 +1862,17 @@ class SqliteAgentStore extends SqliteDatabase {
               }
             }
             assertCheckoutCustody(db.$client, this.agentId, tx, scope, records, before);
-            const row = { scope, ...dispatchStateRow(value) };
+            const row = { scope, ...dispatchStateRow(value, headerBefore) };
             tx.insert(dispatchState)
               .values(row)
               .onConflictDoUpdate({ target: dispatchState.scope, set: row })
               .run();
+            const stored = tx
+              .select()
+              .from(dispatchRecords)
+              .where(eq(dispatchRecords.scope, scope))
+              .all();
+            const previous = new Map(stored.map((row) => [row.id, row]));
             saveOrderedRows(
               tx,
               dispatchRecords,
@@ -1846,8 +1881,14 @@ class SqliteAgentStore extends SqliteDatabase {
                 scope,
                 id: record.id,
                 position,
-                ...dispatchRecordRow(record),
+                ...dispatchRecordRow(
+                  record,
+                  previous.has(record.id)
+                    ? dispatchRecordValue(previous.get(record.id)!)
+                    : undefined,
+                ),
               })),
+              stored,
             );
             return { result };
           },

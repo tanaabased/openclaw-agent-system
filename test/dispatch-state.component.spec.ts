@@ -10,6 +10,7 @@ import { checkpointOpenClawDispatchFailure } from '../agent/tasks/dispatch/openc
 import codexCapacity from '../agent/tasks/dispatch/codex-capacity.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
+import { withDispatchInvocation } from '../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
 import { withDispatchTask } from '../agent/tasks/dispatch/dispatch-task-scope.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -233,19 +234,30 @@ describe('agent/shared dispatch state', () => {
     await seedState(worker, { ...(await worker.read()), records: [task] });
     await worker.transaction(async (state, save) => {
       state.records[0]!.blocker = 'stale checkpoint';
-      await peer.exclusive(async (latest, commit) => {
-        latest.records[0]!.retirement = {
-          reason: 'issue-closed',
-          at: 1,
-          intakeId: task.intakeId,
-          checkedAt: 1,
-          eligibleAt: 1,
-        };
-        await commit();
-      });
+      await withDispatchInvocation('dispatch:retire', 'run-a', 'call-a', () =>
+        peer.exclusive(async (latest, commit) => {
+          latest.records[0]!.retirement = {
+            reason: 'issue-closed',
+            at: 1,
+            intakeId: task.intakeId,
+            checkedAt: 1,
+            eligibleAt: 1,
+          };
+          await commit();
+        }),
+      );
+      // A later writer of an unrelated field must not be blamed for the retirement.
+      await withDispatchInvocation('dispatch:report', 'run-b', 'call-b', () =>
+        open().transaction(async (s, commit) => {
+          s.records[0]!.intakeReportedAt = 42;
+          await commit();
+        }),
+      );
       await assert.rejects(save(), {
         code: 'private-state-snapshot-conflict',
-        committedChanges: ['task:' + task.id.slice(0, 12) + ':retirement'],
+        committedChanges: [
+          'task:' + task.id.slice(0, 12) + ':retirement ← dispatch:retire run=run-a call=call-a',
+        ],
       });
     });
     const [record] = (await peer.read()).records;

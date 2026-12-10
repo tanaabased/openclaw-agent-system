@@ -123,6 +123,7 @@ export const intakeState = sqliteTable(
 export const dispatchRecords = sqliteTable(
   'dispatch_records',
   {
+    writers: text({ mode: 'json' }).$type<Record<string, string>>(),
     scope: text().notNull(),
     id: text().notNull(),
     position: integer().notNull().default(0),
@@ -156,6 +157,7 @@ export const publicationDestinations = sqliteTable('publication_destinations', {
 export const dispatchState = sqliteTable(
   'dispatch_state',
   {
+    writers: text({ mode: 'json' }).$type<Record<string, string>>(),
     scope: text().notNull(),
     data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     resetGeneration: text('reset_generation'),

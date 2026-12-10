@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 import { Value } from 'typebox/value';
+import { withDispatchInvocation } from '../../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
 import workflowNotice from '../../agent/workflow-notice.ts';
 import contextMaterialTransport from '../../agent/tasks/context/context-material-transport.ts';
 import { dispatchFailurePhase } from '../../agent/tasks/dispatch/dispatch-retry.ts';
@@ -258,39 +259,51 @@ export default function createDispatchTool(input: {
                 `code=dispatch-condition-failed ${JSON.stringify({ agent: context.agentId, scan: params.action, call: id, ...diagnostic })}`,
               );
             if (params.action === 'review' && params.operation === 'check')
-              result = await openClawConditionCheck(
-                async (budget) => {
-                  const binding = await budget.read('manifest-binding', () => loaded(context));
-                  return openClawReviewCheck(
-                    service.dependencies,
-                    binding.manifest,
-                    binding.scope.workspaceDir,
+              result = await withDispatchInvocation(
+                'dispatch:review:check',
+                context.runId ?? 'headless',
+                id,
+                () =>
+                  openClawConditionCheck(
+                    async (budget) => {
+                      const binding = await budget.read('manifest-binding', () => loaded(context));
+                      return openClawReviewCheck(
+                        service.dependencies,
+                        binding.manifest,
+                        binding.scope.workspaceDir,
+                        signal,
+                        budget,
+                      );
+                    },
                     signal,
-                    budget,
-                  );
-                },
-                signal,
-                undefined,
-                'Review requests',
-                logScan,
+                    undefined,
+                    'Review requests',
+                    logScan,
+                  ),
               );
             else if (params.action === 'check')
-              result = await openClawConditionCheck(
-                async (budget) => {
-                  const binding = await budget.read('manifest-binding', () => loaded(context));
-                  return service.check(
-                    binding.manifest,
-                    binding.scope.workspaceDir,
+              result = await withDispatchInvocation(
+                'dispatch:check',
+                context.runId ?? 'headless',
+                id,
+                () =>
+                  openClawConditionCheck(
+                    async (budget) => {
+                      const binding = await budget.read('manifest-binding', () => loaded(context));
+                      return service.check(
+                        binding.manifest,
+                        binding.scope.workspaceDir,
+                        signal,
+                        undefined,
+                        undefined,
+                        budget,
+                      );
+                    },
                     signal,
                     undefined,
-                    undefined,
-                    budget,
-                  );
-                },
-                signal,
-                undefined,
-                'Issue assignments',
-                logScan,
+                    'Issue assignments',
+                    logScan,
+                  ),
               );
             else {
               const binding = await loaded(context);
@@ -312,68 +325,72 @@ export default function createDispatchTool(input: {
               await assertSessionCurrent(who.sessionKey, who.sessionId);
               assertCurrent();
               const { operator, ...nativeCaller } = who;
-              result = await service
-                .runModel(
-                  binding.manifest,
-                  binding.scope.workspaceDir,
-                  nativeCaller,
-                  params,
-                  context.senderIsOwner === true && (params.action === 'retry' || operator),
-                  {
-                    signal,
-                    async assertCurrent() {
-                      assertCurrent();
-                      const fresh = await loaded(context);
-                      await assertSessionCurrent(who.sessionKey, who.sessionId);
-                      assertCurrent();
-                      if (
-                        fresh.manifest.agent.id !== binding.manifest.agent.id ||
-                        fresh.scope.workspaceDir !== binding.scope.workspaceDir
-                      )
-                        throw new Error('dispatch-workspace-binding-changed');
+              result = await withDispatchInvocation(
+                workflowFailureScope('openclaw', 'dispatch', params).operation,
+                who.runId,
+                id,
+                () =>
+                  service.runModel(
+                    binding.manifest,
+                    binding.scope.workspaceDir,
+                    nativeCaller,
+                    params,
+                    context.senderIsOwner === true && (params.action === 'retry' || operator),
+                    {
+                      signal,
+                      async assertCurrent() {
+                        assertCurrent();
+                        const fresh = await loaded(context);
+                        await assertSessionCurrent(who.sessionKey, who.sessionId);
+                        assertCurrent();
+                        if (
+                          fresh.manifest.agent.id !== binding.manifest.agent.id ||
+                          fresh.scope.workspaceDir !== binding.scope.workspaceDir
+                        )
+                          throw new Error('dispatch-workspace-binding-changed');
+                      },
                     },
-                  },
-                )
-                .catch((error: unknown) => {
-                  const failure = {
-                    ...workflowFailure(error, openClawDispatchFailureCode(error), 'dispatch'),
-                    code: openClawDispatchFailureCode(error),
-                  };
-                  const scope = workflowFailureScope('openclaw', 'dispatch', params);
-                  const diagnostic = failure.failureDiagnostic;
-                  return {
-                    status: dispatchFailurePhase({}, failure.code, error),
+                  ),
+              ).catch((error: unknown) => {
+                const failure = {
+                  ...workflowFailure(error, openClawDispatchFailureCode(error), 'dispatch'),
+                  code: openClawDispatchFailureCode(error),
+                };
+                const scope = workflowFailureScope('openclaw', 'dispatch', params);
+                const diagnostic = failure.failureDiagnostic;
+                return {
+                  status: dispatchFailurePhase({}, failure.code, error),
+                  ...failure,
+                  ...scope,
+                  notice: workflowNotice({
+                    event: 'failure',
+                    changed: true,
                     ...failure,
-                    ...scope,
-                    notice: workflowNotice({
-                      event: 'failure',
-                      changed: true,
-                      ...failure,
-                      ...(['dispatch-operation-failed', 'private-state-snapshot-conflict'].includes(
-                        failure.code,
-                      ) &&
-                        diagnostic && {
-                          facts: [
-                            {
-                              label: 'Dispatch diagnostic',
-                              value: [
-                                scope.operation,
-                                diagnostic.step,
-                                diagnostic.category,
-                                diagnostic.code,
-                                ...(failure.committedChanges ?? []),
-                              ]
-                                .filter(Boolean)
-                                .join(' · '),
-                            },
-                          ],
-                        }),
-                      ...(params.action === 'review' &&
-                        params.operation === 'scan' && { scan: 'Review requests' }),
-                    }),
-                    presentationInstructions: workflowNoticeInstructions(true),
-                  };
-                });
+                    ...(['dispatch-operation-failed', 'private-state-snapshot-conflict'].includes(
+                      failure.code,
+                    ) &&
+                      diagnostic && {
+                        facts: [
+                          {
+                            label: 'Dispatch diagnostic',
+                            value: [
+                              scope.operation,
+                              diagnostic.step,
+                              diagnostic.category,
+                              diagnostic.code,
+                              ...(failure.committedChanges ?? []),
+                            ]
+                              .filter(Boolean)
+                              .join(' · '),
+                          },
+                        ],
+                      }),
+                    ...(params.action === 'review' &&
+                      params.operation === 'scan' && { scan: 'Review requests' }),
+                  }),
+                  presentationInstructions: workflowNoticeInstructions(true),
+                };
+              });
             }
             if (
               result &&
