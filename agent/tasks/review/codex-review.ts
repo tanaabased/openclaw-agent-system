@@ -114,7 +114,7 @@ export default async function codexReview(
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
   const native = deps.native ?? codexDispatchNative(connection!.request);
-  const registerOccurrence = async (state: DispatchState, save: () => Promise<void>) => {
+  const registerOccurrence = async (state: Pick<DispatchState, 'run' | 'checked'>, save: () => Promise<void>) => {
     const inspect = (turnId: string) =>
       (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, state.run?.id === turnId);
     let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
@@ -191,16 +191,19 @@ export default async function codexReview(
   try {
     if (input.operation === 'scan') {
       const now = Date.now();
-      const { occurrence, activation, resetGeneration, owners } = await journal.exclusive(
-        async (state, save) => ({
-          ...(await registerOccurrence(state, save)),
-          resetGeneration: state.resetGeneration,
-          owners: new Map(
-            state.records
-              .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
-              .map((r) => [r.issueKey, r.id]),
-          ),
-        }),
+      const { occurrence, activation, resetGeneration, owners } = await journal.observeIntake(
+        async (state, save, readOwners) => {
+          const { records, resetGeneration } = readOwners();
+          return {
+            ...(await registerOccurrence(state, save)),
+            resetGeneration,
+            owners: new Map(
+              records
+                .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
+                .map((r) => [r.issueKey, r.id]),
+            ),
+          };
+        },
       );
       const signal = new AbortController().signal;
       const client = await connect(signal);

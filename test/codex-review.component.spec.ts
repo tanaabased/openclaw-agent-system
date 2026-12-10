@@ -147,6 +147,28 @@ describe('agent/tasks/review native first review', () => {
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
 
+  it('should preserve a newer assignment occurrence while review activation is being checked', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const activation = deps.activation!;
+    const assignment = {
+      id: 'intervening-assignment',
+      automationId: 'issue-assignments',
+      currentTimeIso: new Date(f.now).toISOString(),
+    };
+    deps.activation = async (...args) => {
+      await journal.exclusive(
+        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        false,
+        'occurrence-registration',
+      );
+      return activation(...args);
+    };
+    await assert.rejects(call('scan'), /state-snapshot-conflict/);
+    const state = await journal.read();
+    assert.equal(state.run?.id, assignment.id);
+    assert.equal(state.records.length, 0);
+  });
+
   it('should register issue assignments while a review request lookup is in flight', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const client = await deps.connect!(f.workspace, new AbortController().signal);

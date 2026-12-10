@@ -702,6 +702,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     run: (
       state: Pick<DispatchState<R>, 'run' | 'checked'>,
       save: () => Promise<void>,
+      readOwners: () => Pick<DispatchState<R>, 'records' | 'resetGeneration'>,
     ) => Promise<T>,
   ): Promise<T> {
     await this.assertManagement();
@@ -727,7 +728,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         return { state, result: undefined };
       });
       expected = next;
-    });
+    }, () => this.project(structuredClone(snapshot)));
   }
   /** A hint for native context discovery. The caller must verify the owner against the full journal. */
   async threadContextCandidates(threadId: string): Promise<R[]> {
