@@ -19,7 +19,8 @@ import { connectCodexThreads } from '../../codex-thread-client.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
 import { dispatchAdmission, managedIssueState } from '../managed-issue.ts';
 import pendingRetirement from '../retirement/pending-retirement.ts';
-import reconcileAssignmentLifecycle from './reconcile-assignment-lifecycle.ts';
+import { isDeepStrictEqual } from 'node:util';
+import reconcileAssignmentLifecycle, { lifecycleCandidates, observeMembership } from './reconcile-assignment-lifecycle.ts';
 import replyOwnPublications from '../feedback/reply-own-publications.ts';
 import retainedIntakePolicy from '../retained-intake-policy.ts';
 import retirementConsumption from '../retirement/retirement-consumption.ts';
@@ -86,6 +87,47 @@ export default async function reconcileCodexLifecycle(
       : await native.occurrence(caller);
     const admitted = managedIssueState(await current.store.read(), snapshot.records);
     if (!admitted) throw new Error('dispatch-policy-reconciliation-required');
+    // Only the ordinary scheduled pass can finish from observations alone. Anything
+    // that might change custody goes through the existing locked reconciliation.
+    if (!manual) {
+      const candidates = lifecycleCandidates({ records: snapshot.records, now });
+      if (candidates.length && candidates.every((r) =>
+        !r.retirement && !r.assignmentObservation && !r.feedbackReactivation && !r.cleanupPending)) {
+        const routine = await store.transaction(async (_state, _save, signal) => {
+          const client = await (deps.connect ?? connectCodexGitHub)(current.workspace, signal);
+          for (const record of candidates) {
+            const intake = dispatchAdmission(record, admitted.records);
+            if (!intake) return false;
+            const observed = structuredClone(record);
+            try {
+              if (await observeMembership({ client, policy: current.policy!, now }, intake, observed)
+                || observed.assignmentObservation) return false;
+              if (record.request) {
+                const threadId = record.threadId ?? record.receiptThreadId;
+                if (!threadId) return false;
+                const found = await native.find({ sourceThreadId: record.sourceThreadId,
+                  prompt: record.request.prompt, createdAfter: record.createdAt, threadId,
+                  observationOnly: true });
+                if (!found || found.archived || (record.worktree && record.worktree !== found.cwd))
+                  return false;
+              }
+            } catch {
+              return false;
+            }
+          }
+          await store.checkpoint(snapshot.resetGeneration, (state) => {
+            for (const record of candidates) {
+              const live = state.records.find((r) => r.id === record.id);
+              if (!live || !isDeepStrictEqual(record, live)) continue;
+              live.lifecycleCheckedAt = now;
+              delete live.lifecyclePending;
+            }
+          }, signal);
+          return true;
+        });
+        if (routine) return;
+      }
+    }
     return await store.exclusive(async (state, save, signal) => {
       const target = manual && state.records.find((record) => record.id === manual.id);
       if (manual && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
