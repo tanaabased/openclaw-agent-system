@@ -195,11 +195,11 @@ describe('agent/automation-service', () => {
         return { ok: true };
       }
       if (method === 'sessions.patch') {
-        Object.assign(sessions.get(key)!, {
-          category: params.category,
-          autoLabel: params.autoLabel,
-          displayName: params.autoLabel,
-        });
+        const row = sessions.get(key)!;
+        if (params.category) row.category = params.category;
+        if (params.autoLabel) row.displayName = params.autoLabel;
+        if (params.model) row.model = params.model;
+        if (params.thinkingLevel) row.thinkingLevel = params.thinkingLevel;
         return { ok: true };
       }
       throw Error('unexpected session operation');
@@ -1323,6 +1323,8 @@ describe('agent/automation-service', () => {
         if (params.autoLabel)
           Object.assign(row, { autoLabel: params.autoLabel, displayName: params.autoLabel });
         if (params.category && saveCategory) row.category = params.category;
+        if (params.model) row.model = params.model;
+        if (params.thinkingLevel) row.thinkingLevel = params.thinkingLevel;
         return { ok: true };
       }
       throw Error('unexpected session operation');
@@ -1738,7 +1740,7 @@ describe('agent/automation-service', () => {
     assert.deepEqual((await enrollments.read()).records, [enrollment]);
   });
 
-  it('should register without selecting settings and select reports through the enrolled credential', async () => {
+  it('should reconcile shared chat settings after registration and retain enrolled report selection', async () => {
     const sessions = new Map<string, Record<string, unknown>>();
     const original = service.dependencies.request!;
     let disconnected = false;
@@ -1780,7 +1782,7 @@ describe('agent/automation-service', () => {
               expectedSessionId: 'same-chat',
               expectedLifecycleRevision: 'revision-1',
               model: 'openai/gpt-6-luna',
-              thinkingLevel: 'high',
+              thinkingLevel: manifest.models!.default!.effort,
             },
           );
         }
@@ -1813,8 +1815,8 @@ describe('agent/automation-service', () => {
     assert.equal(disconnected, true);
     assert.equal(calls.filter(({ method }) => method === 'sessions.create').length, 1);
     const [chat] = [...sessions.values()];
-    assert.equal(chat?.model, undefined);
-    assert.equal(chat?.thinkingLevel, undefined);
+    assert.equal(chat?.model, 'openai/gpt-6-luna');
+    assert.equal(chat?.thinkingLevel, 'medium');
     assert.ok(
       calls
         .filter(({ method }) => method === 'sessions.create')
@@ -1824,8 +1826,12 @@ describe('agent/automation-service', () => {
     chat!.thinkingLevel = 'low';
     calls = [];
     const healthy = await service.inspect(manifest, root);
-    assert.ok(healthy.every(({ status }) => status === 'healthy'));
-    assert.ok(healthy.every(({ settings }) => settings === undefined));
+    assert.ok(
+      healthy.every(
+        ({ status, code }) => status === 'drift' && code === 'automation-thread-model-drift',
+      ),
+    );
+    assert.ok(healthy.every(({ settings }) => settings?.observed.model === 'openai/other'));
     assert.deepEqual(
       healthy.map(({ stepId, automationName }) => ({ stepId, automationName })),
       [
@@ -1857,8 +1863,13 @@ describe('agent/automation-service', () => {
       native.map(({ id }) => id),
       identities,
     );
-    assert.equal(chat?.model, 'openai/other');
-    assert.equal(chat?.thinkingLevel, 'low');
+    assert.equal(chat?.model, 'openai/gpt-6-luna');
+    assert.equal(chat?.thinkingLevel, 'high');
+    assert.equal(
+      calls.filter(({ method, params }) => method === 'sessions.patch' && params.model).length,
+      1,
+    );
+    assert.ok((await service.inspect(manifest, root)).every(({ status }) => status === 'healthy'));
     assert.equal(
       native.find(({ payload }) => payload.kind === 'agentTurn')!.payload.thinking,
       'high',
@@ -1941,6 +1952,7 @@ describe('agent/automation-service', () => {
       /automation-report-declaration-changed/u,
     );
     changed.payload = installedPayload;
+    chat!.model = 'openai/other';
     const enrolled = service.dependencies.request!;
     service.dependencies.request = async () => {
       throw new Error('operator transport must not be used');

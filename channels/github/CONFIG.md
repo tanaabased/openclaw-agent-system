@@ -276,9 +276,13 @@ skill does not change which mode may proceed to implementation.
 Choose the assignment coordinator’s model independently of issue assessment and
 implementation routing. Explicit settings win; omitted fields keep the defaults
 above. An effort-only setting keeps the coordinator’s selected profile.
-Run Install to apply changes to the existing native job and chat. Profile changes
-also need Install. Selection follows the shared [automation model rules](../../MANIFEST.md#automations),
+Selection follows the shared [automation model rules](../../MANIFEST.md#automations),
 including standalone Codex provider and effort limits.
+
+Run Install after changing a coordinator’s `model`, `effort`, or selected profile.
+It updates the scheduled job and managed chat, replacing manual chat overrides.
+If OpenClaw defers the chat update because the chat is running or the model
+runtime is unavailable, run Install again when both are ready.
 
 ### `feedback`
 

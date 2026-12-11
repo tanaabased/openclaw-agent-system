@@ -80,6 +80,7 @@ export default function automationThreadGateway(
         : {}),
       ...(typeof row.thinkingLevel === 'string' ? { effort: row.thinkingLevel } : {}),
       archived: row.archived === true,
+      busy: row.status === 'running',
       ...(typeof row.displayName === 'string' ? { name: row.displayName } : {}),
       ...(typeof row.category === 'string' ? { group: row.category } : {}),
       sessionId: row.sessionId,
@@ -111,6 +112,7 @@ export default function automationThreadGateway(
         latest.effort !== current.effort
       )
         throw new AutomationError('automation-thread-settings-conflict');
+      if (latest.busy) throw new AutomationError('automation-thread-settings-busy');
       try {
         await request('sessions.patch', {
           key: current.id,

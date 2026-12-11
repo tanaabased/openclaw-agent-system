@@ -40,6 +40,7 @@ node --input-type=module -e 'import fs from "node:fs"; import {parse,stringify} 
 status=0
 openclaw agent-system doctor --json > "$TMPDIR/prompt-doctor-drift.json" || status=$?
 test "$status" -eq 1
+jq -e 'any(.findings[]; .stepId == "prompt" and .settings.observed.model == "aimock/gpt-5.5" and .settings.observed.effort == "medium")' "$TMPDIR/prompt-doctor-drift.json"
 jq -e 'any(.findings[]; .stepId == "prompt" and .code == "automation-drift" and .status == "drift")' "$TMPDIR/prompt-doctor-drift.json"
 node -p 'Date.now()' > "$TMPDIR/prompt-sync-started-ms"
 if ! openclaw agent-system automations sync --json | jq -e 'if .status == "synchronized" then true else error("initial prompt sync: " + ({status, outcomes: [.outcomes[]? | {id, stepId, status}]} | tojson)) end'; then

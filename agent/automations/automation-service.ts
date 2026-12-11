@@ -423,7 +423,7 @@ export default class AutomationService {
         throw new Error('notification-reset-automation-changed');
       const job = openclawIntakeJobs(manifest).find(({ id }) => id === expected.id);
       if (!job) throw new Error('notification-reset-coordinator-missing');
-      context.threads = await this.threads(context, store).resolve([job], true);
+      context.threads = await this.threads(context, store).syncSchedules([job]);
       const target = context.threads.get(job.id)?.id;
       if (!target || target === expected.sessionKey)
         throw new Error('notification-reset-coordinator-not-replaced');
@@ -727,7 +727,7 @@ export default class AutomationService {
       findings.push(finding('scheduler', 'blocked', 'automation-scheduler-status-unavailable'));
     try {
       if (request)
-        context.threads = await this.threads(context, store).resolve(
+        context.threads = await this.threads(context, store).inspectSchedules(
           declarations.filter(({ id }) => !skipped.has(id)),
         );
     } catch (error) {
@@ -796,19 +796,22 @@ export default class AutomationService {
           continue;
         }
         const drift = reconciliation === 'drift';
-        findings.push(
-          finding(
-            job.id,
-            drift ? 'drift' : 'healthy',
-            drift
-              ? 'automation-drift'
-              : retainedOneShot(native)
-                ? 'automation-completed'
-                : !job.enabled
-                  ? 'automation-disabled'
-                  : 'automation-healthy',
-          ),
-        );
+        const settingsCode = context.threads?.get(job.id)?.settingsCode;
+        if (settingsCode) findings.push(finding(job.id, 'drift', settingsCode));
+        if (!settingsCode || drift)
+          findings.push(
+            finding(
+              job.id,
+              drift ? 'drift' : 'healthy',
+              drift
+                ? 'automation-drift'
+                : retainedOneShot(native)
+                  ? 'automation-completed'
+                  : !job.enabled
+                    ? 'automation-disabled'
+                    : 'automation-healthy',
+            ),
+          );
         if (
           drift &&
           job.origin !== 'builtin' &&
@@ -1102,9 +1105,8 @@ export default class AutomationService {
             )
             .map(({ id }) => id),
         );
-        context.threads = await this.threads(context, store).resolve(
+        context.threads = await this.threads(context, store).syncSchedules(
           declarations.filter(({ id }) => !skipped.has(id) && !blockedJobs.has(id)),
-          true,
         );
         await assertCurrent();
         // absence is re-observed at the retirement boundary, never inferred from not-found.
@@ -1381,14 +1383,22 @@ export default class AutomationService {
               native.id,
               pickup.nativeId,
             );
+          const thread = context.threads?.get(job.id);
           outcomes.push({
             component: 'automations',
             stepId: job.id,
             ...this.reporting(job.id, context, native.name, job),
-            code: 'automation-synchronized',
-            status: created ? 'created' : changed || commandRestored ? 'updated' : 'unchanged',
-            message:
-              commandRestored && !created && !changed
+            code: thread?.settingsCode
+              ? 'automation-chat-settings-deferred'
+              : 'automation-synchronized',
+            status: created
+              ? 'created'
+              : changed || commandRestored || thread?.settingsChanged
+                ? 'updated'
+                : 'unchanged',
+            message: thread?.settingsCode
+              ? `Schedule synchronized; chat settings deferred (${thread.settingsCode}). Run Install again when the chat is idle and the runtime is available.`
+              : commandRestored && !created && !changed
                 ? 'installed command data restored; native job unchanged'
                 : `Automation ${job.id} is synchronized (${context.threads?.get(job.id)?.outcome ?? 'independent'}${context.threads?.has(job.id) ? ': ' + context.threads.get(job.id)!.id : ''}).`,
           });

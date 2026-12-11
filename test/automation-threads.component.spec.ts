@@ -495,7 +495,10 @@ describe('agent/automation-threads', () => {
     );
     const declarations = jobs('Reports', ['report']);
     declarations[0]!.overrides.openclaw = { model: 'test/requested', effort: 'high' };
-    const id = (await store.resolve(declarations, true)).get('report')!.id;
+    const first = (await store.syncSchedules(declarations)).get('report')!;
+    const id = first.id;
+    assert.equal(first.settingsCode, 'automation-model-unavailable');
+    assert.equal(native.get(id)!.model, undefined);
     await assert.rejects(
       store.selectSettings(declarations),
       rejects('automation-model-unavailable'),
@@ -503,11 +506,19 @@ describe('agent/automation-threads', () => {
     assert.equal((await store.read()).records[0]!.settingsUpdate, undefined);
     assert.equal((await store.resolve(declarations)).get('report')!.settings, undefined);
     available = true;
-    await store.selectSettings(declarations);
+    native.get(id)!.status = 'running';
+    assert.equal(
+      (await store.syncSchedules(declarations)).get('report')!.settingsCode,
+      'automation-thread-settings-busy',
+    );
+    assert.equal(selections, 2);
+    native.get(id)!.status = 'done';
+    assert.equal((await store.syncSchedules(declarations)).get('report')!.id, id);
+    await store.syncSchedules(declarations);
     await store.selectSettings(declarations);
     assert.equal(native.get(id)!.model, 'test/requested');
     assert.equal(native.get(id)!.thinkingLevel, 'high');
-    assert.equal(selections, 2);
+    assert.equal(selections, 3);
     assert.equal(native.size, 1);
   });
   for (const phase of ['denied', 'uncertain', 'busy', 'unsupported', 'unavailable'] as const)
@@ -533,6 +544,7 @@ describe('agent/automation-threads', () => {
       await f.store.resolve(declarations, true);
       assert.deepEqual(await f.store.read(), saved);
       if (phase === 'denied' || phase === 'uncertain') {
+        await assert.rejects(f.store.syncSchedules(declarations), rejects(code));
         await assert.rejects(f.store.selectSettings(declarations), rejects(code));
         assert.equal(writes, 1);
       }
