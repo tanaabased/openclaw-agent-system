@@ -1013,14 +1013,15 @@ describe('openclaw independent review', () => {
         assert.equal((await publish('publish')).status, 'review-superseded');
         assert.equal(reviews.length, 0);
         pr.headSha = ci.head = originalHead;
-        const interfere = (ownerChange: boolean) => {
+        const interfere = (change: 'owner' | 'peers' | 'check') => {
           const readCI = provider.getReviewCI;
           provider.getReviewCI = async (...args) => {
             provider.getReviewCI = readCI;
             await journal.transaction(async (state, save) => {
               const selected = state.records.find((r) => r.threadId === owner)!;
-              if (ownerChange) selected.sessionCreation!.sessionId = 'replacement-session';
-              else {
+              selected.lifecycleCheckedAt = (selected.lifecycleCheckedAt ?? 0) + 1;
+              if (change === 'owner') selected.sessionCreation!.sessionId = 'replacement-session';
+              if (change === 'peers') {
                 for (const [index, prefix] of ['d', 'e'].entries()) {
                   const peer = structuredClone(selected);
                   peer.id = prefix.repeat(64);
@@ -1038,7 +1039,7 @@ describe('openclaw independent review', () => {
             return readCI(...args);
           };
         };
-        interfere(true);
+        interfere('owner');
         await assert.rejects(publish('publish'), /private-state-snapshot-conflict/);
         assert.equal(reviews.length, 0);
         await journal.transaction(async (state, save) => {
@@ -1053,8 +1054,10 @@ describe('openclaw independent review', () => {
         assert.equal(f.sends().length, 2);
         assert.equal((await publish('reconcile')).status, 'no-publication');
         assert.equal((await check()).changed, false);
-        interfere(false);
+        const lastCheck = (await f.record()).lifecycleCheckedAt ?? 0;
+        interfere('peers');
         const published = await publish('publish');
+        assert.equal((await f.record()).lifecycleCheckedAt, lastCheck + 1);
         const peers = (await journal.read()).records.filter((r) =>
           [owner + 'd', owner + 'e'].includes(r.threadId ?? ''),
         );
@@ -1109,7 +1112,10 @@ describe('openclaw independent review', () => {
         assert.equal((await publish('reconcile')).status, 'publication-uncertain');
         assert.equal((await check()).changed, false);
         provider.reviews.listReviews = listed;
+        const beforeRecovery = (await f.record()).lifecycleCheckedAt ?? 0;
+        interfere('check');
         assert.equal((await publish('reconcile')).status, 'reconciled');
+        assert.equal((await f.record()).lifecycleCheckedAt, beforeRecovery + 1);
         assert.equal(reviews.length, 2);
         f.child.runId = retainedRun;
         // A mention alone does not wake a formal reviewer.

@@ -1051,7 +1051,9 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
               discoveryRevision: undefined,
               records:
                 operation === 'review-dispatch' && publicationOwner
-                  ? value.records.filter(publicationOwner)
+                  ? value.records
+                      .filter(publicationOwner)
+                      .map((record) => ({ ...record, lifecycleCheckedAt: undefined }))
                   : operation === 'assignment-lifecycle' && lifecycleTargetId
                     ? value.records.map((record) =>
                         record.id === lifecycleTargetId
