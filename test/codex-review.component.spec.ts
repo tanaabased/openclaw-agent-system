@@ -798,7 +798,7 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(writes, 0);
   });
 
-  it('should deliver authorized reviewer feedback through the existing exact-source owner without issue assignment', async () => {
+  it('keeps ordinary mentions from waking a formal reviewer', async () => {
     const path = join(f.workspace, 'agent.yaml');
     const manifest = JSON.parse(await readFile(path, 'utf8'));
     delete manifest.github['issue-assignment'];
@@ -873,34 +873,8 @@ describe('agent/tasks/review native first review', () => {
       }),
     };
     const result = await runCodexFeedback(f.pluginData, { action: 'next' }, feedbackDeps);
-    assert.equal(result.status, 'feedback-prepared');
-    assert.ok('id' in result && 'eventId' in result);
-    Object.assign(f.native!, { turnId: 'feedback-turn', status: 'active', turnEnded: false });
-    const context = await runCodexFeedback(
-      f.pluginData,
-      { action: 'context', id: result.id, eventId: result.eventId },
-      { ...feedbackDeps, threadId: 'issue-thread' },
-    );
-    assert.equal(context.status, 'verified');
-    assert.ok('issueStage' in context && context.issueStage === 'review');
-    assert.ok('replyTarget' in context && context.replyTarget === target + '#issuecomment-77');
-    assert.equal(
-      (
-        await call(
-          'publish',
-          {
-            draft: {
-              event: 'COMMENT',
-              body: 'That resolves the fallback question; CI still fails.',
-              comments: [],
-            },
-          },
-          'issue-thread',
-        )
-      ).status,
-      'published',
-    );
-    assert.equal(writes, 2);
+    assert.equal(result.status, 'unchanged');
+    assert.equal(writes, 1);
   });
 
   it('should retain active review custody on closure and use the shared retirement protection', async () => {

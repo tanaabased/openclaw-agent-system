@@ -3,7 +3,6 @@ import GitHubWorkEventClient from '../../../channels/github/provider/work-event-
 import type { AgentManifest } from '../../../manifest/types.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import type { OpenClawDispatchDependencies } from '../dispatch/openclaw-dispatch-context.ts';
-import { scanReviewFeedback } from './openclaw-review-feedback.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
@@ -130,19 +129,6 @@ export default async function openClawReviewCheck(
       if (r?.retirement || (subject.status === 'closed' && r?.request)) {
         work.complete(admission.id);
         return result(true);
-      }
-      if (
-        (subject.status === 'open' || subject.status === 'draft') &&
-        r?.sessionCreation?.verified
-      ) {
-        await slice.read('review-feedback-identity', () =>
-          current.store.identities.resolve(policy, client, 'review-feedback', true),
-        );
-        const feedback = await slice.read('review-feedback', () =>
-          scanReviewFeedback(r, deps, client, policy, current.sessionStorage),
-        );
-        work.complete(admission.id, 'review-feedback');
-        if (feedback) return result(true);
       }
       if (subject.status !== 'open') {
         work.complete(admission.id);

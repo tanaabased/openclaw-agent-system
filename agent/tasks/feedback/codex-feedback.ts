@@ -127,6 +127,8 @@ async function runCodexFeedbackScoped(
     caller !== activation!.sourceThreadId
   )
     throw new Error('feedback-schedule-caller-required');
+  // Older schedules may still ask for feedback after formal review intake.
+  if (workflow === 'review-request' && input.action === 'next') return { status: 'unchanged' };
   const nativeConnection = deps.native
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);

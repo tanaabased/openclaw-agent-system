@@ -28,10 +28,7 @@ import type { OpenClawTurn } from '../../openclaw-turn-state.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import reviewPolicy from './review-policy.ts';
 import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
-import { scanReviewFeedback } from './openclaw-review-feedback.ts';
-import { advanceFeedbackTurn } from '../feedback/openclaw-feedback.ts';
-import authorizeFeedback from '../feedback/feedback-source-context.ts';
-import feedbackPresentation from '../feedback/feedback-presentation.ts';
+
 import publishOwnedReview from './publish-owned-review.ts';
 import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
 import discoverReviews, {
@@ -273,15 +270,9 @@ export default async function openClawReview(
     };
     const now = Date.now();
     type Record = OpenClawDispatchState['records'][number];
-    // Poll time is bookkeeping, not feedback authority. Compare every other field.
-    const sameFeedbackRecord = (a: Record, b: Record) =>
-      isDeepStrictEqual(
-        { ...a, lifecycleCheckedAt: undefined },
-        { ...b, lifecycleCheckedAt: undefined },
-      );
     // Compare the selected records inside the commit, including any competing admission.
     const checkpoint = async (
-      stage: 'admission' | 'feedback' | 'waiting',
+      stage: 'admission' | 'waiting',
       target: string,
       select: (record: Record) => boolean,
       update: (latest: OpenClawDispatchState) => void,
@@ -292,11 +283,7 @@ export default async function openClawReview(
           state.resetGeneration,
           (latest) => {
             const selected = latest.records.filter(select);
-            if (
-              !(stage === 'feedback' && selected.length === 1 && expected.length === 1
-                ? sameFeedbackRecord(selected[0]!, expected[0]!)
-                : isDeepStrictEqual(selected, expected))
-            )
+            if (!isDeepStrictEqual(selected, expected))
               throw new DispatchSnapshotConflict({ records: expected }, { records: selected });
             update(latest);
           },
@@ -336,9 +323,7 @@ export default async function openClawReview(
         if (
           reset ||
           !live ||
-          !(stage === 'feedback-delivery'
-            ? sameFeedbackRecord(live, expected)
-            : isDeepStrictEqual(live, expected))
+          !isDeepStrictEqual(live, expected)
         )
           throw new ReviewCheckpointConflict(
             reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
@@ -359,7 +344,7 @@ export default async function openClawReview(
         firstHandoff ||
         (record.request &&
           record.sessionCreation?.verified &&
-          (!record.claimId || record.claimAccepted || stage === 'feedback-delivery'))
+          (!record.claimId || record.claimAccepted))
       ) {
         return journal.transaction(
           async (latest, commit) => {
@@ -716,86 +701,6 @@ export default async function openClawReview(
           !!record.sessionCreation?.verified,
           slice,
         );
-        if (
-          (subject.status === 'open' || subject.status === 'draft') &&
-          record.sessionCreation?.verified
-        ) {
-          const scan = async () => {
-            await current.store.identities.resolve(policy, client, 'review-feedback', true);
-            // a sliced read must not mutate a record after it yields the journal back to its owner.
-            const reading = { ...record, feedback: structuredClone(record.feedback) };
-            const event = await scanReviewFeedback(
-              reading,
-              deps,
-              client,
-              policy,
-              current.sessionStorage,
-            );
-            return { event, feedback: reading.feedback };
-          };
-          const { event, feedback } = await (slice ? slice.read('review-feedback', scan) : scan());
-          if (feedback) {
-            if (observing)
-              await checkpoint(
-                'feedback',
-                url,
-                (r) => r.id === record.id,
-                (latest) => {
-                  latest.records.find((r) => r.id === record.id)!.feedback = feedback;
-                },
-              );
-            record.feedback = feedback;
-            if (!observing) await save();
-          }
-          work.complete(record.id, 'review-feedback');
-          work.complete(record.id, 'review-feedback-identity');
-          if (event) {
-            const deliver = async (
-              record: NoticeRecord,
-              save: () => Promise<void>,
-              assertCurrent: () => Promise<void>,
-            ) => {
-              const liveEvent = record.feedback?.events.find((e) => e.id === event.id);
-              if (!liveEvent) throw new Error('review-preparation-stale');
-              const authorizeInput = async () => {
-                await authorizeFeedback({
-                  conversation: true,
-                  record,
-                  event: liveEvent,
-                  intake: admission,
-                  policy,
-                  provider: client,
-                  assertCurrent,
-                });
-              };
-              await authorizeInput();
-              return deps.credential.use(authority, (request) =>
-                advanceFeedbackTurn({
-                  record,
-                  event: liveEvent,
-                  request,
-                  config: deps.config(),
-                  save,
-                  assertCurrent,
-                  authorizeInput,
-                  sourcePresentation: feedbackPresentation(
-                    event,
-                    admission.repository.owner.login + '/' + admission.repository.name,
-                    'review-request',
-                  ),
-                }),
-              );
-            };
-            const result = observing
-              ? await withCurrentReview(
-                  record,
-                  'feedback-delivery',
-                  (_latest, live, commit, current) => deliver(live, commit, current),
-                )
-              : await deliver(record, save, fresh);
-            return finish(result);
-          }
-        }
         const observed =
           subject.status === 'open'
             ? await observeReviewCI(

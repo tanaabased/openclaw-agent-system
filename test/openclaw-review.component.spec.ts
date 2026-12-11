@@ -1,4 +1,4 @@
-import { withDispatchInvocation } from '../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
+
 import assert from 'node:assert/strict';
 
 import type {
@@ -25,7 +25,7 @@ import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
 describe('openclaw independent review', () => {
   const f = openclawDispatchFixture();
-  it('retries deferred feedback and unchecked ci across polls without repeating either effect', async () => {
+  it('routes a ready first review independently of comments and pending reviewer delivery', async () => {
     const firstRevision = fixturePullRequest(f.fixture);
     firstRevision.draft = false;
     const feedbackPR = {
@@ -81,14 +81,13 @@ describe('openclaw independent review', () => {
       totalCount: searched.length,
       nextPage: 1,
     });
-    let elapsed = 0;
-    let defer = false;
+
     provider.reviewRequests.current = provider.reviewRequests.latest = async (
       _owner,
       _name,
       number,
     ) => {
-      if (defer && number === ciPR.number) elapsed += 700;
+
       return {
         nodeId: `E_review_${number}`,
         databaseId: number,
@@ -98,8 +97,7 @@ describe('openclaw independent review', () => {
         reviewer: account,
       };
     };
-    let revealFeedback = false;
-    let feedbackReads = 0;
+
     const comment = {
       nodeId: 'C_deferred_feedback',
       databaseId: 82,
@@ -111,9 +109,7 @@ describe('openclaw independent review', () => {
     };
     provider.listIssueComments = async (_owner, _name, number) => {
       if (number !== feedbackPR.number) return { comments: [], truncated: false };
-      feedbackReads++;
-      if (defer) return new Promise<never>(() => {});
-      return { comments: revealFeedback ? [comment] : [], truncated: false };
+      return { comments: [comment], truncated: false };
     };
     provider.getIssueComment = async () => comment;
     provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
@@ -162,26 +158,8 @@ describe('openclaw independent review', () => {
     const reviewer = existing.threadId!;
     comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
     const { journal } = await f.service.scope(f.manifest, f.root);
-    const comments = provider.listIssueComments;
-    provider.listIssueComments = async (...args) => {
-      await withDispatchInvocation('dispatch:next', 'assignment-run', 'assignment-call', () =>
-        journal.transaction(async (state, save) => {
-          state.records.find((r) => r.id === existing.id)!.context = 'changed during feedback';
-          await save();
-        }),
-      );
-      return comments(...args);
-    };
-    revealFeedback = true;
-    const conflict = await call('next');
-    assert.equal(conflict.status, 'obstacles');
-    assert.match(
-      String('presentation' in conflict && conflict.presentation),
-      /review-next.*feedback.*review record changed.*:context ← dispatch:next run=assignment-run call=assignment-call/,
-    );
-    assert.equal(f.sends().length, 1, 'stale feedback must not send a turn');
-    revealFeedback = false;
-    provider.listIssueComments = comments;
+    assert.equal((await call('next')).status, 'unchanged');
+    assert.equal(f.sends().length, 1);
     searched = [ciPR];
     const search = provider.discoverReviewRequests;
     let retirementFinished = false;
@@ -204,77 +182,11 @@ describe('openclaw independent review', () => {
     assert.equal(f.creates().length, 1, 'known running ci holds the new reviewer');
     searched = [];
     ciReads.length = 0;
-    feedbackReads = 0;
-    defer = true;
-    for (const wake of [false, true, false]) {
-      elapsed = 0;
-      const poll = await openClawReviewCheck(
-        deps,
-        f.manifest,
-        f.root,
-        undefined,
-        new DiscoveryBudget(1600, undefined, () => elapsed),
-      );
-      assert.equal(poll.changed, wake);
-      assert.ok('outcome' in poll && poll.outcome === 'partial');
-      const reads = poll.diagnostic?.deferred ?? [];
-      assert.ok(
-        reads.some(
-          ({ target, operation, started }) =>
-            target?.endsWith('/pull/6') && operation === 'review-feedback' && started,
-        ),
-      );
-      assert.ok(
-        reads.some(
-          ({ target, operation, started }) =>
-            target?.endsWith('/pull/7') && operation === 'ci' && !started,
-        ),
-      );
-    }
-    assert.equal(feedbackReads, 3);
-    assert.deepEqual(ciReads, [], 'deferred ci did not return a running result');
-    defer = false;
-    revealFeedback = true;
     firstRunning = true;
     secondRunning = false;
+    // The scheduled check observes fresh CI before next reuses the observation.
+    assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
     assert.equal((await call('scan')).status, 'observed');
-    provider.listIssueComments = async (...args) => {
-      await journal.transaction(async (state, save) => {
-        state.records.find((r) => r.id === existing.id)!.lifecycleCheckedAt = 123456789;
-        state.records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)!.context =
-          'independent checkpoint';
-        await save();
-      });
-      return comments(...args);
-    };
-    const use = deps.credential.use;
-    let assignmentFinished = false;
-    deps.credential.use = (authority, callback) =>
-      use(authority, (request) =>
-        callback(async (...args) => {
-          if (args[0] === 'chat.send') {
-            await journal.exclusive(
-              async () => {
-                assignmentFinished = true;
-              },
-              false,
-              'assignment-next',
-            );
-          }
-          return request(...args);
-        }),
-      );
-    assert.equal((await call('next')).status, 'feedback-completed');
-    deps.credential.use = use;
-    assert.equal((await f.record(reviewer)).lifecycleCheckedAt, 123456789);
-    assert.ok(assignmentFinished, 'assignment acquired the lock during reviewer delivery');
-    assert.equal(f.sends().length, 2, 'only the original review and one feedback input');
-    assert.equal(
-      (await journal.read()).records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)
-        ?.context,
-      'independent checkpoint',
-    );
-    provider.listIssueComments = comments;
     const itemBeforePoll = provider.getItem;
     const newerPoll = Date.now();
     let interleaved = false;
@@ -327,18 +239,21 @@ describe('openclaw independent review', () => {
       /⏳[\s\S]*Reviewer delivery awaiting confirmation/u,
     );
     assert.doesNotMatch(String('presentation' in pending && pending.presentation), /⚠️|❌/u);
-    f.inputReceipts.splice(0);
+    // Leave PR 7's original receipt pending. A new head on PR 6 needs no new request.
+    feedbackPR.pullRequest.headSha = '8'.repeat(40);
+    firstRunning = false;
+    f.histories.get(reviewer)!.active = false;
+    const pendingReceipts = f.inputReceipts;
+    f.consumeSend = true;
+    const revision = await call('next');
+    assert.equal(revision.status, 'delivered');
+    assert.equal('target' in revision && revision.target, 'https://github.com/owner/repo/pull/6');
+    assert.equal((await f.record(reviewer)).reviewAdmission!.head, feedbackPR.pullRequest.headSha);
+    pendingReceipts.splice(0);
     assert.equal((await prepare(ciPR.number)).status, 'delivered');
     assert.equal((await call('next')).status, 'unchanged');
     assert.equal(f.creates().length, 2);
-    assert.equal(f.sends().length, 3, 'two initial inputs and one feedback input');
-    const source = (await f.record(reviewer)).feedback!.events.filter(
-      (e) => e.sourceId === comment.nodeId,
-    );
-    assert.deepEqual(
-      source.map((e) => e.phase),
-      ['delivered'],
-    );
+    assert.equal(f.sends().length, 3);
 
     // A due retirement must wake lifecycle even if unrelated discovery cannot finish.
     const at = deps.now!();
@@ -369,17 +284,7 @@ describe('openclaw independent review', () => {
     ciReads.length = 0;
     assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
     assert.deepEqual(ciReads, [], 'closure wakes the coordinator without a ci read');
-    provider.listIssueComments = async (...args) => {
-      await journal.reset('a'.repeat(64));
-      return comments(...args);
-    };
-    const reset = await call('next');
-    assert.match(
-      String('presentation' in reset && reset.presentation),
-      /review-next.*feedback.*notifications reset/,
-    );
-    assert.deepEqual((await journal.read()).records, []);
-    assert.equal(f.sends().length, 3);
+
   });
 
   for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first'])
@@ -1105,6 +1010,11 @@ describe('openclaw independent review', () => {
                 : {}),
             },
           );
+        const originalHead = pr.headSha;
+        pr.headSha = ci.head = 'c'.repeat(40);
+        assert.equal((await publish('publish')).status, 'review-superseded');
+        assert.equal(reviews.length, 0);
+        pr.headSha = ci.head = originalHead;
         const published = await publish('publish');
         assert.equal(published.status, 'published');
         assert.ok(
@@ -1137,7 +1047,7 @@ describe('openclaw independent review', () => {
         assert.equal(f.creates().length, 1);
         assert.equal((await check()).changed, false);
 
-        // With only Review Requests enabled, feedback still reaches this reviewer once.
+        // A mention alone does not wake a formal reviewer.
         delete f.manifest.github!.notifications!.issueAssignment;
         const comment = {
           nodeId: 'C_followup',
@@ -1151,35 +1061,9 @@ describe('openclaw independent review', () => {
         provider.listIssueComments = async () => ({ comments: [comment], truncated: false });
         provider.getIssueComment = async () => comment;
         const before = f.sends().length;
-        assert.equal((await check()).changed, true);
-        const use = deps.credential.use;
-        let attempts = 0;
-        deps.credential.use = (authority, callback) =>
-          use(authority, (request) =>
-            callback(async (...args) => {
-              if (args[0] === 'chat.send' && ++attempts === 1) await call('next');
-              return request(...args);
-            }),
-          );
-        const sent = await call('next');
-        deps.credential.use = use;
-        // The overlapping pass may checkpoint the same review after reservation.
-        // In that case only receipt reconciliation, never a second send, is permitted.
-        if (sent.status === 'obstacles') {
-          assert.ok('presentation' in sent);
-          assert.match(
-            String(sent.presentation),
-            /review-next.*feedback-delivery.*review record changed/,
-          );
-          assert.equal((await call('next')).status, 'feedback-completed');
-        } else assert.equal(sent.status, 'feedback-completed');
-        assert.equal(attempts, 1, 'overlapping polls must reconcile the retained feedback attempt');
+        assert.equal((await check()).changed, false);
         assert.equal((await call('next')).status, 'unchanged');
-        assert.equal(f.sends().length, before + 1);
-        assert.equal(
-          (await f.record()).feedback!.events.find((e) => e.sourceId === comment.nodeId)?.phase,
-          'delivered',
-        );
+        assert.equal(f.sends().length, before);
         await journal.transaction(async (state, save) => {
           delete state.records.find((record) => record.reviewAdmission)!.lifecycleCheckedAt;
           await save();

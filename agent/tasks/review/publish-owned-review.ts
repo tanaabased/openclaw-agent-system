@@ -25,6 +25,20 @@ export default async function publishOwnedReview(
 ) {
   const observed = await observeReview(owned.reviewAdmission!, client, policy, true);
   if (input.operation === 'publish' && !turnId) throw new Error('review-native-turn-unavailable');
+  const superseded = {
+    status: 'review-superseded',
+    instruction: 'Do not submit this draft. The coordinator will observe the current revision.',
+  };
+  if (input.operation === 'publish' && !owned.reviewPublication?.attempted &&
+      (observed.status === 'ready' || observed.status === 'waiting-ci') &&
+      (observed.item.pullRequest.headSha !== owned.reviewAdmission!.head ||
+       observed.item.pullRequest.baseRef !== owned.reviewAdmission!.baseRef)) {
+    if (owned.reviewPublication) {
+      delete owned.reviewPublication;
+      await save();
+    }
+    return superseded;
+  }
   if (input.operation === 'publish' && observed.status !== 'ready')
     throw new Error('review-publication-not-ready');
   if (
@@ -104,6 +118,11 @@ export default async function publishOwnedReview(
         ? await publisher.reconcile()
         : await publisher.publish();
   } catch (error) {
+    if (!publication.attempted && error instanceof Error && error.message === 'review-publication-revision-changed') {
+      delete owned.reviewPublication;
+      await save();
+      return superseded;
+    }
     if (publication.attempted || !(error instanceof ReviewDraftValidationError)) throw error;
     if (input.operation === 'reconcile') return notAttempted;
     throw new WorkflowRequestError(error.code, error.instruction);
