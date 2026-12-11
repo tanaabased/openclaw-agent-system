@@ -10,7 +10,7 @@ import {
 } from '../../../agent/notification-reset-state.ts';
 import mergeStateSnapshot, {
   refreshStateSnapshot,
-  stateSnapshotConflictCode,
+  snapshotGuard,
 } from '../../../core/merge-state-snapshot.ts';
 import { providerDiagnosticSchema } from '../../../utils/provider-diagnostic.ts';
 import { repositoryScopeDecisionSchema } from '../repository-scope.ts';
@@ -231,14 +231,14 @@ function reconcileIntakeCheckpoint(
     throw new Error('notification-reset-stale-operation');
   if (isDeepStrictEqual(expected, current)) return state;
   if (!expected || !current || state.resetGeneration !== expected.resetGeneration)
-    throw new Error(stateSnapshotConflictCode);
+    throw snapshotGuard('intake-baseline-mismatch');
   const { observedAssignments: before = [], ...beforeScan } = expected;
   const { observedAssignments: latest = [], ...currentScan } = current;
-  if (!isDeepStrictEqual(beforeScan, currentScan)) throw new Error(stateSnapshotConflictCode);
+  if (!isDeepStrictEqual(beforeScan, currentScan)) throw snapshotGuard('intake-scan-changed');
   const admitted = new Set(beforeScan.records.map((r) => r.id));
   const consumed = new Set(latest.filter((r) => r.consumedBy).map((r) => r.id));
   if (state.records.some((r) => !admitted.has(r.id) && consumed.has(r.id)))
-    throw new Error(stateSnapshotConflictCode);
+    throw snapshotGuard('intake-assignment-consumed');
   return {
     ...state,
     observedAssignments: mergeStateSnapshot(

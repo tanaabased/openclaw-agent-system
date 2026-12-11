@@ -262,8 +262,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic, scan?: string): 
     return {
       severity: 'warning',
       title: 'Tracking state changed during the update',
-      summary:
-        'Another update changed the saved private-state snapshot before this change could be retained.',
+      summary: 'The proposed change failed a private-state consistency check and was not saved.',
       next: 'Preserve the existing records and work. Read the latest snapshot, reconcile the intended update against it, and retry only after checking for concurrent changes.',
     };
 
@@ -396,6 +395,7 @@ export default function workflowNotice(input: {
   providerDiagnostic?: ProviderDiagnostic;
   issue?: { label: string; url: string };
   actionMarkdown?: string;
+  conflictReason?: string;
   facts?: { label: string; value: string }[];
 }) {
   const diagnostic = input.providerDiagnostic
@@ -425,6 +425,9 @@ export default function workflowNotice(input: {
       label: code === 'delivery-linkage-retried' ? 'Outcome' : 'Next step',
       value: input.actionMarkdown ?? copy.next,
     },
+    ...(code === 'private-state-snapshot-conflict' && input.conflictReason
+      ? [{ label: 'Conflict check', value: text(input.conflictReason) }]
+      : []),
     ...(input.facts ?? []),
     ...(input.origin
       ? [

@@ -8,7 +8,11 @@ import { automationHash } from '../agent/automation-hash.ts';
 import { admitReview, reviewKey } from '../agent/tasks/review/review-admission.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
-import OpenClawDispatch from '../agent/tasks/dispatch/openclaw-dispatch.ts';
+import workflowFailure from '../agent/tasks/workflow-failure.ts';
+import workflowNotice from '../agent/workflow-notice.ts';
+import OpenClawDispatch, {
+  assertUniqueActiveIssues,
+} from '../agent/tasks/dispatch/openclaw-dispatch.ts';
 import AgentSystemToolError from '../api/error.ts';
 import { claimBody } from '../channels/github/provider/assignment-claim.ts';
 import { privateStateFileLockBusyErrorCode } from '../core/private-state-file-lock.ts';
@@ -26,6 +30,25 @@ import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 
 describe('agent/openclaw dispatch', () => {
   const fixtureState = openclawDispatchFixture();
+  it('should report the duplicate active issue guard without naming a competing writer', async () => {
+    await fixtureState.next();
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const [record] = (await journal.read()).records;
+    assert.throws(
+      () => assertUniqueActiveIssues([record!, { ...record!, id: automationHash('other-record') }]),
+      (error) => {
+        const failure = workflowFailure(error, 'dispatch-operation-failed');
+        assert.equal(failure.code, 'private-state-snapshot-conflict');
+        assert.equal(failure.committedChanges, undefined);
+        assert.match(
+          workflowNotice({ event: 'failure', changed: true, ...failure }).message,
+          /duplicate-active-issue/,
+        );
+        return true;
+      },
+    );
+  });
+
   it('should apply current debug visibility to a cached intake report without repeating report effects', async () => {
     await fixtureState.prepare(await fixtureState.next());
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);

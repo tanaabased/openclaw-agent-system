@@ -90,6 +90,7 @@ export function writersFor(value: object, before?: object, header = false) {
 }
 type Snapshot = { records: { id: string }[] };
 export class DispatchSnapshotConflict extends Error {
+  readonly conflictReason = 'dispatch-snapshot-changed';
   readonly code = stateSnapshotConflictCode;
   readonly committedChanges: string[];
   private readonly sources: { label: string; id?: string; key: string }[] = [];

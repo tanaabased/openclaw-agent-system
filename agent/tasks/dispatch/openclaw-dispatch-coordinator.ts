@@ -122,6 +122,7 @@ export default class OpenClawDispatchCoordinator {
       ));
     const assignmentAt = budget.clock();
     let lifecycleFailure: string | undefined;
+    let lifecycleEvidence: ReturnType<typeof workflowFailure> | undefined;
     let diagnostic = intake.diagnostic;
     if (intake.status === 'ready') {
       if (selector) {
@@ -168,8 +169,10 @@ export default class OpenClawDispatchCoordinator {
         });
       } catch (error) {
         signal?.throwIfAborted();
-        if (!lifecycleBudget.exhausted)
-          lifecycleFailure = workflowFailure(error, 'dispatch-lifecycle-observation-failed').code;
+        if (!lifecycleBudget.exhausted) {
+          lifecycleEvidence = workflowFailure(error, 'dispatch-lifecycle-observation-failed');
+          lifecycleFailure = lifecycleEvidence.code;
+        }
         diagnostic = {
           phase: lifecycleBudget.operation,
           elapsedMs: Math.max(0, budget.clock() - startedAt),
@@ -324,6 +327,7 @@ export default class OpenClawDispatchCoordinator {
       more,
       ...(intakeFailure && 'notice' in intake && { notice: intake.notice }),
       outcome: actionable ? 'actionable' : code ? 'failed' : more ? 'paused' : 'unchanged',
+      ...(code === lifecycleFailure && lifecycleEvidence?.conflictReason ? lifecycleEvidence : {}),
       ...(code ? { code } : {}),
       changed:
         report.changed ||

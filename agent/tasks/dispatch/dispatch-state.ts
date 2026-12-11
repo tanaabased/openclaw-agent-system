@@ -15,6 +15,7 @@ import type { PrivateStateLockOperation } from '../../../core/private-state-lock
 import { withDispatchLock, type DiscoveryCheckpoint } from '../../storage/dispatch-backend.ts';
 import mergeStateSnapshot, {
   refreshStateSnapshot,
+  snapshotGuard,
   stateSnapshotConflictCode,
 } from '../../../core/merge-state-snapshot.ts';
 import storedDataSchema from '../../../core/stored-data-schema.ts';
@@ -640,7 +641,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     const before = await this.read();
     if (!before.records.some((record) => record.id === id)) return;
     await this.changeCheckpoint(before, id, (target) => {
-      if (target.retirement || target.reset) throw new Error(stateSnapshotConflictCode);
+      if (target.retirement || target.reset) throw snapshotGuard('record-retiring-or-reset');
       const next = structuredClone(target);
       change(next);
       return next;
@@ -670,7 +671,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         ) ||
         (caller !== undefined && !isDeepStrictEqual(findCaller(state), findCaller(before)))
       )
-        throw new Error(stateSnapshotConflictCode);
+        throw snapshotGuard('record-or-caller-changed');
       const next = change(target);
       const proposed = {
         ...state,
@@ -727,7 +728,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
             throw new Error('notification-reset-stale-operation');
           if (!isDeepStrictEqual(fields(current), expected)) {
             if (isDeepStrictEqual(fields(current), next)) return { result: undefined };
-            throw new Error(stateSnapshotConflictCode);
+            throw snapshotGuard('intake-observation-changed');
           }
           const proposed = { ...current, ...next };
           this.validateEnvelope(proposed);
@@ -976,7 +977,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         reconcile: (before, _proposed, current) => {
           // Discovery must not merge its candidates over another occurrence or assignment.
           if (!isDeepStrictEqual(before.issuePickup, current.issuePickup))
-            throw new Error(stateSnapshotConflictCode);
+            throw snapshotGuard('pickup-occurrence-changed');
         },
       },
     );

@@ -429,8 +429,8 @@ export default function createDispatchTool(input: {
             }
             if (
               result &&
-              'committedChanges' in result &&
-              Array.isArray(result.committedChanges) &&
+              'code' in result &&
+              result.code === 'private-state-snapshot-conflict' &&
               'status' in result &&
               result.status === 'busy'
             ) {
@@ -439,10 +439,11 @@ export default function createDispatchTool(input: {
                 notice: workflowNotice({
                   event: 'failure',
                   changed: true,
-                  code: 'private-state-snapshot-conflict',
-                  facts: [
-                    { label: 'Committed changes', value: result.committedChanges.join(', ') },
-                  ],
+                  ...result,
+                  facts:
+                    'committedChanges' in result && Array.isArray(result.committedChanges)
+                      ? [{ label: 'Committed changes', value: result.committedChanges.join(', ') }]
+                      : [],
                 }),
                 presentationInstructions: workflowNoticeInstructions(true),
               };

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { stateSnapshotConflictCode } from '../core/merge-state-snapshot.ts';
+import { snapshotGuard } from '../core/merge-state-snapshot.ts';
 import codexCapacity, { codexItemOccupied } from './tasks/dispatch/codex-capacity.ts';
 import type { DispatchState } from './tasks/dispatch/codex-dispatch-state.ts';
 
@@ -23,10 +23,14 @@ export default function codexCommit(
   return {
     reconcile(before: DispatchState, proposed: DispatchState, current: DispatchState) {
       const conflict = (snapshotConflict: 'occurrence' | 'owner') => {
-        throw Object.assign(new Error(stateSnapshotConflictCode), {
-          code: stateSnapshotConflictCode,
-          snapshotConflict,
-        });
+        throw Object.assign(
+          snapshotGuard(
+            snapshotConflict === 'owner' ? 'codex-owner-changed' : 'codex-occurrence-changed',
+          ),
+          {
+            snapshotConflict,
+          },
+        );
       };
       for (const key of ['run', 'continuationRun'] as const) {
         if (

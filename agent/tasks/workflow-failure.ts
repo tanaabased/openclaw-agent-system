@@ -9,6 +9,8 @@ import AssessmentValidationError from './assessment/assessment-validation.ts';
 import WorkflowRequestError from './workflow-request-error.ts';
 import { ContextMaterialError } from './implementation/implementation-material.ts';
 
+import { snapshotReason } from '../../core/merge-state-snapshot.ts';
+
 type FailureStep =
   | 'dispatch'
   | 'review-lifecycle'
@@ -77,6 +79,7 @@ export default function workflowFailure(
   let diagnostic: ProviderDiagnostic | undefined;
   let origin: LockDiagnostic | undefined;
   let contention: PrivateStateContention | undefined;
+  let conflictReason: ReturnType<typeof snapshotReason>;
   let committedChanges: string[] | undefined;
   let snapshotConflict: 'owner' | 'occurrence' | undefined;
   let inputVerificationReason: string | undefined;
@@ -105,6 +108,7 @@ export default function workflowFailure(
           'Refresh the owning context and restart the affected field at offset 0 using its returned page requests. The runtime supplies the content version; do not supply identity or digest fields or mix pages from different versions.',
       };
     const entry = value as {
+      conflictReason?: unknown;
       snapshotConflict?: unknown;
       inputVerificationReason?: unknown;
       code?: unknown;
@@ -112,6 +116,7 @@ export default function workflowFailure(
       providerDiagnostic?: ProviderDiagnostic;
       cause?: unknown;
     };
+    conflictReason ??= snapshotReason(entry.conflictReason);
     if (entry.snapshotConflict === 'owner' || entry.snapshotConflict === 'occurrence')
       snapshotConflict ??= entry.snapshotConflict;
     if (
@@ -147,6 +152,7 @@ export default function workflowFailure(
     ...(diagnostic ? { providerDiagnostic: diagnostic } : {}),
     ...(origin ? { origin } : {}),
     ...(contention ? { contention } : {}),
+    ...(conflictReason ? { conflictReason } : {}),
     ...(committedChanges ? { committedChanges } : {}),
     ...(snapshotConflict ? { snapshotConflict } : {}),
     ...(inputVerificationReason ? { inputVerificationReason } : {}),

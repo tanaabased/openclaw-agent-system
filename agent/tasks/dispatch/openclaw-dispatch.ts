@@ -7,7 +7,7 @@ import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { isDeepStrictEqual } from 'node:util';
 import type { Static } from 'typebox';
 import { Value } from 'typebox/value';
-import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
+import { snapshotGuard, stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
 import { privateStateFileLockBusyErrorCode } from '../../../core/private-state-file-lock.ts';
 import openClawDeliveryRecovery from '../delivery/openclaw-delivery-recovery.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
@@ -122,6 +122,16 @@ export async function checkpointOpenClawDispatchFailure(
     ...(stage ? { stage } : {}),
     ...(error instanceof IssueSessionMismatchError ? { mismatchedField: error.field } : {}),
   };
+}
+
+export function assertUniqueActiveIssues(records: OpenClawDispatchRecord[]) {
+  const activeKeys = records
+    .filter(
+      (record) =>
+        !record.supersededBy && !record.retirement && !record.reset && !record.manualIssue?.fresh,
+    )
+    .map((record) => record.issueKey);
+  if (new Set(activeKeys).size !== activeKeys.length) throw snapshotGuard('duplicate-active-issue');
 }
 
 export default class OpenClawDispatch {
@@ -936,17 +946,7 @@ export default class OpenClawDispatch {
             .occupied > current.policy.policy.maxConcurrentItems
         )
           throw new Error('dispatch-at-capacity');
-        const activeKeys = after.records
-          .filter(
-            (record) =>
-              !record.supersededBy &&
-              !record.retirement &&
-              !record.reset &&
-              !record.manualIssue?.fresh,
-          )
-          .map((record) => record.issueKey);
-        if (new Set(activeKeys).size !== activeKeys.length)
-          throw new Error(stateSnapshotConflictCode);
+        assertUniqueActiveIssues(after.records);
       },
     };
     return current.journal

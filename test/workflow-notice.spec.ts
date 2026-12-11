@@ -116,14 +116,15 @@ describe('agent/workflow-notice', () => {
     );
   });
 
-  it('should describe a private-state snapshot conflict as contention, not identity mismatch', () => {
+  it('should describe a failed snapshot guard without assuming another writer', () => {
     const notice = workflowNotice({
       event: 'failure',
       code: 'private-state-snapshot-conflict',
       changed: true,
     });
     assert.equal(notice.severity, 'warning');
-    assert.match(notice.summary, /another update changed the saved private-state snapshot/i);
+    assert.match(notice.summary, /consistency check/i);
+    assert.doesNotMatch(notice.summary, /another update/i);
     assert.match(notice.next, /preserve the existing records/i);
     assert.match(notice.next, /read the latest snapshot.*reconcile/i);
     assert.doesNotMatch(

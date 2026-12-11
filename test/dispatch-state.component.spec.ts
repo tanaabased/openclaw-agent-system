@@ -294,6 +294,7 @@ describe('agent/shared dispatch state', () => {
       );
       await assert.rejects(save(), {
         code: 'private-state-snapshot-conflict',
+        conflictReason: 'dispatch-snapshot-changed',
         committedChanges: [
           'task:' + task.id.slice(0, 12) + ':retirement ← dispatch:retire run=run-a call=call-a',
         ],

@@ -329,6 +329,9 @@ export default async function openClawReview(
             'review-next',
             stage,
             reviewTarget(record),
+            reset
+              ? undefined
+              : new DispatchSnapshotConflict({ records: [expected] }, latest, record.id),
           );
         return live;
       };

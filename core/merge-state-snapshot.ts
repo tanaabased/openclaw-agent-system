@@ -2,6 +2,35 @@ import { isDeepStrictEqual } from 'node:util';
 
 export const stateSnapshotConflictCode = 'private-state-snapshot-conflict';
 
+const conflictReasons = [
+  'duplicate-active-issue',
+  'dispatch-snapshot-changed',
+  'work-owner-changed',
+  'concurrent-merge',
+  'intake-scan-changed',
+  'intake-baseline-mismatch',
+  'intake-assignment-consumed',
+  'journal-scope-mismatch',
+  'sqlite-record-update-count',
+  'record-retiring-or-reset',
+  'record-or-caller-changed',
+  'intake-observation-changed',
+  'pickup-occurrence-changed',
+  'codex-owner-changed',
+  'codex-occurrence-changed',
+] as const;
+
+export function snapshotReason(value: unknown) {
+  return conflictReasons.find((reason) => value === reason);
+}
+
+export function snapshotGuard(reason: (typeof conflictReasons)[number]) {
+  return Object.assign(new Error(stateSnapshotConflictCode), {
+    code: stateSnapshotConflictCode,
+    conflictReason: reason,
+  });
+}
+
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -65,7 +94,7 @@ export default function mergeStateSnapshot(
       .map((id) => mergeStateSnapshot(previous.get(id), desired.get(id), latest.get(id)))
       .filter((entry) => entry !== undefined);
   }
-  throw Object.assign(new Error(stateSnapshotConflictCode), { code: stateSnapshotConflictCode });
+  throw snapshotGuard('concurrent-merge');
 }
 
 function receiptKey(value: unknown): string | undefined {

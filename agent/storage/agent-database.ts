@@ -60,7 +60,7 @@ import {
   rememberWriters,
   priorWriters,
 } from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
-import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
+import { snapshotGuard } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
 import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
@@ -1712,7 +1712,7 @@ class SqliteAgentStore extends SqliteDatabase {
               throw new Error('notification-reset-in-progress');
             const current = readDispatch(tx, scope);
             if (!current || current.scope !== journalScope)
-              throw new Error(stateSnapshotConflictCode);
+              throw snapshotGuard('journal-scope-mismatch');
             const before = custodyInputs(current.records);
             const record = change(current);
             assertCheckoutCustody(
@@ -1733,7 +1733,7 @@ class SqliteAgentStore extends SqliteDatabase {
               .set(dispatchRecordRow(record, original && dispatchRecordValue(original)))
               .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
               .run();
-            if (written.changes !== 1) throw new Error(stateSnapshotConflictCode);
+            if (written.changes !== 1) throw snapshotGuard('sqlite-record-update-count');
           },
           { behavior: 'immediate' },
         ),
