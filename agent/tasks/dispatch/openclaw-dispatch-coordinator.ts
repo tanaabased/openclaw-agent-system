@@ -1,7 +1,6 @@
 import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import { workflowFeedbackAccepting } from '../../../channels/github/feedback-policy.ts';
 import {
   githubNotificationItemMatchesSelector,
@@ -575,47 +574,45 @@ export default class OpenClawDispatchCoordinator {
         caller,
       });
     }
-    // Compare activity against committed turn progress, not our own pending completion.
-    await save();
-    // Both workflows share the slot limit. Observing activity does not advance a task.
-    const observations = new Map<string, { record: OpenClawDispatchRecord; inactive: boolean }>();
-    for (const record of state.records.filter(
-      (entry) =>
-        entry.sessionCreation?.verified &&
-        entry.threadId &&
-        !entry.reset &&
-        !entry.supersededBy &&
-        !entry.cleanupPending,
-    )) {
-      try {
-        const activity = await this.context.dependencies.credential.use(
-          { ...authority, signal },
-          (request) =>
-            observeIssueActivity(request, record, this.context.dependencies.config(), 'capacity'),
-        );
-        observations.set(record.id, { record, inactive: !activity.busy });
-      } catch {
-        signal.throwIfAborted();
-        // Unknown native custody conservatively retains its existing admission slot.
-        observations.set(record.id, { record, inactive: false });
-      }
-    }
-    if (observations.size) {
-      await authority.assertCurrent?.();
-      await current.journal.checkpoint(
-        state.resetGeneration,
-        (latest) => {
-          for (const record of latest.records) {
-            const observed = observations.get(record.id);
-            if (!observed) continue;
-            // Never free a slot from a stale observation or save over reviewer progress.
-            record.nativeInactive = observed.inactive && isDeepStrictEqual(record, observed.record);
+    await current.journal.checkpointObservedRecords(
+      state,
+      async () => {
+        const observations: { record: OpenClawDispatchRecord; value: boolean }[] = [];
+        for (const record of state.records.filter(
+          (entry) =>
+            entry.sessionCreation?.verified &&
+            entry.threadId &&
+            !entry.reset &&
+            !entry.supersededBy &&
+            !entry.cleanupPending,
+        )) {
+          let inactive = false;
+          try {
+            const activity = await this.context.dependencies.credential.use(
+              { ...authority, signal },
+              (request) =>
+                observeIssueActivity(
+                  request,
+                  record,
+                  this.context.dependencies.config(),
+                  'capacity',
+                ),
+            );
+            inactive = !activity.busy;
+          } catch {
+            signal.throwIfAborted();
           }
-        },
-        signal,
-      );
-    }
-    await save();
+          observations.push({ record, value: inactive });
+        }
+        if (observations.length) await authority.assertCurrent?.();
+        return observations;
+      },
+      (live, unchanged, inactive) => {
+        if (live) live.nativeInactive = unchanged && inactive;
+      },
+      signal,
+      save,
+    );
     const capacity = dispatchCapacity(
       state,
       current.policy.policy.maxConcurrentItems,

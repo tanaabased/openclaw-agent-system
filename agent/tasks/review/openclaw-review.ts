@@ -272,8 +272,7 @@ export default async function openClawReview(
     };
     const now = Date.now();
     type Record = OpenClawDispatchState['records'][number];
-    // Compare the evidence used by the read, not the journal revision. Check again
-    // inside the SQLite commit so a same-review change cannot race the save.
+    // Compare the selected records inside the commit, including any competing admission.
     const checkpoint = async (
       stage: 'admission' | 'feedback' | 'waiting',
       target: string,
@@ -281,20 +280,15 @@ export default async function openClawReview(
       update: (latest: OpenClawDispatchState) => void,
     ) => {
       const expected = state.records.filter(select);
-      const check = (latest: OpenClawDispatchState) => {
-        if (latest.resetGeneration !== state.resetGeneration)
-          throw new Error('notification-reset-stale-operation');
-        if (!isDeepStrictEqual(latest.records.filter(select), expected))
-          throw new Error('private-state-snapshot-conflict');
-      };
       try {
-        await journal.transaction(
-          async (latest, commit) => {
-            check(latest);
+        await journal.checkpoint(
+          state.resetGeneration,
+          (latest) => {
+            if (!isDeepStrictEqual(latest.records.filter(select), expected))
+              throw new Error('private-state-snapshot-conflict');
             update(latest);
-            await commit();
           },
-          { signal, validate: check },
+          signal,
         );
       } catch (error) {
         if (

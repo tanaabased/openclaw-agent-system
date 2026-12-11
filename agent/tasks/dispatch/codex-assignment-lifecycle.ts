@@ -19,7 +19,6 @@ import { connectCodexThreads } from '../../codex-thread-client.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
 import { dispatchAdmission, managedIssueState } from '../managed-issue.ts';
 import pendingRetirement from '../retirement/pending-retirement.ts';
-import { isDeepStrictEqual } from 'node:util';
 import reconcileAssignmentLifecycle, {
   lifecycleCandidates,
   observeMembership,
@@ -137,15 +136,13 @@ export default async function reconcileCodexLifecycle(
               return false;
             }
           }
-          await store.checkpoint(
-            snapshot.resetGeneration,
-            (state) => {
-              for (const record of candidates) {
-                const live = state.records.find((r) => r.id === record.id);
-                if (!live || !isDeepStrictEqual(record, live)) continue;
-                live.lifecycleCheckedAt = now;
-                delete live.lifecyclePending;
-              }
+          await store.checkpointObservedRecords(
+            snapshot,
+            async () => candidates.map((record) => ({ record, value: now })),
+            (live, unchanged, checkedAt) => {
+              if (!live || !unchanged) return;
+              live.lifecycleCheckedAt = checkedAt;
+              delete live.lifecyclePending;
             },
             signal,
           );

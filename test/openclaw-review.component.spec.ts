@@ -141,7 +141,20 @@ describe('openclaw independent review', () => {
         target: `https://github.com/owner/repo/pull/${number}`,
         assessment: { complexity: 'low', reason: 'Review the current failed checks.' },
       });
-    await call('scan');
+    // A competing scan admits the same review after the outer scan takes its snapshot.
+    const discover = provider.discoverReviewRequests;
+    provider.discoverReviewRequests = async (...args) => {
+      provider.discoverReviewRequests = discover;
+      await call('scan');
+      return discover(...args);
+    };
+    const competing = await call('scan');
+    assert.match(
+      String('presentation' in competing && competing.presentation),
+      /admission.*review record changed/,
+    );
+    const { journal: admitted } = await f.service.scope(f.manifest, f.root);
+    assert.equal((await admitted.read()).records.filter((r) => r.reviewAdmission).length, 1);
     assert.equal((await call('next')).status, 'routing-required');
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();

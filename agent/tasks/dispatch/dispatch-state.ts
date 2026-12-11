@@ -823,6 +823,32 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   }
 
   /** Make a local decision from the same SQLite snapshot that retains its result. */
+  async checkpointObservedRecords<T>(
+    baseline: DispatchState<R>,
+    observe: () => Promise<{ record: R; value: T }[]>,
+    apply: (live: R | undefined, unchanged: boolean, value: T) => void,
+    signal?: AbortSignal,
+    save?: () => Promise<void>,
+  ) {
+    // A transaction's save commits pending work and refreshes its in-memory baseline.
+    await save?.();
+    const generation = baseline.resetGeneration;
+    const observed = await observe();
+    if (observed.length)
+      await this.checkpoint(
+        generation,
+        (latest) => {
+          const byId = new Map(latest.records.map((record) => [record.id, record]));
+          for (const { record, value } of observed) {
+            const live = byId.get(record.id);
+            apply(live, !!live && isDeepStrictEqual(live, record), value);
+          }
+        },
+        signal,
+      );
+    await save?.();
+  }
+
   async checkpoint<T>(
     generation: DispatchState<R>['resetGeneration'],
     change: (state: DispatchState<R>) => T,

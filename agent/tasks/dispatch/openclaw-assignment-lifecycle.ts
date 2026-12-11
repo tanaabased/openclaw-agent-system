@@ -784,16 +784,15 @@ export default async function reconcileOpenClawLifecycle(input: {
             // Let the lifecycle owner classify an unavailable observation.
           }
           if (routine) {
-            await current.journal.checkpoint(
-              snapshot.resetGeneration,
-              (state) => {
-                const record = state.records.find((entry) => entry.id === expected.id);
-                if (!record || !isDeepStrictEqual(record, expected))
-                  throw new Error('private-state-snapshot-conflict');
+            await current.journal.checkpointObservedRecords(
+              snapshot,
+              async () => [{ record: expected, value: copy.nativeInactive }],
+              (record, unchanged, inactive) => {
+                if (!record || !unchanged) throw new Error('private-state-snapshot-conflict');
                 record.lifecycleCheckedAt = now;
                 delete record.lifecyclePending;
-                if (copy.nativeInactive === undefined) delete record.nativeInactive;
-                else record.nativeInactive = copy.nativeInactive;
+                if (inactive === undefined) delete record.nativeInactive;
+                else record.nativeInactive = inactive;
               },
               authority.signal,
             );

@@ -221,6 +221,45 @@ describe('agent/shared dispatch state', () => {
     );
   });
 
+  it('commits pending progress before observing and skips only the stale member of a batch', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const open = () =>
+      new OpenClawDispatchStore(
+        scope,
+        sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope),
+      );
+    const worker = open();
+    const peer = open();
+    await seedState(worker, {
+      ...(await worker.read()),
+      records: [pending(), pending('b'.repeat(64))],
+    });
+    await worker.transaction(async (state, save) => {
+      state.records[0]!.intakeReportedAt = 1;
+      await worker.checkpointObservedRecords(
+        state,
+        async () => {
+          assert.equal((await peer.read()).records[0]!.intakeReportedAt, 1);
+          await peer.transaction(async (latest, commit) => {
+            latest.records[1]!.blocker = 'peer update';
+            await commit();
+          });
+          return state.records.map((record) => ({ record, value: 2 }));
+        },
+        (live, unchanged, value) => {
+          if (live && unchanged) live.lifecycleCheckedAt = value;
+        },
+        undefined,
+        save,
+      );
+      assert.deepEqual(
+        state.records.map((r) => r.lifecycleCheckedAt),
+        [2, undefined],
+      );
+      assert.equal(state.records[1]!.blocker, 'peer update');
+    });
+  });
+
   it('rejects a stale task checkpoint after a peer records retirement', async () => {
     const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
     const open = () =>
