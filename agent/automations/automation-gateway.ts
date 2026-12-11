@@ -304,24 +304,9 @@ export function createAutomationGateway(
 
 export const requestAutomationGateway: AutomationGateway = async (method, params) => {
   const { callGatewayFromCli } = await import('openclaw/plugin-sdk/gateway-runtime');
-  return createAutomationGateway(callGatewayFromCli, undefined, async (method) => {
-    const { default: waitForAutomationGateway, waitForSchedulerConfig } =
-      await import('./automation-gateway-readiness.ts');
+  return createAutomationGateway(callGatewayFromCli, undefined, async () => {
+    const { default: waitForAutomationGateway } = await import('./automation-gateway-readiness.ts');
     await waitForAutomationGateway();
-    if (method === 'cron.add' || method === 'cron.update')
-      await waitForSchedulerConfig(method, (timeout, signal) =>
-        callGatewayFromCli(
-          'config.get',
-          { timeout: String(timeout) },
-          {},
-          {
-            progress: false,
-            scopes: ['operator.read'],
-            sharedStateMode: 'read-only',
-            signal,
-          },
-        ),
-      );
   })(method, params);
 };
 operatorGateways.add(requestAutomationGateway);
