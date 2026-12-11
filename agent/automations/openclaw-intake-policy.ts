@@ -1,5 +1,5 @@
 import openClawDispatchTrigger from './openclaw-dispatch-trigger.ts';
-import automationModels from './automation-models.ts';
+import automationModels, { coordinatorProfile } from './automation-models.ts';
 import reviewJobs, { reviewAutomationId } from './review-jobs.ts';
 import issuePickupJobs, { issuePickupAutomationId } from './issue-pickup-jobs.ts';
 import { issueChatTitleGuidance } from '../tasks/dispatch/issue-chat-title.ts';
@@ -56,7 +56,7 @@ export default function openclawIntakeJobs(manifest: AgentManifest): ResolvedAut
             missedRun: 'native',
           },
           thread: { name: 'ISSUE ASSIGNMENTS' },
-          model: settings.model ?? 'default',
+          model: settings.model ?? coordinatorProfile(manifest.models),
           ...(settings.effort === undefined ? {} : { effort: settings.effort }),
           overrides: {},
           payload: { kind: 'prompt', prompt: message },

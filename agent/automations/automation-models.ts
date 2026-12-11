@@ -14,6 +14,11 @@ import {
   type AgentModelsConfiguration,
 } from '../../manifest/models-schema.ts';
 
+/** Keep coordinator selection independent of the work it routes. */
+export function coordinatorProfile(models: AgentModelsConfiguration | undefined) {
+  return models?.low ? 'low' : 'default';
+}
+
 /** resolve once before planning or mutation; native adapters validate actual model availability. */
 export default function automationModels(
   jobs: ResolvedAutomation[],

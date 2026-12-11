@@ -940,7 +940,7 @@ describe('agent/codex-intake', () => {
     };
     assert.equal(codexIntakeJobs(value).length, 1);
     assert.throws(() => codexIntakeJobs({ ...value, models: undefined }), {
-      code: 'intake-low-profile-required',
+      code: 'intake-default-profile-required',
     });
     const job = codexIntakeJobs(value)[0]!;
     const originalDigest = codexIntakePolicy(value)!.digest;

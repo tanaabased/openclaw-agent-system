@@ -1,5 +1,5 @@
 import openClawDispatchTrigger from './openclaw-dispatch-trigger.ts';
-import automationModels from './automation-models.ts';
+import automationModels, { coordinatorProfile } from './automation-models.ts';
 import codexDispatchHandoff from '../tasks/dispatch/codex-dispatch-handoff.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
@@ -30,7 +30,7 @@ export default function reviewJobs(
           seconds: githubWorkflowIntervalMinutes(policy, 'reviewRequest') * 60,
         },
         thread: { name: 'REVIEW REQUESTS' },
-        model: settings.model ?? (manifest.models?.low ? 'low' : 'default'),
+        model: settings.model ?? coordinatorProfile(manifest.models),
         ...(settings.effort === undefined ? {} : { effort: settings.effort }),
         overrides: {},
         ...(adapter === 'openclaw'
