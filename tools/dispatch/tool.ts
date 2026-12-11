@@ -448,6 +448,30 @@ export default function createDispatchTool(input: {
                 presentationInstructions: workflowNoticeInstructions(true),
               };
             }
+            if (
+              result &&
+              'code' in result &&
+              result.code === 'private-state-snapshot-conflict' &&
+              'notice' in result &&
+              result.notice &&
+              'message' in result.notice
+            ) {
+              // Preserve the original private card even when a coordinator paraphrases its final reply.
+              const presentation = result.notice.message;
+              api.logger?.warn?.(
+                `code=private-state-snapshot-conflict ${JSON.stringify({
+                  operation: workflowFailureScope('openclaw', 'dispatch', params).operation,
+                  call: /^[\w.|:-]{1,256}$/u.test(id) ? id : undefined,
+                  presentation,
+                })}`,
+              );
+              result = {
+                ...result,
+                presentation,
+                presentationInstructions:
+                  'Copy this private conflict presentation verbatim into the coordinator result. Preserve it alongside any completed work, even if a subsequent report is empty.',
+              };
+            }
             const delivered = contextMaterialTransport(result, { tool: 'agent_system_dispatch' });
             return {
               content: [{ type: 'text' as const, text: JSON.stringify(delivered) }],

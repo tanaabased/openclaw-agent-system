@@ -495,13 +495,16 @@ describe('tools/dispatch/tool', () => {
 
   it('identifies the review operation on an unscoped snapshot conflict', async () => {
     const f = fixture();
-    f.adapter.service.run = async () => {
+    f.adapter.service.runModel = async () => {
       throw new Error('private-state-snapshot-conflict');
     };
     const call = { ...event, params: { action: 'review', operation: 'next' } };
     await f.hook(call, coordinator);
     const result = await f.build().execute(call.toolCallId, call.params);
-    assert.match(JSON.stringify(result.details), /dispatch:review:next · dispatch/);
+    const details = result.details as { notice: { message: string }; presentation: string };
+    assert.equal(typeof details.presentation, 'string', JSON.stringify(details));
+    assert.match(details.presentation, /dispatch:review:next · dispatch/);
+    assert.equal(details.presentation, details.notice.message);
   });
 
   it('should return a redacted git provider failure card from the native dispatch boundary', async () => {
