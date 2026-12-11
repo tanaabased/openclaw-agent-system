@@ -275,7 +275,28 @@ describe('openclaw independent review', () => {
       'independent checkpoint',
     );
     provider.listIssueComments = comments;
-    assert.equal((await call('next')).status, 'routing-required');
+    const itemBeforePoll = provider.getItem;
+    const newerPoll = Date.now();
+    let interleaved = false;
+    provider.getItem = async (...args) => {
+      if (!interleaved && args[2] === feedbackPR.number) {
+        interleaved = true;
+        await journal.transaction(async (state, save) => {
+          state.records.find((r) => r.id === existing.id)!.lifecycleCheckedAt = newerPoll;
+          await save();
+        });
+      }
+      return itemBeforePoll(...args);
+    };
+    const routedPeer = await call('next');
+    provider.getItem = itemBeforePoll;
+    assert.equal(interleaved, true);
+    assert.equal(routedPeer.status, 'routing-required');
+    assert.equal(
+      'target' in routedPeer && routedPeer.target,
+      `https://github.com/owner/repo/pull/${ciPR.number}`,
+    );
+    assert.equal((await f.record(reviewer)).lifecycleCheckedAt, newerPoll);
     assert.deepEqual(
       ciReads,
       [ciPR.pullRequest.headSha],

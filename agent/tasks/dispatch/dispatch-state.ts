@@ -992,6 +992,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     waitForLock = true,
     operation: Exclude<PrivateStateLockOperation, 'intake-commit'> = 'dispatch-commit',
     signal?: AbortSignal,
+    lifecycleTargetId?: string,
   ): Promise<T> {
     const intake = operation === 'intake-observation';
     const snapshotForOperation = async () => {
@@ -1028,6 +1029,57 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         const save = async () => {
           guard.assertHeld();
           await this.assertManagement();
+          if (
+            this.contract.runtime === 'openclaw' &&
+            [
+              'assignment-lifecycle',
+              'review-next',
+              'review-scan',
+              'review-dispatch',
+              'issue-launch',
+              'assignment-recovery',
+            ].includes(operation)
+          ) {
+            // these locked operations don't depend on assignment discovery progress.
+            // peer feedback may affect capacity; only single-target lifecycle ignores it.
+            const dependencies = (value: DispatchState<R>, independentOccurrence: boolean) => ({
+              ...(independentOccurrence ? { ...value, openclawOccurrence: undefined } : value),
+              discoveryRun: undefined,
+              discoveryProgress: undefined,
+              discoveryRevision: undefined,
+              records:
+                operation === 'assignment-lifecycle' && lifecycleTargetId
+                  ? value.records.map((record) =>
+                      record.id === lifecycleTargetId ? record : { ...record, feedback: undefined },
+                    )
+                  : value.records,
+            });
+            const saved = await this.contract.persistence.checkpoint(this.scope, (stored) => {
+              guard.assertHeld();
+              const raw = normalizeDispatchPickup(stored);
+              this.validateEnvelope(raw);
+              if (raw.resetGeneration !== committed.resetGeneration)
+                throw new Error('notification-reset-stale-operation');
+              const independentOccurrence =
+                !!raw.openclawOccurrence &&
+                isDeepStrictEqual({ ...state, records: committed.records }, committed);
+              if (
+                !isDeepStrictEqual(
+                  dependencies(snapshot.raw, independentOccurrence),
+                  dependencies(raw, independentOccurrence),
+                )
+              )
+                throw new DispatchSnapshotConflict(snapshot.raw, raw);
+              const latest = this.project(raw);
+              const merged = mergeStateSnapshot(committed, state, latest) as DispatchState<R>;
+              const next = this.prepareSave(merged, { raw, state: latest }, latest, false, restore);
+              return { state: next.raw, result: next };
+            });
+            refreshStateSnapshot(state, saved.retained);
+            snapshot = { raw: saved.raw, state: this.project(saved.raw) };
+            committed = structuredClone(snapshot.state);
+            return;
+          }
           const freshSnapshot = await snapshotForOperation();
           const current = freshSnapshot.state;
           // A record-only checkpoint does not own the independently registered scan.

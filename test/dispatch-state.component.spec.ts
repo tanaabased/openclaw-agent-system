@@ -124,6 +124,68 @@ describe('agent/shared dispatch state', () => {
     assert.equal((await pickup.read()).resetGeneration, 'pickup');
   });
 
+  it('keeps review lifecycle moving across independent assignment feedback and discovery writes', async () => {
+    const lifecycle = openclawStore(scope);
+    const assignment = openclawStore(scope);
+    const other = pending('c'.repeat(64));
+    await lifecycle.transaction(async (state, save) => {
+      state.records.push(pending(), other);
+      await save();
+    });
+    const update = (changeOwner: boolean) =>
+      lifecycle.exclusive(
+        async (state, save) => {
+          await assignment.transaction(async (latest, commit) => {
+            latest.discoveryRevision = (latest.discoveryRevision ?? 0) + 1;
+            latest.records[1]!.feedback = { baseline: {}, events: [] };
+            if (changeOwner) latest.records[0]!.context = 'changed';
+            await commit();
+          });
+          state.records[0]!.lifecycleCheckedAt = changeOwner ? 2 : 1;
+          await save();
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        pending().id,
+      );
+    await update(false);
+    await assert.rejects(update(true), /private-state-snapshot-conflict/);
+    const latest = await lifecycle.read();
+    assert.equal(latest.discoveryRevision, 2);
+    assert.deepEqual(latest.records[1]!.feedback, { baseline: {}, events: [] });
+    assert.equal(latest.records[0]!.lifecycleCheckedAt, 1);
+    assert.equal(latest.records[0]!.context, 'changed');
+  });
+
+  it('should preserve discovery progress during locked review publication but reject competing record changes', async () => {
+    const store = openclawStore(scope);
+    await store.transaction(async (state, save) => {
+      state.records.push(pending());
+      await save();
+    });
+    const publish = (race: boolean) =>
+      store.exclusive(
+        async (state, save) => {
+          await store.transaction(async (latest, commit) => {
+            latest.discoveryRevision = (latest.discoveryRevision ?? 0) + 1;
+            if (race) latest.records[0]!.context = 'new owner context';
+            await commit();
+          });
+          state.records[0]!.lifecycleCheckedAt = race ? 2 : 1;
+          await save();
+        },
+        true,
+        'review-dispatch',
+      );
+    await publish(false);
+    await assert.rejects(publish(true), /private-state-snapshot-conflict/);
+    const result = await store.read();
+    assert.equal(result.discoveryRevision, 2);
+    assert.equal(result.records[0]!.context, 'new owner context');
+    assert.equal(result.records[0]!.lifecycleCheckedAt, 1);
+  });
+
   it('lets assignment proceed during retirement observation and does not resurrect a settled receipt', async () => {
     const store = openclawStore(scope);
     const receipt = {

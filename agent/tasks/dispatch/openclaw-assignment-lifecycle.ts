@@ -789,6 +789,18 @@ export default async function reconcileOpenClawLifecycle(input: {
               snapshot,
               async () => [{ record: expected, value: copy.nativeInactive }],
               (record, unchanged, inactive) => {
+                // another poll won: discard our stale activity observation, not the review pass.
+                if (
+                  !unchanged &&
+                  record &&
+                  record.lifecycleCheckedAt !== undefined &&
+                  record.lifecycleCheckedAt > (expected.lifecycleCheckedAt ?? -Infinity) &&
+                  isDeepStrictEqual(record, {
+                    ...expected,
+                    lifecycleCheckedAt: record.lifecycleCheckedAt,
+                  })
+                )
+                  return;
                 if (!record || !unchanged)
                   throw new DispatchSnapshotConflict(
                     { records: [expected] },
@@ -840,6 +852,7 @@ export default async function reconcileOpenClawLifecycle(input: {
           true,
           'assignment-lifecycle',
           authority.signal,
+          expected.id,
         );
         if (!intent) break;
         if (intent.remove) {
@@ -945,5 +958,6 @@ export default async function reconcileOpenClawLifecycle(input: {
     true,
     'assignment-lifecycle',
     input.budget?.signal ?? authority.signal,
+    input.targetId,
   );
 }
