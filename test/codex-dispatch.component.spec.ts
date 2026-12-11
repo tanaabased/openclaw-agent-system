@@ -918,7 +918,7 @@ describe('agent/codex dispatch', () => {
     assert.equal((await fixtureState.next()).status, 'idle');
     assert.match(
       String((await fixtureState.report()).response),
-      /Pending locally:\*\* 1 · \*\*Owned elsewhere:\*\* 0/,
+      /Pending locally:\*\* 1\n> - \*\*Owned elsewhere:\*\* 0/,
     );
     assert.deepEqual(fixtureState.gitCalls, []);
     assert.equal(comments.length, 1);
@@ -983,7 +983,7 @@ describe('agent/codex dispatch', () => {
     assert.equal((loser.claim as { status: string }).status, 'other-owner');
     await fixtureState.next();
     const report = await fixtureState.report();
-    assert.match(String(report.response), /Pending locally:\*\* 0 · \*\*Owned elsewhere:\*\* 1/);
+    assert.match(String(report.response), /Pending locally:\*\* 0\n> - \*\*Owned elsewhere:\*\* 1/);
     assert.doesNotMatch(String(report.response), /1 issue pending|on the next check/i);
     assert.deepEqual(fixtureState.gitCalls, []);
     assert.equal(
@@ -2809,7 +2809,7 @@ describe('agent/codex dispatch', () => {
     await reassign();
     assert.equal((await fixtureState.next()).status, 'idle');
     const response = String((await fixtureState.report()).response);
-    assert.match(response, /\*\*Active:\*\* 1 issues · \*\*Pending locally:\*\* 0/);
+    assert.match(response, /\*\*Active:\*\* 1 issues\n> - \*\*Pending locally:\*\* 0/);
     assert.doesNotMatch(response, /issues? pending/);
     assert.equal(((await fixtureState.readDispatchState()).records as unknown[]).length, 1);
   });

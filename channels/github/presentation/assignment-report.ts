@@ -21,22 +21,22 @@ export function assignmentReport(input: {
   lines: string[];
 }) {
   const lines = [...input.lines];
-  const active = `**Active:** ${input.active} issues`;
-  lines.push(
-    input.blocker || input.pending === undefined
-      ? active
-      : `${active} · **Pending locally:** ${input.pending} · **Owned elsewhere:** ${input.ownedElsewhere ?? 0}`,
-  );
+  lines.push(`- **Active:** ${input.active} issues`);
+  if (!input.blocker && input.pending !== undefined)
+    lines.push(
+      `- **Pending locally:** ${input.pending}`,
+      `- **Owned elsewhere:** ${input.ownedElsewhere ?? 0}`,
+    );
   if (input.queuedFeedback) {
     const { items, owners } = input.queuedFeedback;
     lines.push(
-      `**Queued feedback:** ${items} item${items === 1 ? '' : 's'} across ${owners} issue${owners === 1 ? '' : 's'}`,
+      `- **Queued feedback:** ${items} item${items === 1 ? '' : 's'} across ${owners} issue${owners === 1 ? '' : 's'}`,
     );
   }
   lines.push(
-    `**Retirement pending:** ${input.retirementPending}`,
-    `**Awaiting reassignment:** ${input.awaitingReassignment}`,
-    `**Slots:** ${input.capacity.occupied}/${input.slots} occupied · ${input.capacity.available} available`,
+    `- **Retirement pending:** ${input.retirementPending}`,
+    `- **Awaiting reassignment:** ${input.awaitingReassignment}`,
+    `- **Slots:** ${input.capacity.occupied}/${input.slots} occupied · ${input.capacity.available} available`,
   );
   if (input.blocker) {
     const notice = workflowNotice({

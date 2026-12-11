@@ -868,7 +868,7 @@ describe('agent/openclaw dispatch', () => {
     const report = await run('report');
     assert.match(
       String('response' in report && report.response),
-      /Pending locally:\*\* 0 · \*\*Owned elsewhere:\*\* 1/,
+      /Pending locally:\*\* 0\n> - \*\*Owned elsewhere:\*\* 1/,
     );
     fixtureState.service.dependencies.claimStore!.read = async () =>
       assert.fail('replaying the same report must not read claims again');
