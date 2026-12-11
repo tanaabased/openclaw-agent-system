@@ -499,7 +499,12 @@ describe('agent/tasks/review native first review', () => {
     const recovered = await call('reconcile', {}, 'issue-thread');
     assert.equal(recovered.status, 'reconciled');
     assert.ok('presentation' in result && typeof result.presentation === 'string');
-    assert.ok(result.presentation.includes('@operator Fix the demonstrated failed assertion.'));
+    assert.match(reviews[0]!.body, /^@operator Fix the demonstrated failed assertion\.(?:\n|$)/u);
+    assert.ok(
+      result.presentation.includes(
+        '[@operator](https://github.com/operator) Fix the demonstrated failed assertion.',
+      ),
+    );
     assert.ok(result.presentation.includes(target + '#pullrequestreview-81'));
     assert.ok('presentation' in recovered && recovered.presentation === result.presentation);
     assert.equal(writes, 1);
