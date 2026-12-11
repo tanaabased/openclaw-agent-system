@@ -158,6 +158,40 @@ describe('agent/shared dispatch state', () => {
     assert.equal(latest.records[0]!.context, 'changed');
   });
 
+  it('preserves unrelated admissions during lifecycle saves but guards shared checkouts', async () => {
+    const store = openclawStore(scope);
+    const target = prepared();
+    await store.transaction(async (state, save) => {
+      state.records.push(target);
+      await save();
+    });
+    const observe = (shared: boolean) =>
+      store.exclusive(
+        async (state, save) => {
+          await store.transaction(async (latest, commit) => {
+            latest.records.push({
+              ...pending((shared ? 'd' : 'c').repeat(64)),
+              ...(shared ? { worktree: target.worktree } : {}),
+            });
+            latest.discoveryCheckedAt = shared ? 2 : 1;
+            await commit();
+          });
+          state.records[0]!.lifecycleCheckedAt = shared ? 2 : 1;
+          await save();
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        target.id,
+      );
+    await observe(false);
+    await assert.rejects(observe(true), /private-state-snapshot-conflict/);
+    const latest = await store.read();
+    assert.equal(latest.records.length, 3);
+    assert.equal(latest.records[0]!.lifecycleCheckedAt, 1);
+    assert.equal(latest.discoveryCheckedAt, 2);
+  });
+
   it('should preserve discovery progress during locked review publication but reject competing record changes', async () => {
     const store = openclawStore(scope);
     await store.transaction(async (state, save) => {

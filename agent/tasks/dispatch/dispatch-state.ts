@@ -1042,26 +1042,35 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
               'assignment-recovery',
             ].includes(operation)
           ) {
-            // these locked operations don't depend on assignment discovery progress.
-            // peer feedback may affect capacity; only single-target lifecycle ignores it.
-            const dependencies = (value: DispatchState<R>, independentOccurrence: boolean) => ({
-              ...(independentOccurrence ? { ...value, openclawOccurrence: undefined } : value),
-              discoveryRun: undefined,
-              discoveryProgress: undefined,
-              discoveryRevision: undefined,
-              records:
-                operation === 'review-dispatch' && publicationOwner
-                  ? value.records
-                      .filter(publicationOwner)
-                      .map((record) => ({ ...record, lifecycleCheckedAt: undefined }))
-                  : operation === 'assignment-lifecycle' && lifecycleTargetId
-                    ? value.records.map((record) =>
-                        record.id === lifecycleTargetId
-                          ? record
-                          : { ...record, feedback: undefined },
-                      )
+            // A single lifecycle decision depends on its target and competing resource owners,
+            // not on unrelated admissions or the assignment scan's progress.
+            const target =
+              operation === 'assignment-lifecycle' && lifecycleTargetId
+                ? snapshot.raw.records.find((record) => record.id === lifecycleTargetId)
+                : undefined;
+            const dependencies = (value: DispatchState<R>, independentOccurrence: boolean) => {
+              if (target)
+                return value.records.filter(
+                  (record) =>
+                    record.id === target.id ||
+                    record.issueKey === target.issueKey ||
+                    (target.worktree && record.worktree === target.worktree) ||
+                    (target.threadId && record.threadId === target.threadId),
+                );
+              return {
+                ...value,
+                ...(independentOccurrence && { openclawOccurrence: undefined }),
+                discoveryRun: undefined,
+                discoveryProgress: undefined,
+                discoveryRevision: undefined,
+                records:
+                  operation === 'review-dispatch' && publicationOwner
+                    ? value.records
+                        .filter(publicationOwner)
+                        .map((record) => ({ ...record, lifecycleCheckedAt: undefined }))
                     : value.records,
-            });
+              };
+            };
             const saved = await this.contract.persistence.checkpoint(this.scope, (stored) => {
               guard.assertHeld();
               const raw = normalizeDispatchPickup(stored);
