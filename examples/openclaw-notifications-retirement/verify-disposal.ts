@@ -20,6 +20,8 @@ async function main() {
                   json_extract(data, '$.retirement.code') AS code,
                   json_extract(data, '$.nativeInactive') AS nativeInactive,
                   json_extract(data, '$.retirement.archivedAt') AS archivedAt,
+                  json_extract(data, '$.retirement.worktreeRemovalAttemptedAt') AS removalAttemptedAt,
+                  json_extract(data, '$.retirement.worktreeRemovalCode') AS removalCode,
                   json_extract(data, '$.retirement.worktreeRemovedAt') AS worktreeRemovedAt
              FROM dispatch_records WHERE id = ?`,
         )
@@ -30,7 +32,9 @@ async function main() {
         retained.code === null &&
         retained.nativeInactive === 1 &&
         typeof retained.archivedAt === 'number' &&
-        typeof retained.worktreeRemovedAt === 'number' &&
+        retained.removalCode === null &&
+        (typeof retained.worktreeRemovedAt === 'number' ||
+          (retained.worktreeRemovedAt === null && retained.removalAttemptedAt === null)) &&
         typeof retained.lastCheck === 'number'
       ) {
         assert.equal(checkpoint, undefined, 'duplicate retirement record');
