@@ -1061,7 +1061,9 @@ describe('openclaw independent review', () => {
         assert.equal(published.status, 'published');
         assert.ok(
           'presentation' in published &&
-            String(published.presentation).includes('@operator Repair the failing assertion.'),
+            String(published.presentation).includes(
+              '[@operator](https://github.com/operator) Repair the failing assertion.',
+            ),
         );
         const reconciled = await publish('reconcile');
         assert.equal(reconciled.status, 'reconciled');

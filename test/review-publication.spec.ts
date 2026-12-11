@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 
+import {
+  admitReviewFeedback,
+  reviewFeedback,
+} from '../channels/github/provider/review-feedback.ts';
 import { parseReviewRequest } from '../tools/dispatch/review-schema.ts';
 import { assertDispatchModelRequest } from '../tools/dispatch/tool-schema.ts';
 import reviewPublisher from '../channels/github/publication/review-publisher.ts';
@@ -48,6 +52,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
           number: 3,
         },
         publicationId: 'first-review',
+        authorLogin: 'operator',
         head: '1'.repeat(40),
         baseRef: reviewedBase,
         draft,
@@ -99,6 +104,30 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
 }
 
 describe('channels/github/publication/formal review', () => {
+  it('addresses a summary-only review to the author for feedback admission', async () => {
+    for (const body of [
+      'Add line five.',
+      '> @operator add line five.',
+      '@somebody Add line five.',
+      '@operator Add line five.',
+    ]) {
+      const f = fixture();
+      f.draft.comments = [];
+      f.draft.body = body;
+      await f.publisher().publish();
+      const review = f.state.reviews[0]!;
+      assert.ok(
+        review.body.startsWith(body.startsWith('@operator ') ? body : '@operator\n\n' + body),
+      );
+      const admission = admitReviewFeedback({
+        account: f.pr.author!,
+        configuration: { approvedFeedbackAuthors: [account] },
+        comment: reviewFeedback(review, []),
+      });
+      assert.equal(admission.disposition, 'approved');
+    }
+  });
+
   it('should accept long review bodies at both runtime ingresses and the publisher', async () => {
     const f = fixture('REQUEST_CHANGES');
     f.draft.body = 's'.repeat(900);
@@ -141,6 +170,8 @@ describe('channels/github/publication/formal review', () => {
     assert.ok(
       'presentation' in published.receipt && typeof published.receipt.presentation === 'string',
     );
+    assert.match(f.state.reviews[0]!.body, /^@operator\n\n/u);
+    assert.ok(published.receipt.presentation.includes('[@operator](https://github.com/operator)'));
     for (const [index, finding] of f.draft.comments.entries()) {
       for (const line of finding.body.split('\n'))
         assert.ok(published.receipt.presentation.includes('> ' + line));

@@ -37,6 +37,7 @@ export default async function publishOwnedReview(
       head: owned.reviewAdmission!.head,
       turnId,
       draft: structuredClone(input.draft),
+      authorLogin: owned.reviewAdmission!.author.login,
       attempted: false,
     };
     await save();
@@ -66,6 +67,7 @@ export default async function publishOwnedReview(
         head: publication.head,
         baseRef: admission.baseRef,
         draft: publication.draft,
+        authorLogin: publication.authorLogin,
         publicationId: publication.turnId
           ? automationHash([owned.id, publication.turnId])
           : owned.id,

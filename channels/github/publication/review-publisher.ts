@@ -14,6 +14,7 @@ import GitHubNotificationCommentPublisher, {
   type GitHubNotificationCommentPublisherDependencies,
 } from './comment-publisher.ts';
 import {
+  addressPublication,
   GitHubNotificationPublicationError,
   githubNotificationPublicationText,
   type GitHubNotificationPublicationItem,
@@ -32,6 +33,7 @@ export default function reviewPublisher(
     baseRef: string;
     draft: ReviewDraft;
     publicationId: string;
+    authorLogin: string | undefined;
   },
   dependencies: Omit<GitHubNotificationCommentPublisherDependencies, 'connect'> & {
     connect(): Promise<
@@ -60,6 +62,14 @@ export default function reviewPublisher(
   };
   const draft = structuredClone(input.draft);
   draft.body = reviewText(draft.body, 'draft.body');
+  if (input.authorLogin !== undefined) {
+    if (
+      !/^[a-z\d][a-z\d-]*(?:\[bot\])?$/iu.test(input.authorLogin) ||
+      input.authorLogin.length > 255
+    )
+      throw new Error('review-author-identity-changed');
+    draft.body = addressPublication(draft.body, input.authorLogin);
+  }
   for (const [index, comment] of draft.comments.entries()) {
     const field = `draft.comments.${index}`;
     if ((comment.startLine === undefined) !== (comment.startSide === undefined))
@@ -96,6 +106,11 @@ export default function reviewPublisher(
         item.pullRequest.baseRef !== input.baseRef
       )
         throw new Error('review-publication-revision-changed');
+      if (
+        !input.authorLogin ||
+        item.pullRequest.author?.login.toLowerCase() !== input.authorLogin.toLowerCase()
+      )
+        throw new Error('review-author-identity-changed');
       if (item.pullRequest.author?.nodeId === client.identity.nodeId)
         throw new Error('review-self-review-disallowed');
       const ci = await client.getReviewCI(owner, name, number, input.head);

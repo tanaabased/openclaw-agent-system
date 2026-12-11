@@ -79,6 +79,7 @@ export const dispatchRecordProperties = {
         head: Type.String({ pattern: '^[a-f0-9]{40,64}$' }),
         turnId: Type.Optional(text),
         draft: reviewDraftSchema,
+        authorLogin: Type.Optional(text),
         attempted: Type.Boolean(),
         rejected: Type.Optional(Type.Boolean()),
         receipt: Type.Optional(

@@ -8,7 +8,6 @@ import incomingBody from './incoming-body.ts';
 import card, {
   githubNotificationMarkdownCode as code,
   githubNotificationMarkdownText as text,
-  githubNotificationQuote as quote,
 } from './card.ts';
 import type {
   GitHubPullRequestReview,
@@ -26,7 +25,22 @@ export function publishedReview(
       title: review.state.replaceAll('_', ' '),
       summary: `[Review ↗](${review.url}) · reviewed commit ${code(review.commitId)}`,
     }),
-    ...(body ? [quote(body)] : []),
+    ...(body
+      ? [
+          githubCommentCard({
+            body,
+            label: 'Review',
+            connector: 'by',
+            publication: { url: review.url },
+            author: review.author
+              ? {
+                  label: review.author.login,
+                  url: 'https://github.com/' + encodeURIComponent(review.author.login),
+                }
+              : undefined,
+          }),
+        ]
+      : []),
     ...findings.map((finding) =>
       githubCommentCard(
         {
