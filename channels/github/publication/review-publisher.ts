@@ -36,6 +36,7 @@ export default function reviewPublisher(
     authorLogin: string | undefined;
   },
   dependencies: Omit<GitHubNotificationCommentPublisherDependencies, 'connect'> & {
+    withSubmission?<T>(submit: () => Promise<T>): Promise<T>;
     connect(): Promise<
       Pick<GitHubWorkEventClient, 'identity' | 'getItem' | 'getReviewCI'> &
         ReviewPublicationProvider
@@ -119,7 +120,7 @@ export default function reviewPublisher(
         (draft.event === 'APPROVE' && ci.state !== 'absent' && !ci.passing)
       )
         throw new Error('review-publication-ci-not-ready');
-      await dependencies.beforeCreate?.(body);
+      if (!dependencies.withSubmission) await dependencies.beforeCreate?.(body);
     },
     connect: async () => {
       const client = (connected = await dependencies.connect());
@@ -189,9 +190,15 @@ export default function reviewPublisher(
             return found;
           },
           createIssueComment: async (_owner, _name, _number, body) => {
-            return verify(
-              await client.reviews.submit(owner, name, number, input.head, { ...draft, body }),
-            );
+            const submit = () =>
+              client.reviews.submit(owner, name, number, input.head, { ...draft, body });
+            const review = dependencies.withSubmission
+              ? await dependencies.withSubmission(async () => {
+                  await dependencies.beforeCreate?.(body);
+                  return submit();
+                })
+              : await submit();
+            return verify(review);
           },
         },
       };

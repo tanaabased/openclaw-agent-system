@@ -1017,6 +1017,7 @@ describe('openclaw independent review', () => {
           const readCI = provider.getReviewCI;
           provider.getReviewCI = async (...args) => {
             provider.getReviewCI = readCI;
+            await journal.exclusive(async () => {}, false, 'assignment-lifecycle');
             await journal.transaction(async (state, save) => {
               const selected = state.records.find((r) => r.threadId === owner)!;
               selected.lifecycleCheckedAt = (selected.lifecycleCheckedAt ?? 0) + 1;
@@ -1054,6 +1055,17 @@ describe('openclaw independent review', () => {
         assert.equal(f.sends().length, 2);
         assert.equal((await publish('reconcile')).status, 'no-publication');
         assert.equal((await check()).changed, false);
+        const originalSubmit = provider.reviews.submit.bind(provider.reviews);
+        provider.reviews.submit = async (...args) => {
+          assert.equal((await f.record()).reviewPublication?.attempted, true);
+          await assert.rejects(
+            journal.exclusive(async () => {}, false, 'notification-reset-fence'),
+            {
+              code: 'private-state-file-lock-busy',
+            },
+          );
+          return originalSubmit(...args);
+        };
         const lastCheck = (await f.record()).lifecycleCheckedAt ?? 0;
         interfere('peers');
         const published = await publish('publish');

@@ -13,7 +13,7 @@ import WorkflowRequestError from '../workflow-request-error.ts';
 import observeReview from './review-observation.ts';
 import { reviewTarget } from './review-context.ts';
 
-/** Both adapters verify native custody and hold the review record lock before publication. */
+/** Both adapters verify native custody and reserve the exact review before submission. */
 export default async function publishOwnedReview(
   owned: SharedDispatchRecord,
   input: Static<typeof reviewRequestSchema>,
@@ -22,6 +22,7 @@ export default async function publishOwnedReview(
   policy: GitHubNotificationPolicy,
   fresh: () => Promise<void>,
   save: () => Promise<void>,
+  withSubmission?: <T>(submit: () => Promise<T>) => Promise<T>,
 ) {
   const observed = await observeReview(owned.reviewAdmission!, client, policy, true);
   if (input.operation === 'publish' && !turnId) throw new Error('review-native-turn-unavailable');
@@ -91,6 +92,7 @@ export default async function publishOwnedReview(
       },
       {
         connect: async () => client,
+        withSubmission,
         redactText: redactFeedback,
         exclusive: async (_key, run) => run(),
         authorize: async () => {

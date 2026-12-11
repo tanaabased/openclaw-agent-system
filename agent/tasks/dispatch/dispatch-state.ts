@@ -994,7 +994,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     operation: Exclude<PrivateStateLockOperation, 'intake-commit'> = 'dispatch-commit',
     signal?: AbortSignal,
     lifecycleTargetId?: string,
-    publicationOwner?: (record: R) => boolean,
   ): Promise<T> {
     const intake = operation === 'intake-observation';
     const snapshotForOperation = async () => {
@@ -1063,12 +1062,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
                 discoveryRun: undefined,
                 discoveryProgress: undefined,
                 discoveryRevision: undefined,
-                records:
-                  operation === 'review-dispatch' && publicationOwner
-                    ? value.records
-                        .filter(publicationOwner)
-                        .map((record) => ({ ...record, lifecycleCheckedAt: undefined }))
-                    : value.records,
               };
             };
             const saved = await this.contract.persistence.checkpoint(this.scope, (stored) => {

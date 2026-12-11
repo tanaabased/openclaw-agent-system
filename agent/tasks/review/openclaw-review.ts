@@ -1,9 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DispatchSnapshotConflict } from '../dispatch/dispatch-snapshot-conflict.ts';
-import type {
-  OpenClawDispatchRecord,
-  OpenClawDispatchState,
-} from '../dispatch/openclaw-dispatch-state.ts';
+import type { OpenClawDispatchState } from '../dispatch/openclaw-dispatch-state.ts';
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
   reviewIntake,
@@ -449,6 +446,17 @@ export default async function openClawReview(
         policy,
         fresh,
         save,
+        (submit) =>
+          journal.exclusive(
+            async (_state, _save, held) => {
+              await fresh();
+              held.throwIfAborted();
+              return submit();
+            },
+            true,
+            'review-dispatch',
+            signal,
+          ),
       );
       if (
         input.operation === 'reconcile' &&
@@ -1111,9 +1119,20 @@ export default async function openClawReview(
     return journal.transaction((state, save, signal) => run(state, save, signal, true), {
       signal: authority.signal,
     });
-  const publicationOwner =
-    !coordinator && !input.target && ['publish', 'reconcile'].includes(input.operation)
-      ? (record: OpenClawDispatchRecord) => record.threadId === caller.sessionKey
-      : undefined;
-  return journal.exclusive(run, true, operation, authority.signal, undefined, publicationOwner);
+  if (!input.target && ['publish', 'reconcile'].includes(input.operation)) {
+    // GitHub reads need no dispatch lock. Compare the exact owner at each checkpoint,
+    // including the attempted reservation under the submission fence.
+    const owners = (state: OpenClawDispatchState) =>
+      state.records
+        .filter((record) => record.threadId === caller.sessionKey)
+        .map((record) => ({ ...record, lifecycleCheckedAt: undefined }));
+    return journal.transaction(run, {
+      signal: authority.signal,
+      reconcile: (before, _proposed, latest) => {
+        if (!isDeepStrictEqual(owners(before), owners(latest)))
+          throw new DispatchSnapshotConflict(before, latest);
+      },
+    });
+  }
+  return journal.exclusive(run, true, operation, authority.signal);
 }
