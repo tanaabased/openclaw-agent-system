@@ -73,6 +73,7 @@ export const dispatchRecordProperties = {
   reviewAdmission: Type.Optional(reviewAdmissionSchema),
   reviewWaitingNotice: Type.Optional(Type.Literal(true)),
   reviewObservation: Type.Optional(Type.String({ minLength: 1 })),
+  reviewRecoveryObservation: Type.Optional(text),
   reviewPublication: Type.Optional(
     Type.Object(
       {
@@ -993,6 +994,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     operation: Exclude<PrivateStateLockOperation, 'intake-commit'> = 'dispatch-commit',
     signal?: AbortSignal,
     lifecycleTargetId?: string,
+    publicationOwner?: (record: R) => boolean,
   ): Promise<T> {
     const intake = operation === 'intake-observation';
     const snapshotForOperation = async () => {
@@ -1048,11 +1050,15 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
               discoveryProgress: undefined,
               discoveryRevision: undefined,
               records:
-                operation === 'assignment-lifecycle' && lifecycleTargetId
-                  ? value.records.map((record) =>
-                      record.id === lifecycleTargetId ? record : { ...record, feedback: undefined },
-                    )
-                  : value.records,
+                operation === 'review-dispatch' && publicationOwner
+                  ? value.records.filter(publicationOwner)
+                  : operation === 'assignment-lifecycle' && lifecycleTargetId
+                    ? value.records.map((record) =>
+                        record.id === lifecycleTargetId
+                          ? record
+                          : { ...record, feedback: undefined },
+                      )
+                    : value.records,
             });
             const saved = await this.contract.persistence.checkpoint(this.scope, (stored) => {
               guard.assertHeld();

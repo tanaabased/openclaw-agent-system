@@ -1,4 +1,3 @@
-
 import assert from 'node:assert/strict';
 
 import type {
@@ -18,6 +17,7 @@ import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
 import NotificationResetStore from '../agent/notification-reset-state.ts';
+import { reviewKey } from '../agent/tasks/review/review-admission.ts';
 import reviewClaimSource from '../agent/tasks/review/review-claim-source.ts';
 import { selectAssignmentClaim } from '../agent/tasks/dispatch/assignment-claim.ts';
 import DiscoveryBudget from '../agent/discovery-budget.ts';
@@ -87,7 +87,6 @@ describe('openclaw independent review', () => {
       _name,
       number,
     ) => {
-
       return {
         nodeId: `E_review_${number}`,
         databaseId: number,
@@ -284,7 +283,6 @@ describe('openclaw independent review', () => {
     ciReads.length = 0;
     assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
     assert.deepEqual(ciReads, [], 'closure wakes the coordinator without a ci read');
-
   });
 
   for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first'])
@@ -1015,7 +1013,57 @@ describe('openclaw independent review', () => {
         assert.equal((await publish('publish')).status, 'review-superseded');
         assert.equal(reviews.length, 0);
         pr.headSha = ci.head = originalHead;
+        const interfere = (ownerChange: boolean) => {
+          const readCI = provider.getReviewCI;
+          provider.getReviewCI = async (...args) => {
+            provider.getReviewCI = readCI;
+            await journal.transaction(async (state, save) => {
+              const selected = state.records.find((r) => r.threadId === owner)!;
+              if (ownerChange) selected.sessionCreation!.sessionId = 'replacement-session';
+              else {
+                for (const [index, prefix] of ['d', 'e'].entries()) {
+                  const peer = structuredClone(selected);
+                  peer.id = prefix.repeat(64);
+                  peer.reviewAdmission!.issue.nodeId += prefix;
+                  peer.issueKey = reviewKey(peer.reviewAdmission!);
+                  peer.reviewAdmission!.id = peer.id;
+                  peer.reviewAdmission!.issue.number += index + 10;
+                  peer.threadId = peer.request!.key = owner + prefix;
+                  peer.nativeInactive = true;
+                  state.records.push(peer);
+                }
+              }
+              await save();
+            });
+            return readCI(...args);
+          };
+        };
+        interfere(true);
+        await assert.rejects(publish('publish'), /private-state-snapshot-conflict/);
+        assert.equal(reviews.length, 0);
+        await journal.transaction(async (state, save) => {
+          state.records.find((r) => r.threadId === owner)!.sessionCreation!.sessionId =
+            String(originalSession);
+          await save();
+        });
+        assert.equal((await publish('reconcile')).status, 'no-publication');
+        assert.equal((await check()).changed, true);
+        f.active = false;
+        await call('next', { target });
+        assert.equal(f.sends().length, 2);
+        assert.equal((await publish('reconcile')).status, 'no-publication');
+        assert.equal((await check()).changed, false);
+        interfere(false);
         const published = await publish('publish');
+        const peers = (await journal.read()).records.filter((r) =>
+          [owner + 'd', owner + 'e'].includes(r.threadId ?? ''),
+        );
+        assert.equal(peers.length, 2);
+        assert.ok(peers.every((r) => r.nativeInactive));
+        await journal.transaction(async (state, save) => {
+          state.records = state.records.filter((r) => !peers.some((p) => p.id === r.id));
+          await save();
+        });
         assert.equal(published.status, 'published');
         assert.ok(
           'presentation' in published &&
@@ -1033,7 +1081,7 @@ describe('openclaw independent review', () => {
         ci.changeFingerprint = 'changed-description';
         assert.equal((await check()).changed, true);
         await call('next', { target });
-        assert.equal(f.sends().length, 2);
+        assert.equal(f.sends().length, 3);
         assert.equal((await check()).changed, false);
         f.active = false;
         pr.headSha = ci.head = 'b'.repeat(40);
@@ -1041,12 +1089,29 @@ describe('openclaw independent review', () => {
         // A PR with no checks can have identical CI evidence on two different commits.
         assert.equal((await check()).changed, true);
         await call('next');
-        assert.equal(f.sends().length, 3);
+        assert.equal(f.sends().length, 4);
         assert.equal((await f.record()).threadId, owner);
         assert.equal((await f.record()).reviewAdmission!.head, ci.head);
         assert.equal(f.creates().length, 1);
         assert.equal((await check()).changed, false);
 
+        // Lose the response after GitHub accepts the new revision; recovery must only read.
+        const submit = provider.reviews.submit.bind(provider.reviews);
+        provider.reviews.submit = async (...args) => {
+          await submit(...args);
+          throw new Error('lost submit response');
+        };
+        const retainedRun = f.child.runId;
+        f.child.runId = 'later-review-turn';
+        await assert.rejects(publish('publish'));
+        const listed = provider.reviews.listReviews;
+        provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
+        assert.equal((await publish('reconcile')).status, 'publication-uncertain');
+        assert.equal((await check()).changed, false);
+        provider.reviews.listReviews = listed;
+        assert.equal((await publish('reconcile')).status, 'reconciled');
+        assert.equal(reviews.length, 2);
+        f.child.runId = retainedRun;
         // A mention alone does not wake a formal reviewer.
         delete f.manifest.github!.notifications!.issueAssignment;
         const comment = {

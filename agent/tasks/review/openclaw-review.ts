@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DispatchSnapshotConflict } from '../dispatch/dispatch-snapshot-conflict.ts';
-import type { OpenClawDispatchState } from '../dispatch/openclaw-dispatch-state.ts';
+import type {
+  OpenClawDispatchRecord,
+  OpenClawDispatchState,
+} from '../dispatch/openclaw-dispatch-state.ts';
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
   reviewIntake,
@@ -320,11 +323,7 @@ export default async function openClawReview(
       const check = (latest: OpenClawDispatchState) => {
         const live = latest.records.find((r) => r.id === record.id);
         const reset = latest.resetGeneration !== state.resetGeneration;
-        if (
-          reset ||
-          !live ||
-          !isDeepStrictEqual(live, expected)
-        )
+        if (reset || !live || !isDeepStrictEqual(live, expected))
           throw new ReviewCheckpointConflict(
             reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
             'review-next',
@@ -442,7 +441,39 @@ export default async function openClawReview(
             }),
           }),
         );
-      return publishOwnedReview(owned, input, caller.runId, client, policy, fresh, save);
+      const result = await publishOwnedReview(
+        owned,
+        input,
+        caller.runId,
+        client,
+        policy,
+        fresh,
+        save,
+      );
+      if (
+        input.operation === 'reconcile' &&
+        ((!owned.reviewPublication?.attempted &&
+          (result.status === 'no-publication' || result.status === 'publication-not-attempted')) ||
+          (result.status === 'reconciled' &&
+            owned.reviewPublication?.receipt &&
+            owned.reviewPublication.head !== owned.reviewAdmission!.head)) &&
+        owned.reviewObservation?.startsWith('review:') &&
+        owned.reviewRecoveryObservation !== owned.reviewObservation
+      ) {
+        owned.reviewRecoveryObservation = owned.reviewObservation;
+        delete owned.reviewObservation;
+        await save();
+      }
+      if (
+        owned.reviewRecoveryObservation &&
+        !owned.reviewObservation &&
+        owned.reviewPublication?.receipt &&
+        owned.reviewPublication.head === owned.reviewAdmission!.head
+      ) {
+        owned.reviewObservation = owned.reviewRecoveryObservation;
+        await save();
+      }
+      return result;
     }
     if (input.operation === 'launch') {
       const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/u.exec(
@@ -909,7 +940,14 @@ export default async function openClawReview(
               save,
               assertCurrent: assertEvidence,
               prepare: async () => ({
-                runId: automationHash([record.id, fingerprint, caller.runId]),
+                runId: automationHash([
+                  record.id,
+                  fingerprint,
+                  caller.runId,
+                  ...(record.reviewRecoveryObservation === fingerprint && !record.reviewObservation
+                    ? ['recovery']
+                    : []),
+                ]),
                 leaf: typeof session.leaf === 'string' ? session.leaf : null,
                 message: reviewOpening(
                   admission,
@@ -1072,5 +1110,9 @@ export default async function openClawReview(
     return journal.transaction((state, save, signal) => run(state, save, signal, true), {
       signal: authority.signal,
     });
-  return journal.exclusive(run, true, operation, authority.signal);
+  const publicationOwner =
+    !coordinator && !input.target && ['publish', 'reconcile'].includes(input.operation)
+      ? (record: OpenClawDispatchRecord) => record.threadId === caller.sessionKey
+      : undefined;
+  return journal.exclusive(run, true, operation, authority.signal, undefined, publicationOwner);
 }
