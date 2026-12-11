@@ -1,4 +1,5 @@
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
+import { DispatchSnapshotConflict } from './dispatch-snapshot-conflict.ts';
 import reviewPolicy from '../review/review-policy.ts';
 import { lstat } from 'node:fs/promises';
 import type { DispatchAuthority, DispatchRequest } from '../../../credentials/session-dispatch.ts';
@@ -788,7 +789,12 @@ export default async function reconcileOpenClawLifecycle(input: {
               snapshot,
               async () => [{ record: expected, value: copy.nativeInactive }],
               (record, unchanged, inactive) => {
-                if (!record || !unchanged) throw new Error('private-state-snapshot-conflict');
+                if (!record || !unchanged)
+                  throw new DispatchSnapshotConflict(
+                    { records: [expected] },
+                    { records: record ? [record] : [] },
+                    expected.id,
+                  );
                 record.lifecycleCheckedAt = now;
                 delete record.lifecyclePending;
                 if (inactive === undefined) delete record.nativeInactive;

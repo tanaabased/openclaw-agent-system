@@ -4,7 +4,7 @@ import {
   type LockDiagnostic,
 } from '../../core/private-state-file-lock.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../../utils/provider-diagnostic.ts';
-import { DispatchSnapshotConflict } from './dispatch/dispatch-snapshot-conflict.ts';
+import { isDispatchSnapshotConflict } from './dispatch/dispatch-snapshot-conflict.ts';
 import AssessmentValidationError from './assessment/assessment-validation.ts';
 import WorkflowRequestError from './workflow-request-error.ts';
 import { ContextMaterialError } from './implementation/implementation-material.ts';
@@ -89,7 +89,7 @@ export default function workflowFailure(
     seen.add(value);
     if (seen.size > 8) break;
     step ??= failureSteps.get(value);
-    if (value instanceof DispatchSnapshotConflict && value.committedChanges.length)
+    if (isDispatchSnapshotConflict(value) && value.committedChanges.length)
       committedChanges ??= value.committedChanges;
     const innerCategory = exceptionCategory(value);
     if (category === 'error' || category === 'unknown') category = innerCategory;

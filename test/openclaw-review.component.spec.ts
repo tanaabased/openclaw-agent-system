@@ -1,3 +1,4 @@
+import { withDispatchInvocation } from '../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
 import assert from 'node:assert/strict';
 
 import type {
@@ -163,10 +164,12 @@ describe('openclaw independent review', () => {
     const { journal } = await f.service.scope(f.manifest, f.root);
     const comments = provider.listIssueComments;
     provider.listIssueComments = async (...args) => {
-      await journal.transaction(async (state, save) => {
-        state.records.find((r) => r.id === existing.id)!.context = 'changed during feedback';
-        await save();
-      });
+      await withDispatchInvocation('dispatch:next', 'assignment-run', 'assignment-call', () =>
+        journal.transaction(async (state, save) => {
+          state.records.find((r) => r.id === existing.id)!.context = 'changed during feedback';
+          await save();
+        }),
+      );
       return comments(...args);
     };
     revealFeedback = true;
@@ -174,7 +177,7 @@ describe('openclaw independent review', () => {
     assert.equal(conflict.status, 'obstacles');
     assert.match(
       String('presentation' in conflict && conflict.presentation),
-      /review-next.*feedback.*review record changed/,
+      /review-next.*feedback.*review record changed.*:context ← dispatch:next run=assignment-run call=assignment-call/,
     );
     assert.equal(f.sends().length, 1, 'stale feedback must not send a turn');
     revealFeedback = false;

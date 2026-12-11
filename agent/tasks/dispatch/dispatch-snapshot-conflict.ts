@@ -7,6 +7,7 @@ const fields = [
   'retirement',
   'reset',
   'supersededBy',
+  'context',
   'reviewObservation',
   'reviewInput',
   'reviewAdmission',
@@ -40,7 +41,24 @@ const passFields = [
   'continuationRun',
   'issuePickup',
 ] as const;
-const invocation = new AsyncLocalStorage<string | undefined>();
+// The lazy SQLite adapter and the coordinator may load separate copies of this module.
+type Writers = Record<string, string>;
+const key = Symbol.for('@tanaab/agent-system/dispatch-writer-context-v1');
+const shared = globalThis as typeof globalThis & {
+  [key]?: {
+    invocation: AsyncLocalStorage<string | undefined>;
+    evidence: WeakMap<object, Writers>;
+    conflicts: WeakSet<object>;
+  };
+};
+const { invocation, evidence, conflicts } = (shared[key] ??= {
+  invocation: new AsyncLocalStorage<string | undefined>(),
+  evidence: new WeakMap(),
+  conflicts: new WeakSet(),
+});
+export function isDispatchSnapshotConflict(error: unknown): error is DispatchSnapshotConflict {
+  return typeof error === 'object' && error !== null && conflicts.has(error);
+}
 export function withDispatchInvocation<T>(
   operation: string,
   run: string,
@@ -50,8 +68,6 @@ export function withDispatchInvocation<T>(
   const valid = [operation, run, call].every((v) => /^[\w.|:-]{1,256}$/u.test(v));
   return invocation.run(valid ? operation + ' run=' + run + ' call=' + call : undefined, work);
 }
-type Writers = Record<string, string>;
-const evidence = new WeakMap<object, Writers>();
 export const priorWriters = (value: object) => evidence.get(value);
 export function rememberWriters<T extends object>(value: T, writers?: Writers | null) {
   if (writers) evidence.set(value, writers);
@@ -93,6 +109,7 @@ export class DispatchSnapshotConflict extends Error {
   }
   constructor(before: Snapshot, current: Snapshot, recordId?: string) {
     super(stateSnapshotConflictCode);
+    conflicts.add(this);
     const changes: string[] = [];
     const value = (obj: object, key: string): unknown =>
       Object.getOwnPropertyDescriptor(obj, key)?.value;

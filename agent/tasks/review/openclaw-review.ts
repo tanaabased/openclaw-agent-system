@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { DispatchSnapshotConflict } from '../dispatch/dispatch-snapshot-conflict.ts';
 import type { OpenClawDispatchState } from '../dispatch/openclaw-dispatch-state.ts';
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
@@ -284,8 +285,9 @@ export default async function openClawReview(
         await journal.checkpoint(
           state.resetGeneration,
           (latest) => {
-            if (!isDeepStrictEqual(latest.records.filter(select), expected))
-              throw new Error('private-state-snapshot-conflict');
+            const selected = latest.records.filter(select);
+            if (!isDeepStrictEqual(selected, expected))
+              throw new DispatchSnapshotConflict({ records: expected }, { records: selected });
             update(latest);
           },
           signal,
@@ -302,6 +304,7 @@ export default async function openClawReview(
             'review-' + input.operation,
             stage,
             target,
+            error,
           );
         throw error;
       }

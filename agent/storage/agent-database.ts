@@ -56,6 +56,7 @@ import { reconcilePickupState } from '../issue-pickup-reconcile.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
 import {
   DispatchSnapshotConflict,
+  isDispatchSnapshotConflict,
   rememberWriters,
   priorWriters,
 } from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
@@ -1843,7 +1844,7 @@ class SqliteAgentStore extends SqliteDatabase {
               try {
                 return change(current);
               } catch (error) {
-                if (error instanceof DispatchSnapshotConflict) error.attribute(current);
+                if (isDispatchSnapshotConflict(error)) error.attribute(current);
                 throw error;
               }
             })();

@@ -35,8 +35,9 @@ export class ReviewCheckpointConflict extends Error {
     readonly caller: string,
     readonly stage: string,
     readonly target: string,
+    cause?: Error,
   ) {
-    super(code);
+    super(code, { cause });
   }
 }
 
@@ -57,7 +58,8 @@ export function reviewDiscoveryFailure(
         ': ' +
         (error.message === 'notification-reset-stale-operation'
           ? 'notifications reset'
-          : 'review record changed'),
+          : 'review record changed') +
+        (failure.committedChanges?.length ? ' · ' + failure.committedChanges.join(', ') : ''),
     }),
     ...(budget &&
       failure.providerDiagnostic?.classification === 'rate-limit' && {
