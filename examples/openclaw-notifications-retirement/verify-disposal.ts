@@ -8,6 +8,7 @@ async function main() {
   const before = JSON.parse(await readFile(beforePath, 'utf8'));
   assert.match(before.id, /^[a-f0-9]{64}$/u);
   const storage = join(process.env.OPENCLAW_STATE_DIR!, 'agent-system-storage');
+  let checkpoint: number | undefined;
   for (const name of await readdir(storage)) {
     if (!name.endsWith('.sqlite')) continue;
     const db = new DatabaseSync(join(storage, name), { readOnly: true });
@@ -23,10 +24,32 @@ async function main() {
              FROM dispatch_records WHERE id = ?`,
         )
         .get(before.id);
+      if (
+        process.argv[4] === '--checkpoint' &&
+        retained &&
+        retained.code === null &&
+        retained.nativeInactive === 1 &&
+        typeof retained.archivedAt === 'number' &&
+        typeof retained.worktreeRemovedAt === 'number' &&
+        typeof retained.lastCheck === 'number'
+      ) {
+        assert.equal(checkpoint, undefined, 'duplicate retirement record');
+        checkpoint = retained.lastCheck;
+        continue;
+      }
       assert.equal(retained, undefined, 'Disposal incomplete: ' + JSON.stringify(retained));
     } finally {
       db.close();
     }
+  }
+  if (process.argv[4] === '--checkpoint') {
+    // Match the lifecycle owner's one-minute observation interval.
+    process.stdout.write(
+      checkpoint === undefined
+        ? 'done'
+        : String(Math.max(0, Math.ceil((checkpoint + 60_000 - Date.now()) / 1000))),
+    );
+    return;
   }
   for (const name of await readdir(root).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];

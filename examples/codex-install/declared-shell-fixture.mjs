@@ -24,7 +24,6 @@ for (const includeDirectory of [true, false]) {
     ],
     {
       stdio: ['pipe', 'pipe', 'inherit'],
-      signal: AbortSignal.timeout(60_000),
     },
   );
   const closed = once(server, 'close');

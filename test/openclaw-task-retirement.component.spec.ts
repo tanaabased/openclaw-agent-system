@@ -1471,7 +1471,14 @@ describe('agent/openclaw task-retirement', () => {
     assert.equal(fixtureState.calls.filter(({ method }) => method === 'sessions.patch').length, 1);
   });
 
-  for (const helperState of ['listed', 'omitted', 'dashboard', 'active', 'queued'] as const)
+  for (const helperState of [
+    'listed',
+    'checkpointed',
+    'omitted',
+    'dashboard',
+    'active',
+    'queued',
+  ] as const)
     it(`should verify ${helperState} native helper custody before closed task disposal`, async () => {
       await fixtureState.prepare(await fixtureState.next());
       const target = await fixtureState.record();
@@ -1507,6 +1514,12 @@ describe('agent/openclaw task-retirement', () => {
           assert.equal(helper.archived, true);
           assert.equal(nested.archived, true);
           removals++;
+          if (helperState === 'checkpointed') {
+            await rm(input.worktree.path, { recursive: true });
+            assert.ok(input.confirmRemoved);
+            await input.confirmRemoved();
+            throw new Error('lost response after removal checkpoint');
+          }
         }
         return {
           ...input.worktree,
@@ -1537,6 +1550,24 @@ describe('agent/openclaw task-retirement', () => {
           0,
         );
         return;
+      }
+      if (helperState === 'checkpointed') {
+        const pending = await fixtureState.record();
+        assert.ok(pending.retirement?.archivedAt && pending.retirement.worktreeRemovedAt);
+        const archiveCalls = fixtureState.calls.filter(
+          ({ method }) => method === 'sessions.patch',
+        ).length;
+        fixtureState.service.dependencies.now = () => baseline + 24 * 60 * 60_000 + 60_000;
+        await fixtureState.service.run(
+          fixtureState.manifest,
+          fixtureState.root,
+          { ...fixtureState.coordinator, runId: 'finalize' },
+          { action: 'next' },
+        );
+        assert.equal(
+          fixtureState.calls.filter(({ method }) => method === 'sessions.patch').length,
+          archiveCalls,
+        );
       }
       assert.equal(await fixtureState.record(), undefined);
       assert.equal(removals, 1);
