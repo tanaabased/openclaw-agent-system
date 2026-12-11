@@ -240,6 +240,7 @@ describe('openclaw independent review', () => {
     assert.equal((await call('scan')).status, 'observed');
     provider.listIssueComments = async (...args) => {
       await journal.transaction(async (state, save) => {
+        state.records.find((r) => r.id === existing.id)!.lifecycleCheckedAt = 123456789;
         state.records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)!.context =
           'independent checkpoint';
         await save();
@@ -265,6 +266,7 @@ describe('openclaw independent review', () => {
       );
     assert.equal((await call('next')).status, 'feedback-completed');
     deps.credential.use = use;
+    assert.equal((await f.record(reviewer)).lifecycleCheckedAt, 123456789);
     assert.ok(assignmentFinished, 'assignment acquired the lock during reviewer delivery');
     assert.equal(f.sends().length, 2, 'only the original review and one feedback input');
     assert.equal(

@@ -273,6 +273,12 @@ export default async function openClawReview(
     };
     const now = Date.now();
     type Record = OpenClawDispatchState['records'][number];
+    // Poll time is bookkeeping, not feedback authority. Compare every other field.
+    const sameFeedbackRecord = (a: Record, b: Record) =>
+      isDeepStrictEqual(
+        { ...a, lifecycleCheckedAt: undefined },
+        { ...b, lifecycleCheckedAt: undefined },
+      );
     // Compare the selected records inside the commit, including any competing admission.
     const checkpoint = async (
       stage: 'admission' | 'feedback' | 'waiting',
@@ -286,7 +292,11 @@ export default async function openClawReview(
           state.resetGeneration,
           (latest) => {
             const selected = latest.records.filter(select);
-            if (!isDeepStrictEqual(selected, expected))
+            if (
+              !(stage === 'feedback' && selected.length === 1 && expected.length === 1
+                ? sameFeedbackRecord(selected[0]!, expected[0]!)
+                : isDeepStrictEqual(selected, expected))
+            )
               throw new DispatchSnapshotConflict({ records: expected }, { records: selected });
             update(latest);
           },
@@ -323,7 +333,13 @@ export default async function openClawReview(
       const check = (latest: OpenClawDispatchState) => {
         const live = latest.records.find((r) => r.id === record.id);
         const reset = latest.resetGeneration !== state.resetGeneration;
-        if (reset || !live || !isDeepStrictEqual(live, expected))
+        if (
+          reset ||
+          !live ||
+          !(stage === 'feedback-delivery'
+            ? sameFeedbackRecord(live, expected)
+            : isDeepStrictEqual(live, expected))
+        )
           throw new ReviewCheckpointConflict(
             reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
             'review-next',
