@@ -317,6 +317,31 @@ describe('openclaw independent review', () => {
       ['delivered'],
     );
 
+    // A due retirement must wake lifecycle even if unrelated discovery cannot finish.
+    const at = deps.now!();
+    await journal.transaction(async (state, save) => {
+      const record = state.records.find((r) => r.id === existing.id)!;
+      record.lifecycleCheckedAt = at - 60000;
+      record.retirement = {
+        reason: 'issue-closed',
+        at,
+        checkedAt: at,
+        eligibleAt: at,
+        intakeId: existing.id,
+      };
+      await save();
+    });
+    let discoveryStarted = false;
+    provider.discoverReviewRequests = async () => {
+      discoveryStarted = true;
+      return new Promise<never>(() => {});
+    };
+    assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
+    assert.equal(discoveryStarted, false);
+    provider.discoverReviewRequests = search;
+    assert.equal((await call('next')).status, 'unchanged');
+    assert.equal((await f.record(reviewer)).retirement, undefined, 'reopened PR stays live');
+
     ciPR.state = 'closed';
     ciReads.length = 0;
     assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);

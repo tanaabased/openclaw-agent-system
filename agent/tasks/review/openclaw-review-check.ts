@@ -58,6 +58,11 @@ export default async function openClawReviewCheck(
   const baseline = await budget.read('review-baseline', () =>
     deps.reviewBaseline!(manifest, workspace, client.identity.login),
   );
+  // Wake for known due work before discovery spends the budget. Lifecycle still
+  // revalidates the PR and native session before it can archive anything.
+  const now = (deps.now ?? Date.now)();
+  if (records.some(({ retirement }) => retirement && retirement.eligibleAt <= now))
+    return { status: 'ready', changed: true };
   const order = reviewReadOrder(deps, scope, 'check', {
     credential: client.account.observationScope ?? client.account,
     fingerprint: client.account.credentialFingerprint,
