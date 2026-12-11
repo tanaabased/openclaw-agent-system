@@ -223,6 +223,8 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
         reason === 'issue-closed' &&
         !('origin' in admitted) &&
         !managedPullRequest(admitted) &&
+        configuration.status === 'ready' &&
+        now >= record.retirement!.eligibleAt &&
         record.retirement!.retiredAt === undefined
       ) {
         record.retirement!.retiredAt = now;

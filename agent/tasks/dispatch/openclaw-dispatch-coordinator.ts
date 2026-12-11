@@ -48,7 +48,10 @@ import {
   scanOpenClawFeedback,
 } from '../feedback/openclaw-feedback-scan.ts';
 import { sameIntakeRun } from '../../openclaw-intake-pass.ts';
-import openclawIntakeReport, { type IntakeObservation } from '../../openclaw-intake-report.ts';
+import openclawIntakeReport, {
+  closedIssueCode,
+  type IntakeObservation,
+} from '../../openclaw-intake-report.ts';
 import openClawNativeTurns, { nativeTurnFor } from '../../openclaw-native-turns.ts';
 import openClawRoutingInstructions from '../../models/openclaw-routing-instructions.ts';
 import observeIssueActivity from '../../openclaw-session-activity.ts';
@@ -309,8 +312,13 @@ export default class OpenClawDispatchCoordinator {
     const actionable =
       announcementPending || feedbackPending || recoverable || workPending || pending;
     const code =
-      issues.find((record) => !record.retirement && !record.reset && record.feedback?.code)
-        ?.feedback?.code ??
+      issues.find(
+        (record) =>
+          !record.retirement &&
+          !record.reset &&
+          record.feedback?.code &&
+          record.feedback.code !== closedIssueCode,
+      )?.feedback?.code ??
       lifecycleFailure ??
       intakeFailure;
     return {
@@ -381,6 +389,7 @@ export default class OpenClawDispatchCoordinator {
           state,
           intake,
           observation,
+          debug: manifest.debug,
           claims,
           slots: current.selected.policy.maxConcurrentItems,
         });

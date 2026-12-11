@@ -14,6 +14,11 @@ import type {
   GitHubPullRequestReviewComment,
 } from '../provider/review-types.ts';
 
+import type { AssignmentClaimState } from '../../../agent/tasks/dispatch/assignment-claim-store.ts';
+import { assignmentClaimKey } from '../../../agent/tasks/dispatch/assignment-claim.ts';
+import reviewClaimSource from '../../../agent/tasks/review/review-claim-source.ts';
+import type { ReviewAdmission } from '../../../agent/tasks/review/review-admission.ts';
+
 export function publishedReview(
   review: GitHubPullRequestReview,
   findings: GitHubPullRequestReviewComment[],
@@ -104,22 +109,42 @@ type ReviewOutcome =
 /** Summarize local review custody and the shared slots from this scan's existing snapshot. */
 export function reviewScanStatus(
   records: readonly {
-    reviewAdmission?: unknown;
+    reviewAdmission?: ReviewAdmission;
     reset?: unknown;
-    retirement?: unknown;
+    retirement?: { retiredAt?: number };
     supersededBy?: string;
     threadId?: string;
   }[],
   slots: number,
   capacity: { occupied: number; available: number },
+  claims?: AssignmentClaimState,
 ) {
   const tracked = records.filter(
     (r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy,
   );
   const active = tracked.filter((r) => r.threadId).length;
+  const elsewhere = tracked.filter((r) => {
+    if (r.threadId || !claims || r.reviewAdmission?.origin.kind !== 'request') return false;
+    const claim = claims.claims[assignmentClaimKey(reviewClaimSource(r.reviewAdmission))];
+    return (
+      claim?.instanceId === claims.instanceId &&
+      claim.winnerId &&
+      (!claim.attempted || claim.cleaned || claim.cleanupPending)
+    );
+  }).length;
+  const retiring = records.filter(
+    (r) =>
+      r.reviewAdmission &&
+      !r.reset &&
+      !r.supersededBy &&
+      r.retirement &&
+      r.retirement.retiredAt === undefined,
+  ).length;
   return [
     { label: 'Active', value: active + (active === 1 ? ' review chat' : ' review chats') },
-    { label: 'Tracked without a chat', value: String(tracked.length - active) },
+    { label: 'Pending locally', value: String(tracked.length - active - elsewhere) },
+    { label: 'Owned elsewhere', value: String(elsewhere) },
+    { label: 'Retirement pending', value: String(retiring) },
     {
       label: 'Slots',
       value: capacity.occupied + '/' + slots + ' occupied · ' + capacity.available + ' available',

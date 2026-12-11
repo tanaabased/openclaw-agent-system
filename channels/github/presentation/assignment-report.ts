@@ -51,21 +51,21 @@ export function assignmentReport(input: {
   if (input.pending && !input.problems)
     lines.push(
       input.capacity.available
-        ? 'Intake will continue pending assignments on the next check.'
+        ? 'The coordinator will continue pending assignments on the next check.'
         : 'Pending issues will start when a slot becomes available.',
     );
   const title = input.problems
-    ? '⚠️ Intake checked — some items need attention'
+    ? '⚠️ Issue assignments checked — some items need attention'
     : input.started
-      ? `📥 Intake complete — ${input.started} issue${input.started === 1 ? '' : 's'} started`
+      ? `📥 Issue assignments checked — ${input.started} issue${input.started === 1 ? '' : 's'} started`
       : input.delivered
-        ? `📥 Intake complete — ${input.delivered} feedback item${input.delivered === 1 ? '' : 's'} delivered to chats`
+        ? `📥 Issue assignments checked — ${input.delivered} feedback item${input.delivered === 1 ? '' : 's'} delivered to chats`
         : input.recovered
           ? '📥 ' + input.recovered
           : input.retiring
-            ? '📥 Intake checked — retirement in progress'
+            ? '📥 Issue assignments checked — retirement in progress'
             : input.pending
-              ? `📥 Intake checked — ${input.pending} issue${input.pending === 1 ? '' : 's'} pending locally`
-              : '📥 Intake checked';
+              ? `📥 Issue assignments checked — ${input.pending} issue${input.pending === 1 ? '' : 's'} pending locally`
+              : '📥 Issue assignments checked';
   return quote(['## ' + title.toUpperCase(), '', ...lines].join('\n'));
 }

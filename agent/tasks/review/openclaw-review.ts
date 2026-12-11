@@ -557,7 +557,7 @@ export default async function openClawReview(
     const deferred: ReviewDeferral[] = [];
     const work = reviewWorkReads(deps, binding.scope, client.account, state.resetGeneration);
     work.prune(new Set(active.map((record) => record.id)));
-    const scanCard = (obstacles: ReviewObstacle[], waiting: ReviewNoticeItem[]) => {
+    const scanCard = async (obstacles: ReviewObstacle[], waiting: ReviewNoticeItem[]) => {
       const outcome = obstacles.length
         ? 'obstacles'
         : waiting.length
@@ -572,6 +572,7 @@ export default async function openClawReview(
           state.records,
           policy.maxConcurrentItems,
           openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+          await deps.claims?.store.read(),
         ),
       });
     };
@@ -668,7 +669,7 @@ export default async function openClawReview(
               presentation:
                 status === 'failed'
                   ? reviewIntake('failed', scan.obstacles)
-                  : scanCard(scan.obstacles, waiting),
+                  : await scanCard(scan.obstacles, waiting),
             }
           : {}),
       };
@@ -1093,7 +1094,7 @@ export default async function openClawReview(
       ...(obstacles.length ? { obstacles } : {}),
       ...(pendingNotices.size && !obstacles.length && !waiting.length && !deferred.length
         ? {}
-        : { presentation: scanCard(obstacles, waiting) }),
+        : { presentation: await scanCard(obstacles, waiting) }),
     });
   };
   const operation =

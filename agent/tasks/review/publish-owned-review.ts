@@ -29,10 +29,13 @@ export default async function publishOwnedReview(
     status: 'review-superseded',
     instruction: 'Do not submit this draft. The coordinator will observe the current revision.',
   };
-  if (input.operation === 'publish' && !owned.reviewPublication?.attempted &&
-      (observed.status === 'ready' || observed.status === 'waiting-ci') &&
-      (observed.item.pullRequest.headSha !== owned.reviewAdmission!.head ||
-       observed.item.pullRequest.baseRef !== owned.reviewAdmission!.baseRef)) {
+  if (
+    input.operation === 'publish' &&
+    !owned.reviewPublication?.attempted &&
+    (observed.status === 'ready' || observed.status === 'waiting-ci') &&
+    (observed.item.pullRequest.headSha !== owned.reviewAdmission!.head ||
+      observed.item.pullRequest.baseRef !== owned.reviewAdmission!.baseRef)
+  ) {
     if (owned.reviewPublication) {
       delete owned.reviewPublication;
       await save();
@@ -118,7 +121,11 @@ export default async function publishOwnedReview(
         ? await publisher.reconcile()
         : await publisher.publish();
   } catch (error) {
-    if (!publication.attempted && error instanceof Error && error.message === 'review-publication-revision-changed') {
+    if (
+      !publication.attempted &&
+      error instanceof Error &&
+      error.message === 'review-publication-revision-changed'
+    ) {
       delete owned.reviewPublication;
       await save();
       return superseded;

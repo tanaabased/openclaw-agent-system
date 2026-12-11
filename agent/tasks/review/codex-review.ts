@@ -842,6 +842,7 @@ export default async function codexReview(
             state.records,
             policy.maxConcurrentItems,
             codexCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+            await codexInstanceStore(pluginData).read(),
           ),
         },
       );
