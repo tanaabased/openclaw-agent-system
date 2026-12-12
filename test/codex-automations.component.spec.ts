@@ -3,6 +3,7 @@ import {
   readCodexAutomationSnapshot,
   type CodexAutomationDependencies,
 } from '../agent/automations/codex-automation-snapshot.ts';
+import { automationThreadSelection } from '../agent/automations/automation-thread-selection.ts';
 import { withRegistrationThread } from '../agent/storage/automation-backend.ts';
 import { scheduleHeader, scheduleHeaderRow } from '../agent/storage/automation-rows.ts';
 import type { AgentRows } from '../agent/storage/workflow-records.ts';
@@ -2727,6 +2728,36 @@ describe('agent/codex-automations', () => {
     assert.equal(next.actions[0]?.mode, 'update');
     assert.equal(next.actions[0]?.id, 'fixture-native');
     assert.match(next.actions[0]!.expected.prompt, /Changed prompt/u);
+  });
+
+  it('prepares a managed change across personal schedule and other runtime edits', async () => {
+    const personal = parseSavedAutomation(
+      await capture('project'),
+      'agent-system-196-paused-fixture',
+    ).definition;
+    await nativeWrite(personal, 'personal');
+    const plan = await inspect();
+    await nativeWrite({ ...personal, prompt: 'Personal edit' }, 'personal');
+    await manifest(job() + job('    runtimes: [openclaw]\n').replace('id: review', 'id: other'));
+    const prepared = await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
+    assert.equal(prepared.status, 'prepared');
+    assert.deepEqual((await ownership()).ledger.pending?.action, plan.actions[0]);
+  });
+
+  it('verifies an outstanding native receipt while a different declared chat is locked', async () => {
+    const plan = await inspect();
+    await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
+    await nativeWrite(plan.actions[0]!.expected);
+    await manifest(job() + job('    thread: {name: Other}\n').replace('id: review', 'id: other'));
+    const selected = await readCodexAutomationSnapshot(pluginData, deps());
+    const other = selected.jobs.find(({ id }) => id === 'other')!;
+    const result = await withRegistrationThread(
+      selected.agentStorage,
+      selected.scope,
+      () => acknowledgeCodexAutomation(pluginData, plan.digest, undefined, deps()),
+      [automationThreadSelection(other, 'codex')!.key],
+    );
+    assert.equal(result.status, 'verified');
   });
 
   it('should recover successful writes despite unrelated edits and manifest comments', async () => {

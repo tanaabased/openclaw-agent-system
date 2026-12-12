@@ -946,9 +946,9 @@ export default class AutomationService {
   ): Promise<AgentSystemLifecycleReconcileResult> {
     const { context, store } = await this.scope(manifest, workspaceDir);
     const initial = await store.read();
-    const declarations = openclawIntakeJobs(manifest).filter((job) =>
-      job.runtimes.includes('openclaw'),
-    );
+    const applicable = (source: AgentManifest) =>
+      openclawIntakeJobs(source).filter((job) => job.runtimes.includes('openclaw'));
+    const declarations = applicable(manifest);
     if (!declarations.length && !initial.records.length) return { outcomes: [], warnings: [] };
     if (!this.dependencies.request)
       return {
@@ -969,7 +969,7 @@ export default class AutomationService {
         const selected = automationThreadSelection(job, 'openclaw');
         return selected ? [selected.key] : [];
       });
-      const currentManifestHash = automationHash(openclawIntakeJobs(manifest));
+      const currentManifestHash = automationHash(declarations);
       // validate the complete plan before changing any native job.
       for (const job of declarations) effectiveAutomation(job, context);
       automationThreadNames(declarations, 'openclaw');
@@ -1072,7 +1072,7 @@ export default class AutomationService {
           loaded.status !== 'loaded' ||
           loaded.manifest.agent.id !== context.agentId ||
           (await realpath(loaded.scope.workspaceDir)) !== context.workspaceDir ||
-          automationHash(openclawIntakeJobs(loaded.manifest)) !== currentManifestHash
+          automationHash(applicable(loaded.manifest)) !== currentManifestHash
         )
           throw new AutomationError('automation-manifest-changed');
       };

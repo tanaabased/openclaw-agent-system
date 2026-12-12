@@ -2529,6 +2529,15 @@ describe('agent/automation-service', () => {
     });
   }
 
+  it('ignores changes to codex-only declarations when synchronizing openclaw jobs', async () => {
+    const original = structuredClone(manifest);
+    manifest.automations!.push(
+      ...jobs([{ id: 'other', schedule: 'every 1 hour', prompt: 'inspect', runtimes: ['codex'] }]),
+    );
+    await service.reconcile(original, root);
+    assert.equal(native.length, 1);
+  });
+
   it('leaves conversation leases available during scheduler inventory', async () => {
     manifest.automations = jobs([
       {

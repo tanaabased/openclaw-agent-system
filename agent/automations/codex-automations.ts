@@ -1041,10 +1041,18 @@ export async function acknowledgeCodexAutomation(
   dependencies: CodexAutomationDependencies = {},
 ) {
   const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
+  const expected = initial.ledger.pending;
+  if (!expected || expected.digest !== digest)
+    throw new CodexAutomationError('automation-pending-stale');
+  const jobs = initial.jobs.filter((job) => job.id === expected.action.manifestId);
+  return withJournal({ ...initial, jobs }, async () => {
     const selected = await snapshot(pluginData, dependencies);
     const pending = selected.ledger.pending;
-    if (selected.scope !== initial.scope || !pending || pending.digest !== digest)
+    if (
+      selected.scope !== initial.scope ||
+      !pending ||
+      automationHash(pending) !== automationHash(expected)
+    )
       throw new CodexAutomationError('automation-pending-stale');
     const { action } = pending;
     const previous =
