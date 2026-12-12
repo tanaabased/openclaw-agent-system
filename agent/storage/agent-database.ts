@@ -663,7 +663,7 @@ function checkDispatchBudget(
   if (code) throw Object.assign(new Error(code), { code });
 }
 
-function readDispatch(tx: Transaction, scope: string) {
+function readDispatchRows(tx: Transaction, scope: string) {
   const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
   const rows = tx
     .select()
@@ -673,13 +673,19 @@ function readDispatch(tx: Transaction, scope: string) {
     .all();
   if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
     throw new Error('dispatch-state-invalid');
-  return (
-    header &&
-    rememberWriters(
-      { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) },
-      header.writers,
-    )
-  );
+  return {
+    rows,
+    header,
+    current:
+      header &&
+      rememberWriters(
+        { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) },
+        header.writers,
+      ),
+  };
+}
+function readDispatch(tx: Transaction, scope: string) {
+  return readDispatchRows(tx, scope).current;
 }
 
 function readIntake(tx: Transaction, scope: string) {
@@ -2033,7 +2039,8 @@ class SqliteAgentStore extends SqliteDatabase {
                 .get()
             )
               throw new Error('notification-reset-in-progress');
-            const current = readDispatch(tx, scope) ?? {
+            const { rows: stored, header, current: original } = readDispatchRows(tx, scope);
+            const current = original ?? {
               version: 4,
               scope: journalScope,
               resetGeneration: 'initial',
@@ -2075,15 +2082,12 @@ class SqliteAgentStore extends SqliteDatabase {
               before,
             );
             const row = { scope, ...dispatchStateRow(value, headerBefore) };
-            tx.insert(dispatchState)
-              .values(row)
-              .onConflictDoUpdate({ target: dispatchState.scope, set: row })
-              .run();
-            const stored = tx
-              .select()
-              .from(dispatchRecords)
-              .where(eq(dispatchRecords.scope, scope))
-              .all();
+            if (!header || !isDeepStrictEqual(header, row)) {
+              tx.insert(dispatchState)
+                .values(row)
+                .onConflictDoUpdate({ target: dispatchState.scope, set: row })
+                .run();
+            }
             const previous = new Map(stored.map((row) => [row.id, row]));
             saveOrderedRows(
               tx,

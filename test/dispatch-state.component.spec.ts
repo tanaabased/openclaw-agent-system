@@ -135,6 +135,20 @@ describe('agent/shared dispatch state', () => {
     }
   });
 
+  it('updates a task without writing the dispatch header', async () => {
+    const journal = openclawStore(scope);
+    await seedState(journal, { ...(await journal.read()), records: [pending()] });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.exec(
+      "CREATE TRIGGER protect_header BEFORE UPDATE ON dispatch_state BEGIN SELECT RAISE(ABORT,'unexpected header mutation'); END",
+    );
+    await journal.transaction(async (state, save) => {
+      state.records[0]!.blocker = 'retry';
+      await save();
+    });
+    assert.equal((await journal.read()).records[0]?.blocker, 'retry');
+  });
+
   it('records a failure without decoding a damaged sibling task', async () => {
     const journal = openclawStore(scope);
     await seedState(journal, {
