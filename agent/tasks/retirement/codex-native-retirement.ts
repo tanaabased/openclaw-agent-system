@@ -64,10 +64,7 @@ export default async function retireCodexNative(
         )
           throw new Error('native-retirement-binding-changed');
       },
-      managed: async () =>
-        (await journal.read()).records.some((record) =>
-          [record.threadId, record.receiptThreadId].includes(input.native),
-        ),
+      managed: () => journal.hasNativeOwner(input.native),
       observe: async () => {
         const { thread } = await connection.request('thread/read', {
           threadId: input.native,

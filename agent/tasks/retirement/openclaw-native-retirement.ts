@@ -75,10 +75,7 @@ export default async function retireOpenClawNative(input: {
         )
           throw new Error('native-retirement-binding-changed');
       },
-      managed: async () =>
-        (await journal.read()).records.some(
-          (record) => record.threadId === input.native || record.request?.key === input.native,
-        ),
+      managed: () => journal.hasNativeOwner(input.native),
       observe: async () => {
         const row = sessionObject(
           sessionObject(await request('sessions.describe', { key: input.native })).session,

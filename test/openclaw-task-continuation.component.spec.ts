@@ -1221,6 +1221,13 @@ describe('agent/openclaw task-continuation', () => {
       },
       async (entry) => assert.ok(entry.currentTarget),
     );
+    const bound = await fixtureState.service.runModel(
+      fixtureState.manifest,
+      fixtureState.root,
+      fixtureState.assessor(input.id),
+      { action: 'context' },
+    );
+    assert.equal(bound.status, 'verified');
   });
 
   it('should reject a competing issue owner outside an indexed thread lookup before supplying context', async () => {

@@ -163,7 +163,10 @@ export interface BoundStorage {
       readIntake(scope: string, ids?: string[]): Promise<IntakeState | undefined>;
       readOwnerSnapshot(
         scope: string,
-        selector: { threadId: string; pending?: boolean } | { id: string } | { reviews: true },
+        selector:
+          | { threadId: string; pending?: boolean; alternate?: 'requestKey' | 'receiptThreadId' }
+          | { id: string }
+          | { reviews: true },
       ): Promise<DispatchEnvelope | undefined>;
       readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
       settleCheckoutRemoval(

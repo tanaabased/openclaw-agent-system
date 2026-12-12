@@ -414,14 +414,14 @@ export default class OpenClawDispatchContext {
       },
     );
     const journal = current.dispatch(this.dependencies.root);
-    const records = (await journal.read()).records.filter(
-      (entry) =>
-        entry.threadId === binding.sessionKey ||
-        (entry.request && 'key' in entry.request && entry.request.key === binding.sessionKey),
-    );
+    if (!binding.sessionKey) return;
+    const { records } = await journal.readOwnerSnapshot({
+      threadId: binding.sessionKey,
+      alternate: 'requestKey',
+    });
     if (records.length > 1) throw new Error('native-context-owner-ambiguous');
     const record = records[0];
-    const admission = record && taskAdmission(record, (await current.store.read())?.records ?? []);
+    const admission = record && taskAdmission(record, await current.store.admissions([record]));
     if (!record) {
       // generated issue keys establish expected ownership, never execution authority.
       if (/^agent:[^:]+:dashboard:agent-system-(?:issue|review)-/.test(binding.sessionKey ?? ''))

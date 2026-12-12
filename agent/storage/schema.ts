@@ -130,6 +130,8 @@ export const dispatchRecords = sqliteTable(
     data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     issueKey: text('issue_key'),
     worktree: text(),
+    requestKey: text('request_key'),
+    receiptThreadId: text('receipt_thread_id'),
     intakeId: text('intake_id'),
     sourceThreadId: text('source_thread_id'),
     threadId: text('thread_id'),
@@ -147,6 +149,8 @@ export const dispatchRecords = sqliteTable(
     index('dispatch_records_thread').on(t.scope, t.threadId),
     index('dispatch_records_issue').on(t.scope, t.issueKey),
     index('dispatch_records_worktree').on(t.scope, t.worktree),
+    index('dispatch_records_request').on(t.scope, t.requestKey),
+    index('dispatch_records_receipt').on(t.scope, t.receiptThreadId),
     index('dispatch_records_retry').on(t.scope, t.retryAfter),
   ],
 );

@@ -79,6 +79,8 @@ export function intakeStateValue(row: ReturnType<typeof intakeStateRow>) {
 export const dispatchRecordFields = [
   ['issueKey', 'issueKey', 'string'],
   ['worktree', 'worktree', 'string'],
+  ['requestKey', 'request.key', 'string'],
+  ['receiptThreadId', 'receiptThreadId', 'string'],
   ['intakeId', 'intakeId', 'string'],
   ['sourceThreadId', 'sourceThreadId', 'string'],
   ['threadId', 'threadId', 'string'],

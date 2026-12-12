@@ -816,8 +816,20 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await assertCurrent?.();
     await this.contract.persistence.registerOccurrence(before, occurrence);
   }
+  async hasNativeOwner(threadId: string) {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const alternate = this.contract.runtime === 'openclaw' ? 'requestKey' : 'receiptThreadId';
+    const state = await agentStorage.readOwnerSnapshot(storageScope, { threadId, alternate });
+    if (!state) return false;
+    this.validateEnvelope(state);
+    return state.records.length > 0;
+  }
+
   async readOwnerSnapshot(
-    selector: { threadId: string; pending?: boolean } | { id: string } | { reviews: true },
+    selector:
+      | { threadId: string; pending?: boolean; alternate?: 'requestKey' | 'receiptThreadId' }
+      | { id: string }
+      | { reviews: true },
   ) {
     await this.assertManagement();
     const { agentStorage, storageScope } = this.contract.persistence;

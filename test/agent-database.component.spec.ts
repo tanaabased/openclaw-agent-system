@@ -328,8 +328,8 @@ describe('agent database', () => {
     const path = join(root, 'agents/owner.sqlite');
     await writeFile(path, '', { mode: 0o600 });
     const tasks = [
-      { id: 'a', worktree: '/shared/é', request: { cwd: '/shared/é' } },
-      { id: 'b', worktree: '/shared/é' },
+      { id: 'a', worktree: '/shared/é', request: { cwd: '/shared/é', key: 'openclaw' } },
+      { id: 'b', worktree: '/shared/é', receiptThreadId: 'codex' },
       { id: 'c' },
     ];
     {
@@ -358,6 +358,8 @@ describe('agent database', () => {
       ['/shared/é', '/shared/é', null],
     );
     assert.ok(rows.every((row) => !Object.hasOwn(row.data, 'worktree')));
+    assert.equal(rows[0]!.requestKey, 'openclaw');
+    assert.equal(rows[1]!.receiptThreadId, 'codex');
     assert.deepEqual(rows.map(dispatchRecordValue), tasks);
   });
 
