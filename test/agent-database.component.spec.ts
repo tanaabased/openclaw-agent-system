@@ -3,7 +3,11 @@ import NotificationResetStore, {
 } from '../agent/notification-reset-state.ts';
 import { claimValue } from '../agent/storage/recovery-rows.ts';
 import { automationHash } from '../agent/automation-hash.ts';
-import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
+import {
+  dispatchRecordValue,
+  dispatchStateRow,
+  dispatchStateValue,
+} from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
 import AutomationThreads from '../agent/automations/automation-threads.ts';
 import { cp, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -316,6 +320,45 @@ describe('agent database', () => {
     );
     await assert.rejects(installation.readCodexLauncher(), unknown);
     assert.equal(db.prepare('SELECT path FROM codex_launchers').get()?.path, record.path);
+  });
+
+  it('should migrate shared checkout owners without changing retained task data', async () => {
+    const { agent } = bind(root, 'owner');
+    await mkdir(join(root, 'agents'), { mode: 0o700 });
+    const path = join(root, 'agents/owner.sqlite');
+    await writeFile(path, '', { mode: 0o600 });
+    const tasks = [
+      { id: 'a', worktree: '/shared/é', request: { cwd: '/shared/é' } },
+      { id: 'b', worktree: '/shared/é' },
+      { id: 'c' },
+    ];
+    {
+      using db = new DatabaseSync(path);
+      const migrations = readMigrationFiles({ migrationsFolder: join(schemaRoot, 'migrations') });
+      const boundary = migrations.findIndex((m) => m.name?.endsWith('_dispatch_worktree'));
+      assert.ok(boundary > 0);
+      migrateSync(migrations.slice(0, boundary), drizzle({ client: db })._.session);
+      db.prepare('INSERT INTO dispatch_state(scope,data) VALUES (?,?)').run(
+        'scope',
+        '{"scope":"scope","version":1}',
+      );
+      const insert = db.prepare(
+        'INSERT INTO dispatch_records(scope,id,position,data) VALUES (?,?,?,?)',
+      );
+      tasks.forEach((task, position) =>
+        insert.run('scope', task.id, position, JSON.stringify(task)),
+      );
+    }
+    await agent.install();
+    await agent.install();
+    const { dispatchRecords } = await agent.read({ dispatchRecords: { scope: 'scope' } });
+    const rows = dispatchRecords.sort((a, b) => a.position - b.position);
+    assert.deepEqual(
+      rows.map((row) => row.worktree),
+      ['/shared/é', '/shared/é', null],
+    );
+    assert.ok(rows.every((row) => !Object.hasOwn(row.data, 'worktree')));
+    assert.deepEqual(rows.map(dispatchRecordValue), tasks);
   });
 
   it('should read one schema snapshot when another connection commits the first migration', async () => {

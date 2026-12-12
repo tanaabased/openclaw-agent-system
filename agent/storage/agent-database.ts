@@ -681,30 +681,30 @@ function checkDispatchBudget(
 function readDispatchRows(tx: Transaction, scope: string, lifecycleId?: string) {
   const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
   const key = eq(dispatchRecords.scope, scope);
-  const target =
-    lifecycleId &&
-    tx
+  // Combining these keys with OR and ordering by position can scan the entire scope.
+  function lifecycleRows(id: string) {
+    const owner = tx
       .select()
       .from(dispatchRecords)
-      .where(and(key, eq(dispatchRecords.id, lifecycleId)))
+      .where(and(key, eq(dispatchRecords.id, id)))
       .get();
-  const owner = target && dispatchRecordValue(target);
-  const related = lifecycleId
-    ? or(
-        eq(dispatchRecords.id, lifecycleId),
-        owner && owner.issueKey ? eq(dispatchRecords.issueKey, owner.issueKey) : undefined,
-        owner && owner.threadId ? eq(dispatchRecords.threadId, owner.threadId) : undefined,
-        owner && owner.worktree
-          ? sql`json_extract(${dispatchRecords.data},'$.worktree') = ${owner.worktree}`
-          : undefined,
-      )
-    : undefined;
-  const rows = tx
-    .select()
-    .from(dispatchRecords)
-    .where(and(key, related))
-    .orderBy(dispatchRecords.position)
-    .all();
+    if (!owner) return [];
+    const selected = new Map([[id, owner]]);
+    for (const field of ['issueKey', 'threadId', 'worktree'] as const) {
+      const value = owner[field];
+      if (!value) continue;
+      const matches = tx
+        .select()
+        .from(dispatchRecords)
+        .where(and(key, eq(dispatchRecords[field], value)))
+        .all();
+      for (const row of matches) selected.set(row.id, row);
+    }
+    return [...selected.values()].sort((a, b) => a.position - b.position);
+  }
+  const rows = lifecycleId
+    ? lifecycleRows(lifecycleId)
+    : tx.select().from(dispatchRecords).where(key).orderBy(dispatchRecords.position).all();
   if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
     throw new Error('dispatch-state-invalid');
   const value = header && dispatchStateValue(header);

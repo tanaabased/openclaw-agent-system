@@ -385,7 +385,7 @@ describe('agent/shared dispatch state', () => {
 
   it('retires a task without decoding unrelated task payloads', async () => {
     const store = openclawStore(scope);
-    const task = pending();
+    const task = prepared();
     await seedState(store, { ...(await store.read()), records: [task, pending('c'.repeat(64))] });
     using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
     db.prepare("UPDATE dispatch_records SET data='broken' WHERE id <> ?").run(task.id);
