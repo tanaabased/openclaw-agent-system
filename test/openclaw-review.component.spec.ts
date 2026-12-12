@@ -188,6 +188,10 @@ describe('openclaw independent review', () => {
     // The scheduled check observes fresh CI before next reuses the observation.
     assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
     assert.equal((await call('scan')).status, 'observed');
+    await journal.transaction(async (state, save) => {
+      delete state.records.find((r) => r.id === existing.id)!.lifecycleCheckedAt;
+      await save();
+    });
     const itemBeforePoll = provider.getItem;
     const newerPoll = Date.now();
     let interleaved = false;
@@ -195,7 +199,14 @@ describe('openclaw independent review', () => {
       if (!interleaved && args[2] === feedbackPR.number) {
         interleaved = true;
         await journal.transaction(async (state, save) => {
-          state.records.find((r) => r.id === existing.id)!.lifecycleCheckedAt = newerPoll;
+          const live = state.records.find((r) => r.id === existing.id)!;
+          live.lifecycleCheckedAt = newerPoll;
+          live.reviewPublication = {
+            head: feedbackPR.pullRequest.headSha,
+            draft: { event: 'APPROVE', body: 'Ready.', comments: [] },
+            attempted: true,
+            receipt: { databaseId: 83, nodeId: 'PRR_83' },
+          };
           await save();
         });
       }
@@ -209,7 +220,9 @@ describe('openclaw independent review', () => {
       'target' in routedPeer && routedPeer.target,
       `https://github.com/owner/repo/pull/${ciPR.number}`,
     );
-    assert.equal((await f.record(reviewer)).lifecycleCheckedAt, newerPoll);
+    const preserved = await f.record(reviewer);
+    assert.equal(preserved.lifecycleCheckedAt, newerPoll);
+    assert.equal(preserved.reviewPublication?.receipt?.databaseId, 83);
     assert.deepEqual(
       ciReads,
       [ciPR.pullRequest.headSha],

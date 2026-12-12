@@ -789,8 +789,7 @@ export default async function reconcileOpenClawLifecycle(input: {
               async () => [{ record: expected, value: copy.nativeInactive }],
               (record, unchanged, inactive) => {
                 if (!unchanged && !input.reviewOwner) return;
-                // Capacity checks can update activity without advancing the lifecycle clock.
-                // Keep the committed observation only when nothing else changed.
+                // Discard stale polling data without touching concurrent activity or publication.
                 if (
                   !unchanged &&
                   record &&
@@ -798,8 +797,18 @@ export default async function reconcileOpenClawLifecycle(input: {
                     (record.lifecycleCheckedAt !== undefined &&
                       record.lifecycleCheckedAt > (expected.lifecycleCheckedAt ?? -Infinity))) &&
                   isDeepStrictEqual(
-                    { ...record, nativeInactive: undefined, lifecycleCheckedAt: undefined },
-                    { ...expected, nativeInactive: undefined, lifecycleCheckedAt: undefined },
+                    {
+                      ...record,
+                      nativeInactive: undefined,
+                      lifecycleCheckedAt: undefined,
+                      reviewPublication: undefined,
+                    },
+                    {
+                      ...expected,
+                      nativeInactive: undefined,
+                      lifecycleCheckedAt: undefined,
+                      reviewPublication: undefined,
+                    },
                   )
                 )
                   return;
