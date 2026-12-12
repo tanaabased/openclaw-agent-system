@@ -42,6 +42,8 @@ export NODE_OPTIONS="--import=$GITHUB_WORKSPACE/examples/openclaw-automation-com
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --model openai/gpt-5.5
 openclaw-aimock prepare --scenario openclaw-automation-command-chat
 openclaw config set models.mode merge
+# load the hosted harness at boot, before installation schedules codex work
+openclaw config set plugins.entries.codex.enabled true --strict-json
 openclaw config set memory.search.enabled false --strict-json
 openclaw config set plugins.entries.codex.config.codexDynamicToolsLoading direct
 openclaw config set plugins.entries.codex.config.appServer.command "$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat/codex-hook-trace.mjs"

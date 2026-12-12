@@ -39,6 +39,8 @@ export NODE_OPTIONS="--import=$GITHUB_WORKSPACE/examples/openclaw-issue-pickup/c
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --needs-ssh-key --model openai/gpt-5.4-nano --yolo
 openclaw-aimock prepare --scenario openclaw-issue-pickup
 openclaw config set models.mode merge
+# load the hosted harness at boot, before installation schedules codex work
+openclaw config set plugins.entries.codex.enabled true --strict-json
 openclaw config set memory.search.enabled false --strict-json
 openclaw config set plugins.entries.skill-workshop.config.autonomous.mode off
 openclaw config get plugins.entries.skill-workshop.config.autonomous.mode --json | jq -e '. == "off"'
