@@ -48,6 +48,8 @@ openclaw config set plugins.entries.memory-core.config.dreaming.enabled false --
 openclaw config set plugins.entries.codex.config.appServer.args '["-c","openai_base_url=\"http://127.0.0.1:4010/v1\"","app-server","--listen","stdio://"]' --strict-json
 mkdir -p "$HOME/.ssh"
 cp "$GITHUB_WORKSPACE/fixtures/github.com.known_hosts" "$HOME/.ssh/known_hosts"
+# Prepare the Codex model before boot so a harness reload cannot interrupt pickup session creation.
+openclaw config set agents.entries.pickup-codex-tanaabot "$(jq -nc --arg workspace "$GITHUB_WORKSPACE/examples/openclaw-issue-pickup/codex" '{workspace:$workspace,name:"Pickup Tanaabot",identity:{name:"Pickup Tanaabot"},model:{primary:"openai/gpt-5.4-nano"},models:{"openai/gpt-5.4-nano":{agentRuntime:{id:"codex"}}},thinkingDefault:"medium"}')" --strict-json
 OPENCLAW_LOG_LEVEL=debug openclaw-gateway start
 ```
 
