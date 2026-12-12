@@ -189,10 +189,7 @@ describe('agent/automation-service', () => {
     await store.write(missing);
     await assert.rejects(resolveAutomationPrompt(service, scheduler, manifest, run), /unverified/);
   });
-  it('should isolate invalid pickup preparation and reconcile unrelated automation work', async () => {
-    const f = selectionFixture('openclaw');
-    manifest.models = { default: { model: 'openai/gpt-6-luna', effort: 'medium' } };
-    manifest.github = { username: 'receiver', notifications: f.policy };
+  function mockConversations() {
     const sessions = new Map<string, Record<string, unknown>>();
     const request = service.dependencies.request!;
     service.dependencies.request = async (method, params) => {
@@ -221,6 +218,12 @@ describe('agent/automation-service', () => {
       }
       throw Error('unexpected session operation');
     };
+  }
+  it('should isolate invalid pickup preparation and reconcile unrelated automation work', async () => {
+    const f = selectionFixture('openclaw');
+    manifest.models = { default: { model: 'openai/gpt-6-luna', effort: 'medium' } };
+    manifest.github = { username: 'receiver', notifications: f.policy };
+    mockConversations();
     const pickupRoot = join(root, 'pickup');
     const storage = await sqliteAgentFixture(pickupRoot, manifest.agent.id);
     const enrollments = await bindPickupStore(storage.sqliteInstallation, manifest.agent.id);
@@ -2479,6 +2482,52 @@ describe('agent/automation-service', () => {
     await assert.rejects(service.run(original, root, 'check'), /automation-manifest-changed/);
     assert.equal(calls.filter((call) => call.method === 'cron.run').length, 1);
   });
+
+  for (const replaced of [false, true]) {
+    it(`keeps unrelated conversations available during schedule creation with replacement: ${replaced}`, async () => {
+      manifest.automations!.push(
+        ...jobs([
+          { id: 'other', schedule: 'every 2 hours', prompt: 'report', thread: { name: 'OTHER' } },
+        ]),
+      );
+      const { store } = await service.scope(manifest, root);
+      mockConversations();
+      const other = automationThreadSelection(manifest.automations![1]!, 'openclaw')!;
+      let checked = false;
+      const peer = new AutomationService({
+        ...service.dependencies,
+        request: async (method, params) => {
+          if (method === 'cron.add' && params.declarationKey === store.marker('check')) {
+            await store.withLock([other.key], async () => {
+              checked = true;
+              if (replaced) {
+                using db = new DatabaseSync(
+                  join(
+                    service.dependencies.sqliteInstallation!.agentRoot,
+                    manifest.agent.id + '.sqlite',
+                  ),
+                );
+                assert.equal(
+                  db
+                    .prepare(
+                      "UPDATE automation_threads SET native_id='replacement' WHERE scope=? AND id=?",
+                    )
+                    .run(store.scope, other.key).changes,
+                  1,
+                );
+              }
+            });
+          }
+          return service.dependencies.request!(method, params);
+        },
+      });
+      if (replaced)
+        await assert.rejects(peer.reconcile(manifest, root), /automation-thread-ownership-invalid/);
+      else await peer.reconcile(manifest, root);
+      assert.equal(checked, true);
+      assert.equal(native.length, replaced ? 1 : 2);
+    });
+  }
 
   it('leaves conversation leases available during scheduler inventory', async () => {
     manifest.automations = jobs([

@@ -1083,7 +1083,7 @@ export default class AutomationService {
         declarations,
         'reconcile',
       );
-      return await store.withLock(bindsThread, async () => {
+      const { ledger, initialHash, skipped } = await store.withLock(bindsThread, async () => {
         // Recheck scheduler ownership after inventory and model discovery, before any effects.
         const ledger = bindsThread.length ? await store.read() : initial;
         const initialHash = automationHash(ledger);
@@ -1108,88 +1108,108 @@ export default class AutomationService {
           declarations.filter(({ id }) => !skipped.has(id) && !blockedJobs.has(id)),
         );
         await assertCurrent();
-        // absence is re-observed at the retirement boundary, never inferred from not-found.
-        for (const record of ledger.records.filter(
-          (entry) =>
-            !entry.retired &&
-            !declarations.some(({ id }) => id === entry.id) &&
-            !this.owned(entry, observed, context.agentId),
-        )) {
-          const fresh = await listNativeAutomations(request, { requireComplete: true });
-          if (this.owned(record, fresh, context.agentId))
-            throw new AutomationError('automation-native-snapshot-diverged');
-          await assertCurrent();
-          record.removed = true;
-          record.retired = {
-            atMs: (this.dependencies.now ?? Date.now)(),
-            reason: 'native-job-absent',
-          };
-          await store.write(ledger);
-          outcomes.push({
+        return { ledger, initialHash, skipped };
+      });
+      // absence is re-observed at the retirement boundary, never inferred from not-found.
+      for (const record of ledger.records.filter(
+        (entry) =>
+          !entry.retired &&
+          !declarations.some(({ id }) => id === entry.id) &&
+          !this.owned(entry, observed, context.agentId),
+      )) {
+        const fresh = await listNativeAutomations(request, { requireComplete: true });
+        if (this.owned(record, fresh, context.agentId))
+          throw new AutomationError('automation-native-snapshot-diverged');
+        await assertCurrent();
+        record.removed = true;
+        record.retired = {
+          atMs: (this.dependencies.now ?? Date.now)(),
+          reason: 'native-job-absent',
+        };
+        await store.write(ledger);
+        outcomes.push({
+          component: 'automations',
+          stepId: record.id,
+          ...this.reporting(record.id, context),
+          code: 'automation-retired',
+          status: 'updated',
+          message: `Automation ${record.id} is retired; historical ownership evidence is retained.`,
+        });
+      }
+      for (const job of declarations) {
+        const blocker = blockedJobs.get(job.id);
+        if (blocker) {
+          const finding = {
             component: 'automations',
-            stepId: record.id,
-            ...this.reporting(record.id, context),
-            code: 'automation-retired',
-            status: 'updated',
-            message: `Automation ${record.id} is retired; historical ownership evidence is retained.`,
-          });
+            stepId: job.id,
+            ...this.reporting(
+              job.id,
+              context,
+              observed.find(({ declarationKey }) => declarationKey === store.marker(job.id))?.name,
+              job,
+            ),
+            code: blocker,
+            message: `This job was left unchanged (${blocker}); other jobs can still synchronize.`,
+          };
+          outcomes.push({ ...finding, status: 'skipped' });
+          warnings.push(finding);
+          continue;
         }
-        for (const job of declarations) {
-          const blocker = blockedJobs.get(job.id);
-          if (blocker) {
-            const finding = {
-              component: 'automations',
-              stepId: job.id,
-              ...this.reporting(
-                job.id,
-                context,
-                observed.find(({ declarationKey }) => declarationKey === store.marker(job.id))
-                  ?.name,
-                job,
-              ),
-              code: blocker,
-              message: `This job was left unchanged (${blocker}); other jobs can still synchronize.`,
-            };
-            outcomes.push({ ...finding, status: 'skipped' });
-            warnings.push(finding);
-            continue;
+        if (skipped.has(job.id)) {
+          outcomes.push({
+            ...automationModelSkipped(job.id, unavailableModels.get(job.id)!),
+            ...this.reporting(job.id, context, undefined, job),
+          });
+          continue;
+        }
+        if (unavailableModels.has(job.id) && unavailableModels.get(job.id) !== 'unresolved')
+          throw new AutomationError(automationModelUnavailableCode(unavailableModels.get(job.id)!));
+        let pickup:
+          | Awaited<ReturnType<NonNullable<AutomationServiceDependencies['pickup']>['prepare']>>
+          | undefined;
+        try {
+          pickup =
+            job.id === issuePickupAutomationId && job.enabled
+              ? await this.dependencies.pickup?.prepare(manifest, context.workspaceDir)
+              : undefined;
+        } catch (error) {
+          const code =
+            error instanceof GitHubWorkEventClientError ? error.code : issuePickupErrorCode(error);
+          const diagnostic = {
+            component: 'automations',
+            stepId: job.id,
+            code,
+            message: `Issue pickup configuration could not be prepared (${code}); other automations continue.`,
+          };
+          outcomes.push({ ...diagnostic, status: 'skipped' });
+          warnings.push(diagnostic);
+          continue;
+        }
+        if (job.id === issuePickupAutomationId && job.enabled && !pickup)
+          throw new AutomationError('issue-pickup-activation-required');
+        const selection = automationThreadSelection(job, 'openclaw');
+        await store.withLock(selection ? [selection.key] : [], async () => {
+          if (selection) {
+            const expected = ledger.records.find(({ id }) => id === job.id);
+            if (
+              automationHash((await store.record(job.id)) ?? null) !==
+              automationHash(expected ?? null)
+            )
+              throw new AutomationError('automation-journal-busy');
+            if (selection.managed) {
+              const [binding] = (
+                await store.agentStorage.read({
+                  automationThreads: { scope: store.scope, id: selection.key },
+                })
+              ).automationThreads;
+              if (
+                !binding ||
+                binding.phase !== 'ready' ||
+                binding.nativeId !== context.threads?.get(job.id)?.id
+              )
+                throw new AutomationError('automation-thread-ownership-invalid');
+            }
           }
-          if (skipped.has(job.id)) {
-            outcomes.push({
-              ...automationModelSkipped(job.id, unavailableModels.get(job.id)!),
-              ...this.reporting(job.id, context, undefined, job),
-            });
-            continue;
-          }
-          if (unavailableModels.has(job.id) && unavailableModels.get(job.id) !== 'unresolved')
-            throw new AutomationError(
-              automationModelUnavailableCode(unavailableModels.get(job.id)!),
-            );
-          let pickup:
-            | Awaited<ReturnType<NonNullable<AutomationServiceDependencies['pickup']>['prepare']>>
-            | undefined;
-          try {
-            pickup =
-              job.id === issuePickupAutomationId && job.enabled
-                ? await this.dependencies.pickup?.prepare(manifest, context.workspaceDir)
-                : undefined;
-          } catch (error) {
-            const code =
-              error instanceof GitHubWorkEventClientError
-                ? error.code
-                : issuePickupErrorCode(error);
-            const diagnostic = {
-              component: 'automations',
-              stepId: job.id,
-              code,
-              message: `Issue pickup configuration could not be prepared (${code}); other automations continue.`,
-            };
-            outcomes.push({ ...diagnostic, status: 'skipped' });
-            warnings.push(diagnostic);
-            continue;
-          }
-          if (job.id === issuePickupAutomationId && job.enabled && !pickup)
-            throw new AutomationError('issue-pickup-activation-required');
           const effective = effectiveAutomation(job, context);
           let record = ledger.records.find(({ id }) => id === job.id);
           const newRecord = !record;
@@ -1217,7 +1237,7 @@ export default class AutomationService {
             };
             outcomes.push({ ...finding, status: 'skipped' });
             warnings.push(finding);
-            continue;
+            return;
           }
           if (record.pending) {
             if (!native && record.pending.kind !== 'create')
@@ -1297,7 +1317,7 @@ export default class AutomationService {
                   ...automationModelSkipped(job.id, 'missing-auth'),
                   ...this.reporting(job.id, context, undefined, job),
                 });
-                continue;
+                return;
               }
               throw error;
             }
@@ -1401,59 +1421,59 @@ export default class AutomationService {
                 ? 'installed command data restored; native job unchanged'
                 : `Automation ${job.id} is synchronized (${context.threads?.get(job.id)?.outcome ?? 'independent'}${context.threads?.has(job.id) ? ': ' + context.threads.get(job.id)!.id : ''}).`,
           });
+        });
+      }
+      for (const record of ledger.records.filter(
+        (entry) => !declarations.some(({ id }) => id === entry.id),
+      )) {
+        await assertCurrent();
+        if (record.retired) {
+          if (
+            !this.retirementConfirmationExpired(record.retired.atMs) &&
+            !outcomes.some(({ stepId }) => stepId === record.id)
+          )
+            outcomes.push({
+              component: 'automations',
+              stepId: record.id,
+              ...this.reporting(record.id, context),
+              code: 'automation-retired',
+              status: 'unchanged',
+              message: `Automation ${record.id} remains retired.`,
+            });
+          continue;
         }
-        for (const record of ledger.records.filter(
-          (entry) => !declarations.some(({ id }) => id === entry.id),
-        )) {
-          await assertCurrent();
-          if (record.retired) {
-            if (
-              !this.retirementConfirmationExpired(record.retired.atMs) &&
-              !outcomes.some(({ stepId }) => stepId === record.id)
-            )
-              outcomes.push({
-                component: 'automations',
-                stepId: record.id,
-                ...this.reporting(record.id, context),
-                code: 'automation-retired',
-                status: 'unchanged',
-                message: `Automation ${record.id} remains retired.`,
-              });
-            continue;
-          }
-          const native = this.owned(record, observed, context.agentId);
-          if (!native) throw new AutomationError('automation-recovery-required');
-          const before = nativeAutomation(await request('cron.get', { id: native.id }));
-          if (before.configRevision !== native.configRevision)
-            throw new AutomationError('automation-native-snapshot-diverged');
-          if (before.enabled)
-            await this.update(
-              request,
-              store,
-              ledger,
-              record,
-              before,
-              { enabled: false },
-              nativeAutomationHash({ ...before, enabled: false }),
-            );
-          if (!record.removed || record.pending) {
-            record.removed = true;
-            record.nativeId = before.id;
-            record.nativeHash = nativeAutomationHash({ ...before, enabled: false });
-            delete record.pending;
-            await store.write(ledger);
-          }
-          outcomes.push({
-            component: 'automations',
-            stepId: record.id,
-            ...this.reporting(record.id, context, before.name),
-            code: 'automation-disabled-retained',
-            status: before.enabled ? 'updated' : 'unchanged',
-            message: `Automation ${record.id} is disabled; ownership and native history are retained.`,
-          });
+        const native = this.owned(record, observed, context.agentId);
+        if (!native) throw new AutomationError('automation-recovery-required');
+        const before = nativeAutomation(await request('cron.get', { id: native.id }));
+        if (before.configRevision !== native.configRevision)
+          throw new AutomationError('automation-native-snapshot-diverged');
+        if (before.enabled)
+          await this.update(
+            request,
+            store,
+            ledger,
+            record,
+            before,
+            { enabled: false },
+            nativeAutomationHash({ ...before, enabled: false }),
+          );
+        if (!record.removed || record.pending) {
+          record.removed = true;
+          record.nativeId = before.id;
+          record.nativeHash = nativeAutomationHash({ ...before, enabled: false });
+          delete record.pending;
+          await store.write(ledger);
         }
-        return { outcomes, warnings };
-      });
+        outcomes.push({
+          component: 'automations',
+          stepId: record.id,
+          ...this.reporting(record.id, context, before.name),
+          code: 'automation-disabled-retained',
+          status: before.enabled ? 'updated' : 'unchanged',
+          message: `Automation ${record.id} is disabled; ownership and native history are retained.`,
+        });
+      }
+      return { outcomes, warnings };
     } catch (error) {
       const pickupCode = issuePickupErrorCode(error);
       const code =
