@@ -1086,7 +1086,11 @@ export default class AutomationService {
       // Recheck scheduler ownership after inventory and model discovery, before any effects.
       const ledger = bindsThread.length ? await store.read() : initial;
       const initialHash = automationHash(ledger);
-      if (bindsThread.length && initialHash !== automationHash(initial))
+      const scheduleInputs = (snapshot: typeof ledger) =>
+        automationHash(
+          snapshot.records.map((record) => ({ ...record, reviewBaseline: undefined })),
+        );
+      if (bindsThread.length && scheduleInputs(ledger) !== scheduleInputs(initial))
         throw new AutomationError('automation-journal-busy');
       const incompleteThreads = (await this.threads(context, store).read()).records.filter(
         (record) => record.phase !== 'ready' || record.settingsUpdate,

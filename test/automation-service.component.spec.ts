@@ -2584,6 +2584,29 @@ describe('agent/automation-service', () => {
     assert.equal(native.length, 1);
   });
 
+  it('preserves a concurrent cutoff checkpoint during scheduler inventory', async () => {
+    manifest.automations!.push(
+      ...jobs([
+        { id: 'other', schedule: 'every 2 hours', prompt: 'report', thread: { name: 'OTHER' } },
+      ]),
+    );
+    mockConversations();
+    await service.reconcile(manifest, root);
+    const { store } = await service.scope(manifest, root);
+    const baseline = { login: 'receiver', at: now, source: 'upgrade' as const };
+    const peer = new AutomationService({
+      ...service.dependencies,
+      request: async (method, params) => {
+        if (method === 'cron.list')
+          await store.updateReviewBaseline((await store.record('check'))!, baseline);
+        return service.dependencies.request!(method, params);
+      },
+    });
+    await peer.reconcile(manifest, root);
+    assert.deepEqual((await store.record('check'))?.reviewBaseline, baseline);
+    assert.equal(native.length, 2);
+  });
+
   it('leaves conversation leases available during scheduler inventory', async () => {
     manifest.automations = jobs([
       {
