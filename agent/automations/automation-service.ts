@@ -1083,33 +1083,31 @@ export default class AutomationService {
         declarations,
         'reconcile',
       );
-      const { ledger, initialHash, skipped } = await store.withLock(bindsThread, async () => {
-        // Recheck scheduler ownership after inventory and model discovery, before any effects.
-        const ledger = bindsThread.length ? await store.read() : initial;
-        const initialHash = automationHash(ledger);
-        if (bindsThread.length && initialHash !== automationHash(initial))
-          throw new AutomationError('automation-journal-busy');
-        const incompleteThreads = (await this.threads(context, store).read()).records.filter(
-          (record) => record.phase !== 'ready' || record.settingsUpdate,
-        );
-        const skipped = new Set(
-          declarations
-            .filter(
-              (job) =>
-                unavailableModels.has(job.id) &&
-                !ledger.records.some(({ id }) => id === job.id) &&
-                !incompleteThreads.some(
-                  ({ key }) => key === automationThreadSelection(job, 'openclaw')?.key,
-                ),
-            )
-            .map(({ id }) => id),
-        );
-        context.threads = await this.threads(context, store).syncSchedules(
-          declarations.filter(({ id }) => !skipped.has(id) && !blockedJobs.has(id)),
-        );
-        await assertCurrent();
-        return { ledger, initialHash, skipped };
-      });
+      // Recheck scheduler ownership after inventory and model discovery, before any effects.
+      const ledger = bindsThread.length ? await store.read() : initial;
+      const initialHash = automationHash(ledger);
+      if (bindsThread.length && initialHash !== automationHash(initial))
+        throw new AutomationError('automation-journal-busy');
+      const incompleteThreads = (await this.threads(context, store).read()).records.filter(
+        (record) => record.phase !== 'ready' || record.settingsUpdate,
+      );
+      const skipped = new Set(
+        declarations
+          .filter(
+            (job) =>
+              unavailableModels.has(job.id) &&
+              !ledger.records.some(({ id }) => id === job.id) &&
+              !incompleteThreads.some(
+                ({ key }) => key === automationThreadSelection(job, 'openclaw')?.key,
+              ),
+          )
+          .map(({ id }) => id),
+      );
+      await assertCurrent();
+      context.threads = await this.threads(context, store).syncSchedules(
+        declarations.filter(({ id }) => !skipped.has(id) && !blockedJobs.has(id)),
+      );
+      await assertCurrent();
       // absence is re-observed at the retirement boundary, never inferred from not-found.
       for (const record of ledger.records.filter(
         (entry) =>

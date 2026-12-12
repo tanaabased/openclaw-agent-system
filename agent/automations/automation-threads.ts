@@ -6,6 +6,7 @@ import {
   type AutomationThreadSelection,
 } from './automation-thread-selection.ts';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
@@ -214,6 +215,8 @@ export default class AutomationThreads {
         const selection = automationThreadSelection(job, this.options.runtime);
         return selection ? [{ job, selection }] : [];
       });
+    const perBinding =
+      openclawSchedule && apply && new Set(selected.map(({ selection }) => selection.key)).size > 1;
     const run = async () => {
       const ledger = await this.read();
       const save = async (record: ThreadRecord) => {
@@ -381,8 +384,28 @@ export default class AutomationThreads {
         }
       >();
       const reconciledNative = new Map<string, AutomationThread>();
-      for (const [key, entry] of prepared) {
+      const applyBinding = async (
+        key: string,
+        entry: NonNullable<ReturnType<typeof prepared.get>>,
+      ) => {
         automationId = entry.automationId;
+        if (perBinding) {
+          const [live] = (
+            await this.agentStorage.read({ automationThreads: { scope: ledger.scope, id: key } })
+          ).automationThreads;
+          if (!isDeepStrictEqual(live && threadRecordFromRow(live), entry.record))
+            throw new AutomationError('automation-thread-ownership-invalid');
+          const id = entry.record?.nativeId ?? entry.selection.exact;
+          if (id) {
+            const observed = this.adapter.lookupFresh
+              ? await this.adapter.lookupFresh(id)
+              : await this.adapter.lookup(id);
+            const expected =
+              entry.native && (reconciledNative.get(entry.native.id) ?? entry.native);
+            if (!isDeepStrictEqual(observed, expected))
+              throw new AutomationError('automation-thread-ownership-invalid');
+          }
+        }
         const { selection, settings } = entry;
         let { record, native } = entry;
         if (native) native = reconciledNative.get(native.id) ?? native;
@@ -643,6 +666,17 @@ export default class AutomationThreads {
           ...(pendingSettings ? { settingsCode: pendingSettings.code } : {}),
           ...(native.name ? { name: native.name } : {}),
         });
+      };
+      for (const [key, entry] of prepared) {
+        if (!perBinding) await applyBinding(key, entry);
+        else {
+          const aliases = [...prepared]
+            .filter(([, other]) => entry.native && other.native?.id === entry.native.id)
+            .map(([alias]) => alias);
+          await withAutomationThreadLock(this.agentStorage, ledger.scope, [key, ...aliases], () =>
+            applyBinding(key, entry),
+          );
+        }
       }
       return new Map(selected.map(({ job, selection }) => [job.id, resolved.get(selection.key)!]));
     };
@@ -660,7 +694,7 @@ export default class AutomationThreads {
         throw error;
       }
     };
-    if (!apply || !selected.length) return resolve();
+    if (!apply || !selected.length || perBinding) return resolve();
     return withAutomationThreadLock(
       this.agentStorage,
       this.options.scope,

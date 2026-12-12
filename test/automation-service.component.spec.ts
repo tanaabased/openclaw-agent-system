@@ -2483,6 +2483,52 @@ describe('agent/automation-service', () => {
     assert.equal(calls.filter((call) => call.method === 'cron.run').length, 1);
   });
 
+  for (const competing of [false, true]) {
+    it(`isolates conversation creation with competing binding: ${competing}`, async () => {
+      manifest.automations = jobs(
+        ['first', 'second'].map((id) => ({
+          id,
+          schedule: 'every 2 hours',
+          prompt: 'report',
+          thread: { name: id },
+        })),
+      );
+      mockConversations();
+      const { store } = await service.scope(manifest, root);
+      const second = automationThreadSelection(manifest.automations![1]!, 'openclaw')!;
+      let creates = 0;
+      const peer = new AutomationService({
+        ...service.dependencies,
+        request: async (method, params) => {
+          if (method === 'sessions.create' && ++creates === 1)
+            await store.withLock([second.key], async () => {
+              if (!competing) return;
+              using db = new DatabaseSync(
+                join(
+                  service.dependencies.sqliteInstallation!.agentRoot,
+                  manifest.agent.id + '.sqlite',
+                ),
+              );
+              db.prepare(
+                "INSERT INTO automation_threads(scope,id,phase,native_id,data) VALUES (?,?,'ready','peer','{}')",
+              ).run(store.scope, second.key);
+            });
+          return service.dependencies.request!(method, params);
+        },
+      });
+      if (competing) {
+        await assert.rejects(peer.reconcile(manifest, root), /automation-thread-ownership-invalid/);
+        assert.equal(creates, 1);
+        assert.equal(native.length, 0);
+      } else {
+        await peer.reconcile(manifest, root);
+        assert.equal(creates, 2);
+        await peer.reconcile(manifest, root);
+        assert.equal(creates, 2);
+      }
+    });
+  }
+
   for (const replaced of [false, true]) {
     it(`keeps unrelated conversations available during schedule creation with replacement: ${replaced}`, async () => {
       manifest.automations!.push(
