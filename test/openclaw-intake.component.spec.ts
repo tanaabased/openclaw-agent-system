@@ -559,9 +559,13 @@ describe('openclaw v2 intake slice', () => {
     assert.equal(value.automations, undefined);
     assert.equal(job.schedule.kind, 'every');
     assert.equal(automationThreadSelection(job, 'openclaw')!.group, 'AGENT SYSTEM');
-    assert.equal(job.overrides.openclaw!.model, 'openai/gpt-6-astra');
-    assert.equal(job.overrides.openclaw!.effort, 'medium');
-    assert.equal(value.models.low.model, 'openai/gpt-6-luna');
+    assert.equal(job.overrides.openclaw!.model, value.models.low.model);
+    assert.equal(job.overrides.openclaw!.effort, value.models.low.effort);
+    const fallback = { ...value, models: { default: value.models.default } };
+    assert.equal(
+      openclawIntakeJobs(fallback)[0]!.overrides.openclaw!.model,
+      value.models.default.model,
+    );
     const desired = projectAutomation(job, { anchorMs: baseline, marker: 'owned' } as never, {
       agentId: 'receiver',
       workspaceDir: root,
