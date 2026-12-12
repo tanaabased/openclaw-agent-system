@@ -289,7 +289,7 @@ export default async function reconcileOpenClawLifecycle(input: {
               : undefined,
           });
         },
-        cleanup: async (record, intake, checkLifecycle, shared, _observed, issueClosed) => {
+        cleanup: async (record, intake, checkLifecycle, shared, _observed, issueClosed, repo) => {
           const discard = issueClosed || Boolean(record.retirement?.operatorRequest);
           if (!record.request) return { archived: true, worktreeRemoved: true };
           const cleanup = service.dependencies.worktrees.cleanupGitHub;
@@ -490,15 +490,7 @@ export default async function reconcileOpenClawLifecycle(input: {
               return custody();
             };
             await custody();
-            const repo = await client.getRepository(
-              intake.repository.owner.login,
-              intake.repository.name,
-            );
-            if (
-              repo.nodeId !== intake.repository.nodeId ||
-              repo.databaseId !== intake.repository.databaseId
-            )
-              throw new Error('retirement-repository-identity-changed');
+            // Use the repository verified by the immediately preceding membership check.
             const worktreeInput = {
               agentId: manifest.agent.id,
               attemptId: record.worktreeAttemptId,
