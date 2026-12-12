@@ -161,6 +161,55 @@ export const dispatchRecordProperties = {
 export type SharedDispatchRecord = Static<TObject<typeof dispatchRecordProperties>> & {
   request?: unknown;
 };
+// Compare custody and pending effects, not scheduling or activity observations.
+export function dispatchOwner(record: SharedDispatchRecord) {
+  return [
+    record.id,
+    record.issueKey,
+    record.intakeId,
+    record.sourceThreadId,
+    record.threadId,
+    record.reset,
+    record.retirement,
+    record.cleanupPending,
+    record.supersededBy,
+    record.predecessorId,
+    record.feedbackReactivation,
+    record.manualIssue,
+    record.recovery,
+    record.request,
+    record.manifestDigest,
+    record.context,
+    record.routing,
+    record.routingInstructions,
+    record.handoff,
+    record.worktree,
+    record.effective,
+    record.assessment,
+    record.reviewAdmission,
+    record.reviewObservation,
+    record.reviewRecoveryObservation,
+    record.reviewWaitingNotice,
+    record.reviewPublication,
+    ...[
+      'sessionCreation',
+      'claimId',
+      'claimAccepted',
+      'claimAcceptancePending',
+      'reviewInput',
+      'project',
+      'receiptThreadId',
+      'clientThreadId',
+      'creationAfterItemId',
+      'preparationTurnId',
+      'denial',
+      'creationFailure',
+      'creationRecovery',
+      'issueBranch',
+      'worktreeAttemptId',
+    ].map((key) => Reflect.get(record, key)),
+  ];
+}
 export function dispatchStateSchema<R extends SharedDispatchRecord>(recordSchema: TSchema) {
   return Type.Object(
     {
@@ -995,127 +1044,62 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     signal?: AbortSignal,
     lifecycleTargetId?: string,
   ): Promise<T> {
-    const intake = operation === 'intake-observation';
-    const snapshotForOperation = async () => {
-      if (!intake) return this.snapshot();
-      const raw = await this.readEnvelope();
-      return { raw, state: raw };
-    };
-    const restore = (
-      proposed: DispatchState<R>,
-      snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
-    ) => {
-      if (!intake) return this.restore(proposed, snapshot);
-      this.validateEnvelope(proposed);
-      if (
-        !isDeepStrictEqual(
-          { ...proposed, run: undefined, checked: undefined },
-          { ...snapshot.raw, run: undefined, checked: undefined },
-        )
-      )
-        throw new Error('dispatch-intake-isolation-required');
-      return proposed;
-    };
     return withDispatchLock(
       this.contract.persistence.lockPath,
       this.contract.runtime,
       operation,
       waitForLock,
       signal,
-      async (guard) => {
-        await this.assertManagement();
-        let snapshot = await snapshotForOperation();
-        const state = structuredClone(snapshot.state);
-        let committed = structuredClone(state);
-        const save = async () => {
-          guard.assertHeld();
-          await this.assertManagement();
-          if (
-            this.contract.runtime === 'openclaw' &&
-            [
-              'assignment-lifecycle',
-              'review-next',
-              'review-scan',
-              'review-dispatch',
-              'issue-launch',
-              'assignment-recovery',
-            ].includes(operation)
-          ) {
-            // A single lifecycle decision depends on its target and competing resource owners,
-            // not on unrelated admissions or the assignment scan's progress.
-            const target =
-              operation === 'assignment-lifecycle' && lifecycleTargetId
-                ? snapshot.raw.records.find((record) => record.id === lifecycleTargetId)
-                : undefined;
-            const dependencies = (value: DispatchState<R>, independentOccurrence: boolean) => {
-              if (target)
-                return value.records.filter(
-                  (record) =>
-                    record.id === target.id ||
-                    record.issueKey === target.issueKey ||
-                    (target.worktree && record.worktree === target.worktree) ||
-                    (target.threadId && record.threadId === target.threadId),
-                );
-              return {
-                ...value,
-                ...(independentOccurrence && { openclawOccurrence: undefined }),
-                discoveryRun: undefined,
-                discoveryProgress: undefined,
-                discoveryRevision: undefined,
-              };
-            };
-            const saved = await this.contract.persistence.checkpoint(this.scope, (stored) => {
+      (guard) =>
+        this.transaction(
+          (state, save) =>
+            run(
+              state,
+              async () => {
+                guard.assertHeld();
+                await save();
+              },
+              guard.signal,
+            ),
+          {
+            signal: guard.signal,
+            reconcile: (before, proposed, current) => {
               guard.assertHeld();
-              const raw = normalizeDispatchPickup(stored);
-              this.validateEnvelope(raw);
-              if (raw.resetGeneration !== committed.resetGeneration)
-                throw new Error('notification-reset-stale-operation');
-              const independentOccurrence =
-                !!raw.openclawOccurrence &&
-                isDeepStrictEqual({ ...state, records: committed.records }, committed);
               if (
-                !isDeepStrictEqual(
-                  dependencies(snapshot.raw, independentOccurrence),
-                  dependencies(raw, independentOccurrence),
-                )
+                operation === 'intake-observation' &&
+                !isDeepStrictEqual(before.records, proposed.records)
               )
-                throw new DispatchSnapshotConflict(snapshot.raw, raw);
-              const latest = this.project(raw);
-              const merged = mergeStateSnapshot(committed, state, latest) as DispatchState<R>;
-              const next = this.prepareSave(merged, { raw, state: latest }, latest, false, restore);
-              return { state: next.raw, result: next };
-            });
-            refreshStateSnapshot(state, saved.retained);
-            snapshot = { raw: saved.raw, state: this.project(saved.raw) };
-            committed = structuredClone(snapshot.state);
-            return;
-          }
-          const freshSnapshot = await snapshotForOperation();
-          const current = freshSnapshot.state;
-          // A record-only checkpoint does not own the independently registered scan.
-          if (
-            current.openclawOccurrence &&
-            !isDeepStrictEqual(current.openclawOccurrence, committed.openclawOccurrence) &&
-            isDeepStrictEqual({ ...state, records: committed.records }, committed)
-          ) {
-            for (const copy of [committed, state, snapshot.raw, snapshot.state])
-              copy.openclawOccurrence = current.openclawOccurrence;
-          }
-          if (current.resetGeneration !== committed.resetGeneration)
-            throw new Error('notification-reset-stale-operation');
-          if (
-            !isDeepStrictEqual(current, committed) ||
-            !isDeepStrictEqual(freshSnapshot.raw, snapshot.raw)
-          )
-            throw new DispatchSnapshotConflict(snapshot.raw, freshSnapshot.raw);
-          const { raw, retained } = this.prepareSave(state, snapshot, committed, intake, restore);
-          await this.contract.persistence.save(raw, snapshot.raw);
-          refreshStateSnapshot(state, retained);
-          snapshot = { raw, state: intake ? raw : this.project(raw) };
-          committed = structuredClone(snapshot.state);
-        };
-        return run(state, save, guard.signal);
-      },
+                throw new Error('dispatch-intake-isolation-required');
+              if (
+                operation === 'issue-pickup-run' &&
+                !isDeepStrictEqual(before.issuePickup, current.issuePickup)
+              )
+                throw snapshotGuard('pickup-occurrence-changed');
+              const target = before.records.find((r) => r.id === lifecycleTargetId);
+              if (target) {
+                const owners = (state: DispatchState<R>) =>
+                  state.records
+                    .filter(
+                      (r) =>
+                        r.id === target.id ||
+                        r.issueKey === target.issueKey ||
+                        (target.worktree && r.worktree === target.worktree) ||
+                        (target.threadId && r.threadId === target.threadId),
+                    )
+                    .map(dispatchOwner);
+                if (!isDeepStrictEqual(owners(before), owners(current)))
+                  throw new DispatchSnapshotConflict(before, current, target.id);
+              }
+              for (const record of before.records) {
+                const desired = proposed.records.find((r) => r.id === record.id);
+                if (isDeepStrictEqual(record, desired)) continue;
+                const live = current.records.find((r) => r.id === record.id);
+                if (!live || !isDeepStrictEqual(dispatchOwner(record), dispatchOwner(live)))
+                  throw new DispatchSnapshotConflict(before, current, record.id);
+              }
+            },
+          },
+        ),
     );
   }
   async reset(generation: string): Promise<void> {

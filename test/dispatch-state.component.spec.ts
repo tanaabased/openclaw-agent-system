@@ -192,6 +192,30 @@ describe('agent/shared dispatch state', () => {
     assert.equal(latest.discoveryCheckedAt, 2);
   });
 
+  for (const runtime of ['openclaw', 'codex'] as const)
+    it(`keeps unrelated ${runtime} observations when a fenced effect commits`, async () => {
+      const store = runtime === 'codex' ? codexStore(scope) : openclawStore(scope);
+      await store.transaction(async (state, save) => {
+        state.records.push(pending(), pending('c'.repeat(64)));
+        await save();
+      });
+      await store.exclusive(
+        async (state, save) => {
+          await store.transaction(async (latest, commit) => {
+            latest.records[1]!.lifecycleCheckedAt = 42;
+            await commit();
+          });
+          state.records[0]!.context = 'selected';
+          await save();
+        },
+        true,
+        'issue-launch',
+      );
+      const { records } = await store.read();
+      assert.equal(records[0]!.context, 'selected');
+      assert.equal(records[1]!.lifecycleCheckedAt, 42);
+    });
+
   it('should preserve discovery progress during locked review publication but reject competing record changes', async () => {
     const store = openclawStore(scope);
     await store.transaction(async (state, save) => {
