@@ -212,7 +212,13 @@ limitation if recovery fails; malformed arguments are not an authorization denia
    engineering plan, previous opening, raw issue text, or investigation history. Use the
    same selected model and effort through native inheritance; do not change the assessment
    chat's settings or create a user-owned chat or automation for editing.
-   Wait for the editor, then compare its proposed fields with the completed plan and
+   Join that editor before returning. With `sessions_spawn`, use a hidden collector
+   (`collect: true`) and `agents_wait` with `awaitResults: true`. With native Codex
+   helpers, wait for that editor’s terminal result. A wait timeout is not completion:
+   keep waiting for the same editor or, if abandoning the edit, interrupt only that
+   helper and confirm it stopped. Report a failed or unavailable pass as a limitation;
+   never replay task effects for a late result.
+   Compare the editor's proposed fields with the completed plan and
    evidence. Preserve the plan, questions, outcome, routing, and authority. Reject invented
    actions, benefits, guarantees, or hidden uncertainty; use at most one bounded correction
    to the same editor. Read the opening alone and verify that it describes what the user

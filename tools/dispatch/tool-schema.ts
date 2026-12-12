@@ -218,6 +218,17 @@ export function assertDispatchModelRequest(
 ): asserts input is Static<typeof dispatchModelParameters> & Record<string, unknown> {
   if (Value.Check(dispatchModelParameters, input)) return;
   const action = input && typeof input === 'object' && 'action' in input ? input.action : undefined;
+  if (
+    action === undefined &&
+    input &&
+    typeof input === 'object' &&
+    'operation' in input &&
+    input.operation === 'compose'
+  )
+    throw new WorkflowRequestError(
+      fallback,
+      'Missing action. For a reply use {"action":"reply","operation":"compose","privateText":"…"} with the verified target when required. For the initial PR announcement use {"action":"delivery","operation":"compose"}. Do not combine them.',
+    );
   if (action === 'review' && input && typeof input === 'object') assertReviewRequestDraft(input);
   if (action === 'reply') throw invalidReplyRequest(input, dispatchModelParameters);
   if (action === 'implementation') throw invalidImplementationRequest(input);

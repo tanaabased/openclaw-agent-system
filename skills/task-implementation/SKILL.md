@@ -152,7 +152,14 @@ reuse the current association and do not repeat the initial announcement.
 
 When follow-up work calls for another review, check the live head, outstanding
 requests and submitted reviews together immediately before requesting it
-(`pr view --json headRefOid,reviewRequests,reviews`). Verify the intended head
+with `pr view <PR> --repo <owner/repo> --json headRefOid,reviewRequests,reviews`.
+Use this `--jq` argument to compare approvals to the published commit:
+
+```jq
+.headRefOid as $head | {head:$head,pending:[.reviewRequests[]|.login // empty],approved:[.reviews[]|select(.state=="APPROVED" and .commit.oid==$head)|.author.login]}
+```
+
+Verify the intended head
 and reviewer. Skip a pending request or an approval by that reviewer on this
 head; an empty request list alone is not evidence that review is due. An old
 head's approval does not cover a new commit. If the head changed or evidence

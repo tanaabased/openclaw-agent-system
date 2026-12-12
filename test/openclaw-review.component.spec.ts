@@ -1016,6 +1016,10 @@ describe('openclaw independent review', () => {
         };
         await assert.rejects(publish('context'), /context-read-unlocked/);
         deps.connect = connect;
+        assert.deepEqual(Reflect.get(await publish('context'), 'reviewer'), {
+          login: account.login,
+          nodeId: account.nodeId,
+        });
         const originalHead = pr.headSha;
         pr.headSha = ci.head = 'c'.repeat(40);
         assert.equal((await publish('publish')).status, 'review-superseded');

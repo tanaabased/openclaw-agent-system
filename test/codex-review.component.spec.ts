@@ -482,6 +482,10 @@ describe('agent/tasks/review native first review', () => {
     f.created();
     const context = await call('context', {}, 'issue-thread');
     assert.equal(context.status, 'verified'); // child begins before coordinator bookkeeping
+    assert.deepEqual(Reflect.get(context, 'reviewer'), {
+      login: account.login,
+      nodeId: account.nodeId,
+    });
     assert.equal((await call('reconcile', { target })).status, 'reconciled');
     const result = await call(
       'publish',

@@ -312,6 +312,13 @@ export default function openclawDispatchFixture(options: { discover?: boolean } 
                   skills: [
                     ...fixtureState.ordinarySkills,
                     {
+                      name: 'agent-system-task-review',
+                      source: 'openclaw-plugins',
+                      filePath: join(fixtureState.root, 'SKILL.md'),
+                      eligible: true,
+                      modelVisible: true,
+                    },
+                    {
                       name: 'agent-system-github-reply',
                       source: 'openclaw-plugins',
                       filePath: join(fixtureState.root, 'SKILL.md'),
