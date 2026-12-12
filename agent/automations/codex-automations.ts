@@ -886,62 +886,68 @@ export async function reconcileCodexAutomationRetirements(
       ))
   )
     return;
-  await withJournal(initial, async () => {
-    const selected = await snapshot(pluginData, dependencies);
-    const unchanged = (current: typeof initial) =>
+  const selected = await snapshot(pluginData, dependencies);
+  const initialIds = declared(initial);
+  const unchanged = (current: typeof initial) => {
+    const currentIds = declared(current);
+    return (
       current.rebound === initial.rebound &&
       current.scope === initial.scope &&
-      current.loaded.digest === initial.loaded.digest &&
-      automationHash(current.ledger) === automationHash(initial.ledger);
-    if (!unchanged(selected)) throw new CodexAutomationError('automation-plan-stale-or-blocked');
-    const read = dependencies.readAutomations ?? readCodexAutomations;
-    const saved = await read(selected.codexHome, { requireComplete: true });
-    if (selected.rebound) {
-      const { absent } = reboundPlan(selected, saved);
-      if (!absent.size) return;
-      const fresh = await read(selected.codexHome, { requireComplete: true });
-      if (
-        automationHash(saved) !== automationHash(fresh) ||
-        !unchanged(await snapshot(pluginData, dependencies))
-      )
-        throw new CodexAutomationError('automation-plan-stale-or-blocked');
-      await selected.writeLedger(forgetSchedules(selected.ledger, absent));
-      return;
-    }
-    const owned = ownedCodexAutomations(selected.scope, saved, selected.ledger.records);
-    const { awaitingConfirmation } = inspectMigrationRetirements(selected, saved);
-    for (const id of owned.keys())
-      if (!selected.ledger.records.some((record) => record.id === id))
-        throw new CodexAutomationError('automation-ownership-recovery-required');
-    const candidates = [];
-    const declaredIds = declared(selected);
-    for (const record of selected.ledger.records) {
-      if (record.retired) {
-        if (declaredIds.has(record.id)) throw new CodexAutomationError('automation-retired-id');
-        continue;
-      }
-      const actual = owned.get(record.id);
-      if (actual?.id === record.nativeId) continue;
-      if (actual || saved.some((item) => item.id === record.nativeId))
-        throw new CodexAutomationError('automation-ownership-conflict');
-      if (!declaredIds.has(record.id)) candidates.push(record);
-    }
-    if (!candidates.length && !awaitingConfirmation.length) return;
-    // re-read all saved state, then reauthorize the exact manifest and ownership at commit.
+      current.cleanupOnly === initial.cleanupOnly &&
+      (initial.rebound
+        ? current.loaded.digest === initial.loaded.digest
+        : initial.ledger.records.every(({ id }) => currentIds.has(id) === initialIds.has(id))) &&
+      automationHash(current.ledger) === automationHash(initial.ledger)
+    );
+  };
+  if (!unchanged(selected)) throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  const read = dependencies.readAutomations ?? readCodexAutomations;
+  const saved = await read(selected.codexHome, { requireComplete: true });
+  if (selected.rebound) {
+    const { absent } = reboundPlan(selected, saved);
+    if (!absent.size) return;
     const fresh = await read(selected.codexHome, { requireComplete: true });
-    if (automationHash(fresh) !== automationHash(saved))
-      throw new CodexAutomationError('automation-native-snapshot-diverged');
-    if (!unchanged(await snapshot(pluginData, dependencies)))
+    if (
+      automationHash(saved) !== automationHash(fresh) ||
+      !unchanged(await snapshot(pluginData, dependencies))
+    )
       throw new CodexAutomationError('automation-plan-stale-or-blocked');
-    const atMs = (dependencies.now ?? Date.now)();
-    for (const record of [...candidates, ...awaitingConfirmation]) {
-      record.removed = true;
-      record.retired = { atMs, reason: 'native-job-absent' };
+    await selected.writeLedger(forgetSchedules(selected.ledger, absent));
+    return;
+  }
+  const owned = ownedCodexAutomations(selected.scope, saved, selected.ledger.records);
+  const { awaitingConfirmation } = inspectMigrationRetirements(selected, saved);
+  for (const id of owned.keys())
+    if (!selected.ledger.records.some((record) => record.id === id))
+      throw new CodexAutomationError('automation-ownership-recovery-required');
+  const candidates = [];
+  const declaredIds = declared(selected);
+  for (const record of selected.ledger.records) {
+    if (record.retired) {
+      if (declaredIds.has(record.id)) throw new CodexAutomationError('automation-retired-id');
+      continue;
     }
-    if (!Value.Check(ledgerSchema, selected.ledger))
-      throw new CodexAutomationError('automation-ownership-invalid');
-    await selected.writeLedger(selected.ledger);
-  });
+    const actual = owned.get(record.id);
+    if (actual?.id === record.nativeId) continue;
+    if (actual || saved.some((item) => item.id === record.nativeId))
+      throw new CodexAutomationError('automation-ownership-conflict');
+    if (!declaredIds.has(record.id)) candidates.push(record);
+  }
+  if (!candidates.length && !awaitingConfirmation.length) return;
+  // Recheck native absence and declared ownership before committing retirement.
+  const fresh = await read(selected.codexHome, { requireComplete: true });
+  if (automationHash(fresh) !== automationHash(saved))
+    throw new CodexAutomationError('automation-native-snapshot-diverged');
+  if (!unchanged(await snapshot(pluginData, dependencies)))
+    throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  const atMs = (dependencies.now ?? Date.now)();
+  for (const record of [...candidates, ...awaitingConfirmation]) {
+    record.removed = true;
+    record.retired = { atMs, reason: 'native-job-absent' };
+  }
+  if (!Value.Check(ledgerSchema, selected.ledger))
+    throw new CodexAutomationError('automation-ownership-invalid');
+  await selected.writeLedger(selected.ledger);
 }
 
 function pendingTargets(saved: SavedAutomation[], scope: string, action: CodexAutomationAction) {

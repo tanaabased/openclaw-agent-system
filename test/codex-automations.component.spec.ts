@@ -2537,6 +2537,31 @@ describe('agent/codex-automations', () => {
     );
   });
 
+  for (const change of ['chat lock', 'prompt edit']) {
+    it(`retires an absent schedule independently of another job's ${change}`, async () => {
+      await syncOne();
+      await rm(join(codexHome, 'automations', 'fixture-native', 'automation.toml'));
+      const other = job('    thread: {name: Other}\n').replace('id: review', 'id: other');
+      await manifest(other);
+      const selected = await readCodexAutomationSnapshot(pluginData, deps());
+      const retire = () =>
+        reconcileCodexAutomationRetirements(pluginData, {
+          ...deps(),
+          async readAutomations(home, options) {
+            if (change === 'prompt edit')
+              await manifest(other.replace('Review this workspace.', 'New prompt.'));
+            return readCodexAutomations(home, options);
+          },
+        });
+      if (change === 'chat lock')
+        await withRegistrationThread(selected.agentStorage, selected.scope, retire, [
+          automationThreadSelection(selected.jobs[0]!, 'codex')!.key,
+        ]);
+      else await retire();
+      assert.equal((await ownership()).ledger.records[0]?.retired?.reason, 'native-job-absent');
+    });
+  }
+
   it('should cancel a failed native write under an unrelated binding lease', async () => {
     const plan = await inspect();
     await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
