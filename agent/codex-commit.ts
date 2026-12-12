@@ -61,6 +61,17 @@ export default function codexCommit(
           )
         )
           conflict('owner');
+        // Identical idle observations release one slot, not two reservations.
+        // Leave attempted effects subject to the normal insertion conflict.
+        if (
+          (operation === 'review' || operation === 'dispatch') &&
+          desired?.nativeInactive === true &&
+          previous.nativeInactive !== true &&
+          current.records.find((r) => r.id === previous.id)?.nativeInactive === true
+        ) {
+          if (previous.nativeInactive === undefined) delete desired.nativeInactive;
+          else desired.nativeInactive = previous.nativeInactive;
+        }
       }
     },
     validate(before: DispatchState, after: DispatchState) {

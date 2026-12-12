@@ -650,7 +650,11 @@ describe('agent/tasks/review native first review', () => {
       await Promise.allSettled([review, assignment]);
     }
     const idle = await review;
-    assert.equal(idle.status, 'unchanged');
+    assert.equal(
+      idle.status,
+      'unchanged',
+      JSON.stringify('obstacles' in idle ? idle.obstacles : idle.status),
+    );
     assert.ok('presentation' in idle);
     assert.match(String(idle.presentation), /REVIEW REQUESTS CHECKED/);
     assert.match(String(idle.presentation), /Active:\*\* 1 review chat/);

@@ -308,6 +308,29 @@ describe('agent/shared dispatch state', () => {
     assert.equal(latest.records[0]!.context, 'changed');
   });
 
+  for (const operation of ['review', 'dispatch'] as const)
+    it(`accepts matching idle observations when ${operation} commits last`, async () => {
+      const store = codexStore(scope);
+      const task = { ...pending(), nativeInactive: false };
+      await seedState(store, { ...(await store.read()), records: [task] });
+      await store.transaction(
+        async (state, save) => {
+          state.records[0]!.nativeInactive = true;
+          await store.transaction(
+            async (other, commit) => {
+              other.records[0]!.nativeInactive = true;
+              await commit();
+            },
+            codexCommit(undefined, undefined, operation === 'review' ? 'dispatch' : 'review'),
+          );
+          await save();
+          assert.equal(state.records[0]!.nativeInactive, true);
+        },
+        codexCommit(undefined, undefined, operation),
+      );
+      assert.equal((await store.read()).records[0]!.nativeInactive, true);
+    });
+
   it('preserves unrelated admissions during lifecycle saves but guards shared checkouts', async () => {
     const store = openclawStore(scope);
     const target = prepared();
