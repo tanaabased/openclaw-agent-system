@@ -62,7 +62,7 @@ import {
 } from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
 import { snapshotGuard } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
-import { constants } from 'node:fs';
+import { constants, openSync, closeSync, fstatSync, lstatSync, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -211,7 +211,7 @@ class SqliteDatabase {
   readonly path: string;
 
   constructor(
-    private readonly root: string,
+    protected readonly root: string,
     private readonly filename: string,
     private readonly component: 'agent-storage' | 'agent-system-storage',
     private readonly migrationsFolder: string,
@@ -253,17 +253,21 @@ class SqliteDatabase {
     const file = await open(this.path, create ? flags | constants.O_CREAT : flags, 0o600);
     try {
       const stat = await file.stat();
-      if (
-        !stat.isFile() ||
-        stat.nlink !== 1 ||
-        (stat.mode & 0o077) !== 0 ||
-        stat.uid !== process.getuid?.()
-      )
-        throw new Error('agent storage requires a private, owned database file');
+      this.checkFile(stat);
       return run(stat.size === 0);
     } finally {
       await file.close();
     }
+  }
+
+  protected checkFile(stat: Stats) {
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      (stat.mode & 0o077) !== 0 ||
+      stat.uid !== process.getuid?.()
+    )
+      throw new Error('agent storage requires a private, owned database file');
   }
 
   private async connect(create: boolean, readOnly = false) {
@@ -554,6 +558,7 @@ function releaseInstallationCheckout(
 }
 
 function assertCheckoutCustody(
+  installation: SqliteInstallationStore,
   client: DatabaseSync,
   agent: string,
   tx: Transaction,
@@ -572,6 +577,7 @@ function assertCheckoutCustody(
     );
   });
   if (!affected.length) return;
+  installation.attachForCustody(client);
   const claimed = new Map<string, string>();
   for (const record of records) {
     if (
@@ -753,13 +759,9 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  private withCustody<T>(operation: (db: ReturnType<typeof drizzle>) => T, allowLocalOnly = false) {
+  private withCustody<T>(operation: (db: ReturnType<typeof drizzle>) => T) {
     return this.use(false, async (db) => {
-      try {
-        await this.shared.attach(db.$client);
-      } catch (error) {
-        if (!allowLocalOnly || nodeErrorCode(error) !== 'ENOENT') throw error;
-      }
+      await this.shared.attach(db.$client);
       return operation(db);
     });
   }
@@ -1697,47 +1699,46 @@ class SqliteAgentStore extends SqliteDatabase {
     journalScope: string,
     change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
   ) {
-    return this.withCustody(
-      (db) =>
-        db.transaction(
-          (tx) => {
-            assertPrivateStateLocksHeld();
-            if (
-              tx
-                .select({ scope: notificationResets.scope })
-                .from(notificationResets)
-                .where(eq(notificationResets.scope, journalScope))
-                .get()
-            )
-              throw new Error('notification-reset-in-progress');
-            const current = readDispatch(tx, scope);
-            if (!current || current.scope !== journalScope)
-              throw snapshotGuard('journal-scope-mismatch');
-            const before = custodyInputs(current.records);
-            const record = change(current);
-            assertCheckoutCustody(
-              db.$client,
-              this.agentId,
-              tx,
-              scope,
-              current.records.map((entry) => (entry.id === record.id ? record : entry)),
-              before,
-            );
-            const original = tx
-              .select()
-              .from(dispatchRecords)
-              .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
-              .get();
-            const written = tx
-              .update(dispatchRecords)
-              .set(dispatchRecordRow(record, original && dispatchRecordValue(original)))
-              .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
-              .run();
-            if (written.changes !== 1) throw snapshotGuard('sqlite-record-update-count');
-          },
-          { behavior: 'immediate' },
-        ),
-      true,
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const current = readDispatch(tx, scope);
+          if (!current || current.scope !== journalScope)
+            throw snapshotGuard('journal-scope-mismatch');
+          const before = custodyInputs(current.records);
+          const record = change(current);
+          assertCheckoutCustody(
+            this.shared,
+            db.$client,
+            this.agentId,
+            tx,
+            scope,
+            current.records.map((entry) => (entry.id === record.id ? record : entry)),
+            before,
+          );
+          const original = tx
+            .select()
+            .from(dispatchRecords)
+            .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
+            .get();
+          const written = tx
+            .update(dispatchRecords)
+            .set(dispatchRecordRow(record, original && dispatchRecordValue(original)))
+            .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
+            .run();
+          if (written.changes !== 1) throw snapshotGuard('sqlite-record-update-count');
+        },
+        { behavior: 'immediate' },
+      ),
     );
   }
 
@@ -1816,7 +1817,8 @@ class SqliteAgentStore extends SqliteDatabase {
     resetOwner: boolean,
     change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
   ) {
-    return this.withCustody(
+    return this.use(
+      false,
       (db) =>
         db.transaction(
           (tx) => {
@@ -1862,7 +1864,15 @@ class SqliteAgentStore extends SqliteDatabase {
                   );
               }
             }
-            assertCheckoutCustody(db.$client, this.agentId, tx, scope, records, before);
+            assertCheckoutCustody(
+              this.shared,
+              db.$client,
+              this.agentId,
+              tx,
+              scope,
+              records,
+              before,
+            );
             const row = { scope, ...dispatchStateRow(value, headerBefore) };
             tx.insert(dispatchState)
               .values(row)
@@ -1895,7 +1905,6 @@ class SqliteAgentStore extends SqliteDatabase {
           },
           { behavior: 'immediate' },
         ).result,
-      true,
     );
   }
 
@@ -2023,6 +2032,24 @@ class SqliteInstallationStore extends SqliteDatabase {
       );
     } finally {
       db.$client.close();
+    }
+  }
+
+  // The agent write transaction is already open. Attach only for an actual custody
+  // change; keep the shared reservation and agent write in the same SQLite commit.
+  attachForCustody(client: DatabaseSync) {
+    assertPrivateDirectory(lstatSync(this.root), {
+      currentUid: process.getuid?.(),
+      label: 'agent storage',
+    });
+    const fd = openSync(this.path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      this.checkFile(fstatSync(fd));
+      const url = pathToFileURL(this.path);
+      url.searchParams.set('mode', 'rw');
+      client.prepare('ATTACH DATABASE ? AS installation').run(url.href);
+    } finally {
+      closeSync(fd);
     }
   }
 

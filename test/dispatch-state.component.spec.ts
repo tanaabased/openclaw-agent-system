@@ -13,6 +13,7 @@ import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import { withDispatchInvocation } from '../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
 import { withDispatchTask } from '../agent/tasks/dispatch/dispatch-task-scope.ts';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,6 +83,20 @@ describe('agent/shared dispatch state', () => {
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('commits local dispatch and failure checkpoints during an installation write', async () => {
+    using writer = new DatabaseSync(join(root, 'instance', 'agent-system.sqlite'));
+    writer.exec('BEGIN IMMEDIATE');
+    const journal = openclawStore(scope);
+    await journal.transaction(async (state, save) => {
+      state.records.push(pending());
+      await save();
+    });
+    await journal.checkpointFailure(pending().id, (record) => {
+      record.lifecycleCheckedAt = 42;
+    });
+    assert.equal((await journal.read()).records[0]?.lifecycleCheckedAt, 42);
   });
 
   it('should share journal semantics across isolated runtime databases', async () => {
