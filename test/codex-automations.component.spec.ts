@@ -9,6 +9,7 @@ import type { AgentRows } from '../agent/storage/workflow-records.ts';
 import { codexInstanceStore } from '../agent/tasks/dispatch/codex-assignment-claims.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { codexPickupStore } from '../agent/storage/codex-storage.ts';
+import { DatabaseSync } from 'node:sqlite';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import selectionFixture from './issue-pickup-selection-fixture.ts';
 import checkCodexActivationIsolation from './codex-activation-fixture.ts';
@@ -1023,6 +1024,31 @@ describe('agent/codex-automations', () => {
     await unrelatedDamagedLedger();
     const active = await inspectCodexPickupActivation(pluginData, dependencies);
     assert.equal(active.nativeId, first.nativeId);
+    {
+      using db = new DatabaseSync(join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite'));
+      const projection = await readCodexAutomationSnapshot(
+        pluginData,
+        dependencies,
+        'github-issue-pickup',
+      );
+      assert.deepEqual(
+        projection.ledger.records.map((row) => row.nativeId),
+        [active.nativeId],
+      );
+      await assert.rejects(
+        projection.writeLedger(projection.ledger),
+        /automation-ownership-invalid/,
+      );
+      await assert.rejects(projection.confirmOwner(), /automation-ownership-invalid/);
+      const update = db.prepare('UPDATE automation_registrations SET data=? WHERE native_id=?');
+      const sibling = db
+        .prepare('SELECT native_id, data FROM automation_registrations WHERE native_id != ?')
+        .get(active.nativeId)!;
+      assert.equal(update.run('broken', sibling.native_id!).changes, 1);
+      await assert.rejects(ownership(), /automation-ownership-invalid/);
+      assert.deepEqual(await inspectCodexPickupActivation(pluginData, dependencies), active);
+      update.run(sibling.data!, sibling.native_id!);
+    }
     await checkCodexActivationIsolation(
       codexHome,
       active.nativeId,

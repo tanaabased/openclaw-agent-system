@@ -474,14 +474,18 @@ type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof autom
 type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
-function readRegistrationRows(tx: Transaction, scope: string, nativeId?: string) {
+function readRegistrationRows(tx: Transaction, scope: string, selector?: string | { id: string }) {
   return tx
     .select()
     .from(automationRegistrations)
     .where(
       and(
         eq(automationRegistrations.scope, scope),
-        nativeId === undefined ? undefined : eq(automationRegistrations.nativeId, nativeId),
+        selector === undefined
+          ? undefined
+          : typeof selector === 'string'
+            ? eq(automationRegistrations.nativeId, selector)
+            : eq(automationRegistrations.id, selector.id),
       ),
     )
     .orderBy(automationRegistrations.position)
@@ -493,9 +497,9 @@ function readScheduleHeader(tx: Transaction, scope: string) {
   return row && scheduleHeader(row);
 }
 
-function readScheduleLedger(tx: Transaction, scope: string, nativeId?: string) {
+function readScheduleLedger(tx: Transaction, scope: string, selector?: string | { id: string }) {
   const header = readScheduleHeader(tx, scope);
-  const records = readRegistrationRows(tx, scope, nativeId).map(registrationRecord);
+  const records = readRegistrationRows(tx, scope, selector).map(registrationRecord);
   if (!header && !records.length) return undefined;
   if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
   return { ...header, records };
@@ -978,8 +982,8 @@ class SqliteAgentStore extends SqliteDatabase {
     });
   }
 
-  readAutomationLedger(scope: string, nativeId?: string) {
-    return this.use(true, (db) => db.transaction((tx) => readScheduleLedger(tx, scope, nativeId)));
+  readAutomationLedger(scope: string, selector?: string | { id: string }) {
+    return this.use(true, (db) => db.transaction((tx) => readScheduleLedger(tx, scope, selector)));
   }
 
   saveAutomationLedger(

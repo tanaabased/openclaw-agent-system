@@ -107,7 +107,7 @@ interface ScheduleLedgerStorage {
     }[]
   >;
 
-  readAutomationLedger(scope: string, nativeId?: string): Promise<unknown>;
+  readAutomationLedger(scope: string, selector?: string | { id: string }): Promise<unknown>;
   saveAutomationLedger(
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,

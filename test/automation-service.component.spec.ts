@@ -1,4 +1,5 @@
 import { registrationRow } from '../agent/storage/automation-rows.ts';
+import { automationThreadSelection } from '../agent/automations/automation-thread-selection.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { bindPickupStore } from '../agent/storage/pickup-backend.ts';
@@ -92,6 +93,19 @@ describe('agent/automation-service', () => {
       source: 'upgrade',
       at: first,
     });
+    assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'another-account'), now);
+    const current = await store.read();
+    current.records.push({
+      ...current.records[0]!,
+      id: 'other',
+      marker: store.marker('other'),
+      nativeId: 'other-schedule',
+    });
+    await store.write(current);
+    using db = new DatabaseSync(
+      join(service.dependencies.sqliteInstallation!.agentRoot, manifest.agent.id + '.sqlite'),
+    );
+    db.exec("UPDATE automation_registrations SET data='broken' WHERE id='other'");
     assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'another-account'), now);
   });
   it('should inject the installed prompt and reject stale, changed and cross-session bindings', async () => {
@@ -2445,6 +2459,73 @@ describe('agent/automation-service', () => {
     await reopened.reconcile(manifest, root);
     assert.equal(native.length, 1);
     assert.equal(calls.filter((c) => c.method === 'cron.add').length, 1);
+  });
+
+  it('checks only the selected declaration before a legacy run', async () => {
+    await service.reconcile(manifest, root);
+    const { store } = await service.scope(manifest, root);
+    const ledger = await store.read();
+    delete ledger.records[0]!.installedCommand;
+    await store.write(ledger);
+    const original = structuredClone(manifest);
+    manifest.automations!.push(
+      ...jobs([{ id: 'other', schedule: 'every 2 hours', run: ['true'] }]),
+    );
+    assert.equal((await service.run(original, root, 'check')).status, 'queued');
+    manifest.automations![0]!.enabled = false;
+    await assert.rejects(service.run(original, root, 'check'), /automation-manifest-changed/);
+    assert.equal(calls.filter((call) => call.method === 'cron.run').length, 1);
+  });
+
+  it('leaves conversation leases available during scheduler inventory', async () => {
+    manifest.automations = jobs([
+      {
+        id: 'paused',
+        enabled: false,
+        schedule: 'every 5 minutes',
+        prompt: 'inspect',
+        model: 'openai/test',
+        thread: { name: 'PAUSED' },
+      },
+    ]);
+    const { store } = await service.scope(manifest, root);
+    modelRows = [
+      { provider: 'openai', id: 'test', available: false, unavailableReason: 'missing-auth' },
+    ];
+    preparedModelRows = [{ provider: 'openai', id: 'test', agentRuntime: { id: 'codex' } }];
+    let checked = false;
+    const peer = new AutomationService({
+      ...service.dependencies,
+      request: async (method, params) => {
+        if (method === 'cron.list') {
+          const selection = automationThreadSelection(manifest.automations![0]!, 'openclaw')!;
+          await store.withLock([selection.key], async () => {
+            checked = true;
+          });
+        }
+        return service.dependencies.request!(method, params);
+      },
+    });
+    await peer.reconcile(manifest, root);
+    assert.equal(checked, true);
+  });
+
+  it('isolates a job from unreadable sibling registrations without accepting its own damage', async () => {
+    manifest.automations!.push(
+      ...jobs([{ id: 'other', schedule: 'every 2 hours', run: ['true'] }]),
+    );
+    await service.reconcile(manifest, root);
+    using db = new DatabaseSync(
+      join(service.dependencies.sqliteInstallation!.agentRoot, manifest.agent.id + '.sqlite'),
+    );
+    const damage = db.prepare("UPDATE automation_registrations SET data='broken' WHERE id=?");
+    assert.equal(damage.run('other').changes, 1);
+    const { store } = await service.scope(manifest, root);
+    await assert.rejects(store.read(), /automation-ownership-invalid/);
+    assert.equal((await service.run(manifest, root, 'check')).status, 'queued');
+    assert.equal(damage.run('check').changes, 1);
+    await assert.rejects(service.run(manifest, root, 'check'), /automation-ownership-invalid/);
+    assert.equal(calls.filter((call) => call.method === 'cron.run').length, 1);
   });
 
   it('should reserve one sqlite create while other connections commit independent registrations', async () => {

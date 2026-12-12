@@ -295,8 +295,7 @@ export default class AutomationService {
     if (!read && !this.dependencies.request)
       throw new AutomationError('automation-requires-operator-sync');
     const { context, store } = await this.scope(manifest, workspaceDir);
-    const ledger = await store.read();
-    const record = ledger.records.find((entry) => entry.id === id);
+    const record = await store.record(id);
     if (!record?.nativeId || record.pending || record.retired)
       throw new AutomationError('automation-owned-job-missing');
     const native = nativeAutomation(
@@ -311,6 +310,11 @@ export default class AutomationService {
 
   async reviewRequestBaseline(manifest: AgentManifest, workspace: string, login: string) {
     const { store } = await this.scope(manifest, workspace);
+    // Routine scans need only this schedule. Upgrades re-read under the ledger's write contract.
+    const saved = await store.record(reviewAutomationId);
+    if (!saved?.nativeId || saved.removed || saved.retired)
+      throw new AutomationError('review-request-activation-required');
+    if (saved.reviewBaseline?.login === login.toLowerCase()) return saved.reviewBaseline.at;
     const ledger = await store.read();
     const record = ledger.records.find(
       (entry) =>
@@ -362,9 +366,7 @@ export default class AutomationService {
 
   async notificationResetPickupSnapshot(manifest: AgentManifest, workspace: string) {
     const { store } = await this.scope(manifest, workspace);
-    const record = (await store.read()).records.find(
-      (entry) => entry.id === issuePickupAutomationId,
-    );
+    const record = await store.record(issuePickupAutomationId);
     if (!record || record.removed || record.retired) return;
     return this.notificationResetSnapshot(manifest, workspace, issuePickupAutomationId);
   }
@@ -465,7 +467,7 @@ export default class AutomationService {
   async run(manifest: AgentManifest, workspaceDir: string, id: string) {
     const job = openclawIntakeJobs(manifest).find((entry) => entry.id === id);
     const { store } = await this.scope(manifest, workspaceDir);
-    const installed = (await store.read()).records.find((entry) => entry.id === id);
+    const installed = await store.record(id);
     if (!job && (installed?.installedCommand || installed?.installedPrompt))
       throw new AutomationError('automation-declaration-removed');
     if (installed?.installedCommand?.hash === installed?.hash && installed?.installedCommand) {
@@ -546,8 +548,9 @@ export default class AutomationService {
       loaded.status !== 'loaded' ||
       loaded.manifest.agent.id !== context.agentId ||
       (await realpath(loaded.scope.workspaceDir)) !== context.workspaceDir ||
-      automationHash(openclawIntakeJobs(loaded.manifest)) !==
-        automationHash(openclawIntakeJobs(manifest))
+      automationHash(
+        openclawIntakeJobs(loaded.manifest).find((entry) => entry.id === id) ?? null,
+      ) !== automationHash(job)
     )
       throw new AutomationError('automation-manifest-changed');
     const result = nativeAutomationRun(
@@ -977,34 +980,37 @@ export default class AutomationService {
         const selected = automationThreadSelection(job, 'openclaw');
         return selected ? [selected.key] : [];
       });
+      const currentManifestHash = automationHash(openclawIntakeJobs(manifest));
+      // validate the complete plan before changing any native job.
+      for (const job of declarations) effectiveAutomation(job, context);
+      automationThreadNames(declarations, 'openclaw');
+      let observed: NativeAutomation[];
+      try {
+        observed = await listNativeAutomations(request);
+      } catch (error) {
+        if (
+          !options.deferUnavailableGateway ||
+          !(error instanceof AutomationError) ||
+          error.code !== 'automation-gateway-unavailable'
+        )
+          throw error;
+        const deferred = {
+          component: 'automations',
+          code: 'automation-sync-deferred',
+          message:
+            'Automation synchronization is deferred because the Gateway is unavailable; scheduler state was not verified or changed. Retry authorized install or automations sync when the Gateway is available.',
+        };
+        return {
+          outcomes: [{ ...deferred, status: 'skipped' as const }],
+          warnings: [deferred],
+        };
+      }
       return await store.withLock(bindsThread, async () => {
-        const ledger = await store.read();
+        // Inventory predates the conversation leases. Never apply it to a newer plan.
+        const ledger = bindsThread.length ? await store.read() : initial;
         const initialHash = automationHash(ledger);
-        const currentManifestHash = automationHash(openclawIntakeJobs(manifest));
-        // validate the complete plan before changing any native job.
-        for (const job of declarations) effectiveAutomation(job, context);
-        automationThreadNames(declarations, 'openclaw');
-        let observed: NativeAutomation[];
-        try {
-          observed = await listNativeAutomations(request);
-        } catch (error) {
-          if (
-            !options.deferUnavailableGateway ||
-            !(error instanceof AutomationError) ||
-            error.code !== 'automation-gateway-unavailable'
-          )
-            throw error;
-          const deferred = {
-            component: 'automations',
-            code: 'automation-sync-deferred',
-            message:
-              'Automation synchronization is deferred because the Gateway is unavailable; scheduler state was not verified or changed. Retry authorized install or automations sync when the Gateway is available.',
-          };
-          return {
-            outcomes: [{ ...deferred, status: 'skipped' as const }],
-            warnings: [deferred],
-          };
-        }
+        if (bindsThread.length && initialHash !== automationHash(initial))
+          throw new AutomationError('automation-journal-busy');
         const blockedJobs = new Map<string, string>();
         for (const record of ledger.records) {
           const native = this.owned(record, observed, context.agentId);
@@ -1555,7 +1561,7 @@ export default class AutomationService {
       throw new AutomationError('automation-report-declaration-changed');
     const { context, store } = await this.scope(loaded.manifest, loaded.scope.workspaceDir);
     const job = openclawIntakeJobs(loaded.manifest).find((entry) => entry.id === report.input.id);
-    const record = (await store.read()).records.find((entry) => entry.id === report.input.id);
+    const record = await store.record(report.input.id);
     if (
       store.scope !== report.target.scope ||
       !record ||
@@ -1665,7 +1671,7 @@ export default class AutomationService {
     // a migration can advance old -> pending -> committed while native state is read.
     // re-read custody before using the observation; retries never mutate or replay an update.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const record = (await store.read()).records.find((entry) => entry.id === id);
+      const record = await store.record(id);
       const outputLimitOnly =
         record?.pending?.kind === 'update' && record.pending.outputLimitOnly === true;
       if (!record?.nativeId)
@@ -1679,7 +1685,7 @@ export default class AutomationService {
       const native = nativeAutomation(
         await this.dependencies.request('cron.get', { id: record.nativeId }),
       );
-      const fresh = (await store.read()).records.find((entry) => entry.id === id);
+      const fresh = await store.record(id);
       if (automationHash(fresh ?? null) !== automationHash(record)) continue;
       const nativeHash = nativeAutomationHash(native);
       if (

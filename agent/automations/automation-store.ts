@@ -108,9 +108,12 @@ export default class AutomationStore {
   async recordsForNativeId(id: string) {
     return (await this.readSelected(id)).records;
   }
-  private async readSelected(nativeId?: string): Promise<AutomationLedger> {
+  async record(id: string) {
+    return (await this.readSelected({ id })).records[0];
+  }
+  private async readSelected(selector?: string | { id: string }): Promise<AutomationLedger> {
     try {
-      const stored = await this.storage.read(nativeId);
+      const stored = await this.storage.read(selector);
       const parsed = stored === undefined ? { version: 1, scope: this.scope, records: [] } : stored;
       if (
         !Value.Check(ledgerSchema, parsed) ||

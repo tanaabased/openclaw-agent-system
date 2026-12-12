@@ -16,8 +16,8 @@ export default function automationLedgerStorage(
   agent: Pick<BoundStorage['agent'], 'readAutomationLedger' | 'saveAutomationLedger'>,
 ) {
   return {
-    async read(nativeId?: string): Promise<unknown> {
-      return agent.readAutomationLedger(scope, nativeId).catch((error: unknown) => {
+    async read(selector?: string | { id: string }): Promise<unknown> {
+      return agent.readAutomationLedger(scope, selector).catch((error: unknown) => {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
         return undefined;
       });
