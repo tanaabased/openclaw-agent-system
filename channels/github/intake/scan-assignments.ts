@@ -205,12 +205,15 @@ export default async function scanAssignments(
         await save(state!);
         return value;
       }
+      // Discovery only: never retain failures or carry scope across pages or resumed scans.
+      const repositories = new Map<string, Awaited<ReturnType<typeof client.getRepository>>>();
       for (const candidate of candidates) {
         if (input.readPolicy) {
           const live = await budget.read('assignment-policy', () => input.readPolicy!());
           await budget.read('assignment-identities', () =>
             identities.resolve(live.policy, client, 'assignment'),
           );
+          if (input.policyDigest !== live.digest) repositories.clear();
           input = { ...input, policy: live.policy, policyDigest: live.digest };
         }
         budget.check();
@@ -220,9 +223,13 @@ export default async function scanAssignments(
           if (candidate.itemType !== 'issue') return;
           const coordinates = githubRepositoryPath(candidate.repositoryPath);
           // search paths and saved observations may predate a rename or transfer.
-          const repository = await budget.read('assignment-repository', () =>
-            client.getRepository(coordinates.owner, coordinates.name),
-          );
+          let repository = repositories.get(candidate.repositoryPath);
+          if (!repository) {
+            repository = await budget.read('assignment-repository', () =>
+              client.getRepository(coordinates.owner, coordinates.name),
+            );
+            repositories.set(candidate.repositoryPath, repository);
+          }
           const scope = repositoryScope(input.policy, repository, 'issue-assignment');
           const scopeKey = JSON.stringify(scope);
           scopeCounts.set(scopeKey, {

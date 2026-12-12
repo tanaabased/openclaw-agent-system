@@ -165,6 +165,8 @@ export default async function discoverReviews(
     }
     order?.partialItems.set(page, items);
     const perCandidate = budget?.itemAllowance(result.candidates.length) ?? 0;
+    // Discovery only: never retain failures or carry scope across pages or resumed scans.
+    const repositories = new Map<string, Awaited<ReturnType<typeof client.getRepository>>>();
     let attempted = 0;
     for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
       attempted++;
@@ -180,7 +182,11 @@ export default async function discoverReviews(
       try {
         const { owner, name } = githubRepositoryPath(candidate.repositoryPath);
         target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
-        const repository = await read('repository', () => client.getRepository(owner!, name!));
+        let repository = repositories.get(candidate.repositoryPath);
+        if (!repository) {
+          repository = await read('repository', () => client.getRepository(owner!, name!));
+          repositories.set(candidate.repositoryPath, repository);
+        }
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
         item =
           saved?.pullRequest?.baseRepositoryNodeId === repository.nodeId

@@ -588,6 +588,42 @@ describe('channels/github/intake/records', () => {
       assert.deepEqual(await store.read(), before);
     }
   });
+  it('should inspect six assigned issues with one repository read per scan', async () => {
+    const { input, client, events, item } = setup('openclaw');
+    const assignments = events.splice(0);
+    await scanAssignments({ ...input, activate: true });
+    events.push(...assignments);
+    const numbers = [3, 4, 5, 6, 7, 8];
+    client.discoverAssigned = async () => ({
+      candidates: numbers.map((number) => ({
+        repositoryPath: '/repos/owner/repo',
+        itemType: 'issue' as const,
+        number,
+        updatedAt: item.updatedAt,
+        nodeId: 'I_' + number,
+        databaseId: number,
+      })),
+      totalCount: 6,
+      truncated: false,
+      incomplete: false,
+    });
+    const repository = client.getRepository;
+    let reads = 0;
+    client.getRepository = async (...args) => {
+      reads++;
+      return repository(...args);
+    };
+    const observed: number[] = [];
+    client.getItem = async (_owner, _name, number) => {
+      observed.push(number);
+      return { ...item, number, nodeId: 'I_' + number, databaseId: number, assignees: [] };
+    };
+    await scanAssignments({ ...input, now: baseline + 120000 });
+    assert.deepEqual(observed, numbers);
+    assert.equal(reads, 1);
+    await scanAssignments({ ...input, now: baseline + 240000 });
+    assert.equal(reads, 2);
+  });
   it('should refresh repository scope while resuming completed issue observations after its budget expires', async () => {
     const { input, store, client, events } = setup('openclaw');
     const assignments = events.splice(0);
