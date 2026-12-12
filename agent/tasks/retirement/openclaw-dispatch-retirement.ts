@@ -1,6 +1,7 @@
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import assignmentRetirement from './assignment-retirement.ts';
+import { retirementOwner } from '../dispatch/dispatch-state.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { openClawCleanupConfiguration } from '../../cleanup-configuration.ts';
 import { dispatchAdmission, managedPullRequest, managedTargetUrl } from '../managed-issue.ts';
@@ -84,7 +85,7 @@ export default async function retireOpenClawTask(options: {
         throw new Error('dispatch-workspace-binding-changed');
       const configuration = await openClawCleanupConfiguration(service.dependencies.config);
       const digest = automationHash({
-        record,
+        record: retirementOwner(record),
         configuration,
         manifest: loaded.manifest,
         caller: { sessionKey: caller.sessionKey, sessionId: caller.sessionId, runId: caller.runId },

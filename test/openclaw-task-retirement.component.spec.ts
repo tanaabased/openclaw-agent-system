@@ -267,6 +267,14 @@ describe('agent/openclaw task-retirement', () => {
       assert.equal(preview.status, 'retire-available');
       assert.deepEqual(await fixtureState.record(), before);
       await assert.rejects(retire('f'.repeat(64)), /dispatch-recovery-stale/);
+      const { journal } = await fixtureState.service.scope(
+        fixtureState.manifest,
+        fixtureState.root,
+      );
+      await journal.transaction(async (state, save) => {
+        state.records.find((r) => r.id === first.id)!.intakeReportedAt = 42;
+        await save();
+      });
       const applied = await retire('digest' in preview ? String(preview.digest) : '');
       const pending = protection === 'running';
       assert.equal(applied.status, pending ? 'retirement-pending' : 'retired');
@@ -329,7 +337,7 @@ describe('agent/openclaw task-retirement', () => {
     );
   });
 
-  for (const race of ['sibling', 'target', 'reset'] as const) {
+  for (const race of ['sibling', 'observation', 'target', 'reset'] as const) {
     it(`should fence manual retirement during the GitHub read: ${race}`, async () => {
       const { items } = await fixtureState.assignments(2, 2);
       const first = await fixtureState.next();
@@ -360,7 +368,9 @@ describe('agent/openclaw task-retirement', () => {
           await journal.exclusive(
             async (state, save) => {
               const id = race === 'sibling' ? second.id : first.id;
-              state.records.find((record) => record.id === id)!.lifecycleCheckedAt = baseline + 7;
+              const changed = state.records.find((record) => record.id === id)!;
+              if (race === 'target') changed.sessionCreation!.sessionId = 'replacement';
+              else changed.lifecycleCheckedAt = baseline + 7;
               await save();
             },
             false,
@@ -370,14 +380,15 @@ describe('agent/openclaw task-retirement', () => {
         return original(...args);
       };
       const applied = retire(String(preview.digest));
-      if (race === 'sibling') {
+      if (race === 'sibling' || race === 'observation') {
         await applied;
         const state = await journal.read();
         assert.ok(state.records.find((record) => record.id === first.id)?.retirement);
-        assert.equal(
-          state.records.find((record) => record.id === second.id)?.lifecycleCheckedAt,
-          baseline + 7,
-        );
+        if (race === 'sibling')
+          assert.equal(
+            state.records.find((record) => record.id === second.id)?.lifecycleCheckedAt,
+            baseline + 7,
+          );
       } else {
         await assert.rejects(
           applied,

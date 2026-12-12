@@ -707,6 +707,7 @@ describe('agent/shared dispatch state', () => {
           () => 1,
         );
       await peer.transaction(async (latest, save) => {
+        latest.records[0]!.intakeReportedAt = 42;
         latest.records[1]!.context = 'independent checkpoint';
         await save();
       });
@@ -719,6 +720,7 @@ describe('agent/shared dispatch state', () => {
       );
     });
     const { records } = await owner.read();
+    assert.equal(records[0]?.intakeReportedAt, 42);
     assert.equal(records[1]?.context, 'independent checkpoint');
     assert.equal(records[1]?.blocker, 'dispatch-project-inventory-unavailable');
     assert.equal(records[0]?.blocker, undefined);

@@ -78,6 +78,10 @@ describe('agent/codex task-retirement', () => {
     const operator = { threadId: 'operator' };
     const preview = await fixtureState.request('retire', { id: prepared.id }, operator);
     assert.equal(preview.status, 'retire-available');
+    await journal.transaction(async (state, save) => {
+      state.records[0]!.lifecycleCheckedAt = fixtureState.now + 1;
+      await save();
+    });
     const applied = await fixtureState.request(
       'retire',
       { id: prepared.id, digest: preview.digest },

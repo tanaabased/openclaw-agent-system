@@ -196,6 +196,38 @@ function observationInputs(record: SharedDispatchRecord) {
   ].map((key) => record[key as keyof SharedDispatchRecord]);
 }
 
+export function retirementOwner(record: SharedDispatchRecord) {
+  return [
+    record.id,
+    record.issueKey,
+    record.intakeId,
+    record.manualIssue,
+    record.reviewAdmission,
+    record.createdAt,
+    record.sourceThreadId,
+    record.threadId,
+    record.request,
+    record.worktree,
+    record.reset,
+    record.cleanupPending,
+    record.retirement,
+    record.feedbackReactivation,
+    record.supersededBy,
+    record.predecessorId,
+    record.recovery,
+    ...[
+      'sessionCreation',
+      'receiptThreadId',
+      'clientThreadId',
+      'worktreeAttemptId',
+      'separateCheckout',
+      'project',
+      'issueBranch',
+      'claimId',
+    ].map((key) => Reflect.get(record, key)),
+  ];
+}
+
 export function dispatchOwner(record: SharedDispatchRecord) {
   return [
     record.id,
@@ -743,7 +775,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   ) {
     await this.assertManagement();
     const findCaller = (state: DispatchState<R>) =>
-      state.records.filter((r) => r.threadId === caller);
+      state.records.filter((r) => r.threadId === caller).map(retirementOwner);
     await this.contract.persistence.changeRecord(this.scope, id, caller, (stored) => {
       const raw = normalizeDispatchPickup(stored);
       this.validateEnvelope(raw);
@@ -751,12 +783,11 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         throw new Error('notification-reset-stale-operation');
       const state = this.project(raw);
       const target = state.records.find((r) => r.id === id);
+      const expected = before.records.find((r) => r.id === id);
       if (
         !target ||
-        !isDeepStrictEqual(
-          target,
-          before.records.find((r) => r.id === id),
-        ) ||
+        !expected ||
+        !isDeepStrictEqual(retirementOwner(target), retirementOwner(expected)) ||
         (caller !== undefined && !isDeepStrictEqual(findCaller(state), findCaller(before)))
       )
         throw snapshotGuard('record-or-caller-changed');

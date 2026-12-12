@@ -3,6 +3,7 @@ import type { GitHubNotificationIntakeClient } from '../../../channels/github/pr
 import { githubIdentityMatches } from '../../../channels/github/provider/work-item.ts';
 import IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
+import { retirementOwner } from './dispatch-state.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { type CleanupConfiguration } from '../../cleanup-configuration.ts';
 import type { codexDispatchNative } from './codex-dispatch-native.ts';
@@ -171,7 +172,7 @@ export default async function recoverDispatch(
     }
     const configuration = await context.readConfiguration();
     const digest = automationHash({
-      record,
+      record: retirementOwner(record),
       manifest: manifestDigest,
       configuration,
       caller,
