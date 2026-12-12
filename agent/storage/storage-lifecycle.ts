@@ -175,7 +175,7 @@ export interface BoundStorage {
       ): Promise<'reset' | 'settled' | 'changed'>;
       claimCheckoutPreparation(path: string, owner: string): Promise<void>;
       releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove'): Promise<void>;
-      readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
+      readDispatch(scope: string, lifecycleId?: string): Promise<DispatchEnvelope | undefined>;
       updateTasks(
         scope: string,
         journalScope: string,
@@ -200,6 +200,7 @@ export interface BoundStorage {
         journalScope: string,
         resetOwner: boolean,
         change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+        lifecycleId?: string,
       ): Promise<T>;
       saveDispatch(
         scope: string,

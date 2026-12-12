@@ -319,7 +319,11 @@ describe('agent/shared dispatch state', () => {
         async (state, save) => {
           await store.exclusive(
             async (other, commit) => {
-              other.records[1]!.lifecycleCheckedAt = 20;
+              assert.deepEqual(
+                other.records.map((r) => r.id),
+                [second.id],
+              );
+              other.records[0]!.lifecycleCheckedAt = 20;
               await commit();
             },
             false,
@@ -378,6 +382,31 @@ describe('agent/shared dispatch state', () => {
       );
       assert.equal((await store.read()).records[0]!.nativeInactive, true);
     });
+
+  it('retires a task without decoding unrelated task payloads', async () => {
+    const store = openclawStore(scope);
+    const task = pending();
+    await seedState(store, { ...(await store.read()), records: [task, pending('c'.repeat(64))] });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id <> ?").run(task.id);
+    await store.exclusive(
+      async (state, save) => {
+        await store.dispose(state, state.records[0]!);
+        await save();
+      },
+      true,
+      'assignment-lifecycle',
+      undefined,
+      task.id,
+    );
+    assert.deepEqual(
+      db
+        .prepare('SELECT data FROM dispatch_records')
+        .all()
+        .map((r) => r.data),
+      ['broken'],
+    );
+  });
 
   it('preserves unrelated admissions during lifecycle saves but guards shared checkouts', async () => {
     const store = openclawStore(scope);

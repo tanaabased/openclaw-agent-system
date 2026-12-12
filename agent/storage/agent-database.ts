@@ -678,25 +678,43 @@ function checkDispatchBudget(
   if (code) throw Object.assign(new Error(code), { code });
 }
 
-function readDispatchRows(tx: Transaction, scope: string) {
+function readDispatchRows(tx: Transaction, scope: string, lifecycleId?: string) {
   const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
+  const key = eq(dispatchRecords.scope, scope);
+  const target =
+    lifecycleId &&
+    tx
+      .select()
+      .from(dispatchRecords)
+      .where(and(key, eq(dispatchRecords.id, lifecycleId)))
+      .get();
+  const owner = target && dispatchRecordValue(target);
+  const related = lifecycleId
+    ? or(
+        eq(dispatchRecords.id, lifecycleId),
+        owner && owner.issueKey ? eq(dispatchRecords.issueKey, owner.issueKey) : undefined,
+        owner && owner.threadId ? eq(dispatchRecords.threadId, owner.threadId) : undefined,
+        owner && owner.worktree
+          ? sql`json_extract(${dispatchRecords.data},'$.worktree') = ${owner.worktree}`
+          : undefined,
+      )
+    : undefined;
   const rows = tx
     .select()
     .from(dispatchRecords)
-    .where(eq(dispatchRecords.scope, scope))
+    .where(and(key, related))
     .orderBy(dispatchRecords.position)
     .all();
   if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
     throw new Error('dispatch-state-invalid');
+  const value = header && dispatchStateValue(header);
+  if (lifecycleId && value) delete value.openclawPasses;
   return {
     rows,
     header,
     current:
       header &&
-      rememberWriters(
-        { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) },
-        header.writers,
-      ),
+      rememberWriters({ ...value!, records: rows.map(dispatchRecordValue) }, header.writers),
   };
 }
 function readDispatch(tx: Transaction, scope: string) {
@@ -1977,8 +1995,10 @@ class SqliteAgentStore extends SqliteDatabase {
     });
   }
 
-  readDispatch(scope: string) {
-    return this.use(true, (db) => db.transaction((tx) => readDispatch(tx, scope)));
+  readDispatch(scope: string, lifecycleId?: string) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => readDispatchRows(tx, scope, lifecycleId).current),
+    );
   }
 
   updateTasks(
@@ -2207,6 +2227,7 @@ class SqliteAgentStore extends SqliteDatabase {
     journalScope: string,
     resetOwner: boolean,
     change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+    lifecycleId?: string,
   ) {
     return this.use(
       false,
@@ -2223,7 +2244,11 @@ class SqliteAgentStore extends SqliteDatabase {
                 .get()
             )
               throw new Error('notification-reset-in-progress');
-            const { rows: stored, header, current: original } = readDispatchRows(tx, scope);
+            const {
+              rows: stored,
+              header,
+              current: original,
+            } = readDispatchRows(tx, scope, lifecycleId);
             const current = original ?? {
               version: 4,
               scope: journalScope,
@@ -2257,6 +2282,36 @@ class SqliteAgentStore extends SqliteDatabase {
               records,
               before,
             );
+            if (lifecycleId) {
+              const peers = (items: DispatchEnvelope['records']) =>
+                items.filter((r) => r.id !== lifecycleId);
+              if (
+                !header ||
+                !stored.some((r) => r.id === lifecycleId) ||
+                !isDeepStrictEqual(peers(records), peers(stored.map(dispatchRecordValue))) ||
+                !isDeepStrictEqual(
+                  records.map((r) => r.id),
+                  stored
+                    .filter(
+                      (r) => r.id !== lifecycleId || records.some((v) => v.id === lifecycleId),
+                    )
+                    .map((r) => r.id),
+                )
+              )
+                throw new Error('dispatch-task-isolation-required');
+              const passes = dispatchStateValue(header).openclawPasses;
+              if (passes) {
+                value.openclawPasses = structuredClone(passes);
+                headerBefore.openclawPasses = passes;
+                if (!records.some((r) => r.id === lifecycleId))
+                  for (const pass of value.openclawPasses) {
+                    pass.selected = pass.selected.filter((id) => id !== lifecycleId);
+                    pass.recovery = pass.recovery.filter((id) => id !== lifecycleId);
+                    if (pass.started)
+                      pass.started = pass.started.filter((id) => id !== lifecycleId);
+                  }
+              }
+            }
             const row = { scope, ...dispatchStateRow(value, headerBefore) };
             if (!header || !isDeepStrictEqual(header, row)) {
               tx.insert(dispatchState)
@@ -2282,6 +2337,7 @@ class SqliteAgentStore extends SqliteDatabase {
               })),
               stored,
             );
+            if (lifecycleId) checkDispatchBudget(tx, scope, value);
             return { result };
           },
           { behavior: 'immediate' },

@@ -350,6 +350,7 @@ export interface DispatchPersistence<R extends SharedDispatchRecord> {
   checkpoint<T>(
     scope: string,
     change: (current: unknown) => { state?: DispatchState<R>; result: T },
+    lifecycleId?: string,
   ): Promise<T>;
   saveDiscovery(checkpoint: DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
   storageScope: string;
@@ -365,7 +366,7 @@ export interface DispatchPersistence<R extends SharedDispatchRecord> {
     caller: string | undefined,
     change: (current: unknown) => R,
   ): Promise<void>;
-  read(): Promise<unknown>;
+  read(lifecycleId?: string): Promise<unknown>;
   readThread(threadId: string): Promise<unknown[]>;
   save(state: DispatchState<R>, expected: DispatchState<R>): Promise<void>;
 }
@@ -697,8 +698,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     this.assertIndependent(record, restored.records);
     return restored;
   }
-  async readEnvelope() {
-    const saved = await this.contract.persistence.read();
+  async readEnvelope(lifecycleId?: string) {
+    const saved = await this.contract.persistence.read(lifecycleId);
     const state =
       saved === undefined
         ? { version: 4, scope: this.scope, resetGeneration: 'initial', records: [] }
@@ -1128,6 +1129,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     options: {
       signal?: AbortSignal;
       taskId?: string;
+      lifecycleId?: string;
       reconcile?: (
         before: DispatchState<R>,
         proposed: DispatchState<R>,
@@ -1141,7 +1143,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await this.assertManagement();
     const state = options.taskId
       ? await this.readOwnerSnapshot({ id: options.taskId })
-      : await this.read();
+      : this.project(await this.readEnvelope(options.lifecycleId));
     signal.throwIfAborted();
     let before = structuredClone(state);
     return run(
@@ -1152,7 +1154,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         const checkpoint = async (
           change: (stored: unknown) => { state?: DispatchState<R>; result: DispatchState<R> },
         ) => {
-          if (!options.taskId) return this.contract.persistence.checkpoint(this.scope, change);
+          if (!options.taskId)
+            return this.contract.persistence.checkpoint(this.scope, change, options.lifecycleId);
           const { agentStorage, storageScope } = this.contract.persistence;
           let result: DispatchState<R> | undefined;
           await agentStorage.updateTasks(
@@ -1398,6 +1401,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
           },
           {
             signal: guard.signal,
+            lifecycleId: targetId,
             reconcile: (before, proposed, current) => {
               guard.assertHeld();
               if (
