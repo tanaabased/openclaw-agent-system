@@ -207,9 +207,13 @@ export function createAutomationGateway(
           params.declarationKey.startsWith('agent-system:') &&
           typeof params.agentId === 'string' &&
           isGatewayClientRequestError(error) &&
-          error.gatewayCode === ErrorCodes.UNAVAILABLE &&
-          error.message ===
-            'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.'
+          // A reload can also temporarily unregister Codex during native validation.
+          ((error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+            error.message ===
+              'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.') ||
+            (error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+              error.message ===
+                'invalid cron.add params: Requested agent harness "codex" is not registered.'))
         ) {
           await waitForReady?.(method);
           const jobs = await listNativeAutomations(request, { requireComplete: true });

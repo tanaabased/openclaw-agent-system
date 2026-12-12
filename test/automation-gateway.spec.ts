@@ -37,6 +37,32 @@ describe('agent/automation-gateway', () => {
       },
     );
 
+  it('should recover a disabled declaration rejected during codex harness reload only once', async () => {
+    const saved = { ...job('pickup'), declarationKey: 'agent-system:test:pickup' };
+    const missing = Object.assign(
+      new Error('invalid cron.add params: Requested agent harness "codex" is not registered.'),
+      {
+        name: 'GatewayClientRequestError',
+        gatewayCode: 'INVALID_REQUEST',
+        retryable: false,
+      },
+    );
+    let adds = 0;
+    let recovering = true;
+    const request = createAutomationGateway(async (method, _options, params) => {
+      if (method === 'cron.list') return { jobs: [], hasMore: false };
+      if (method === 'cron.status') return { jobs: 0 };
+      assert.equal(method, 'cron.add');
+      assert.equal(params, saved);
+      adds++;
+      if (!recovering || adds === 1) throw missing;
+      return saved;
+    });
+    assert.deepEqual(await request('cron.add', saved), saved);
+    recovering = false;
+    await assert.rejects(request('cron.add', saved), /automation-gateway-rejected/);
+    assert.equal(adds, 4);
+  });
   for (const committed of [false, true]) {
     it(`should recover a stale declared cron.add with committed=${committed}`, async () => {
       const saved = { ...job('pickup'), declarationKey: 'agent-system:test:pickup' };
