@@ -55,6 +55,7 @@ for runtime in openclaw codex; do
   if test "$runtime" = codex; then workspace="$workspace/codex"; fi
   cd "$workspace"
   if ! openclaw agent-system install --yes --json; then
+    grep -E 'sessions.patch|harness.*registered|config hot reload applied' "$(openclaw-gateway log-path)" | tail -n 12 | node "$(dirname "$(command -v openclaw-gateway)")/lib/redact-stream.mjs" >&2 || true
     agent=command-chat-tanaabot
     if test "$runtime" = codex; then agent=command-chat-codex-tanaabot; fi
     openclaw-fixture-gateway sessions.list --params "$(jq -nc --arg agent "$agent" '{agentId:$agent,archived:"all",includeLastMessage:false,includeDerivedTitles:false}')" --json | jq -c '[.sessions[] | {model,modelProvider,thinkingLevel,status,archived}]' >&2
