@@ -54,7 +54,12 @@ for runtime in openclaw codex; do
   workspace="$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat"
   if test "$runtime" = codex; then workspace="$workspace/codex"; fi
   cd "$workspace"
-  openclaw agent-system install --yes --json
+  if ! openclaw agent-system install --yes --json; then
+    agent=command-chat-tanaabot
+    if test "$runtime" = codex; then agent=command-chat-codex-tanaabot; fi
+    openclaw-fixture-gateway sessions.list --params "$(jq -nc --arg agent "$agent" '{agentId:$agent,archived:"all",includeLastMessage:false,includeDerivedTitles:false}')" --json | jq -c '[.sessions[] | {model,modelProvider,thinkingLevel,status,archived}]' >&2
+    exit 1
+  fi
   openclaw agent-system automations list --json > "$TMPDIR/chat-jobs-$runtime.json"
   jq -e '([.jobs[].routing] | unique | length) == 1 and all(.jobs[]; .routing | startswith("session:"))' "$TMPDIR/chat-jobs-$runtime.json"
 done
