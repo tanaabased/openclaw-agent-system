@@ -150,6 +150,15 @@ the configured reply skill. A presentation or announcement failure does not bloc
 conversation. Later substantial PR updates may repeat the card and use Task Update;
 reuse the current association and do not repeat the initial announcement.
 
+When follow-up work calls for another review, check the live head, outstanding
+requests and submitted reviews together immediately before requesting it
+(`pr view --json headRefOid,reviewRequests,reviews`). Verify the intended head
+and reviewer. Skip a pending request or an approval by that reviewer on this
+head; an empty request list alone is not evidence that review is due. An old
+head's approval does not cover a new commit. If the head changed or evidence
+is incomplete, reconcile it before acting. After an uncertain request, check
+both requests and reviews again instead of repeating the write.
+
 1. Reconcile the issue requirements and plan with the latest authorized decisions in
    native conversation or verified approved feedback before changing files. Those
    decisions amend only the affected requirements; carry forward unchanged requirements
