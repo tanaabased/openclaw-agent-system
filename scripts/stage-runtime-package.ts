@@ -1,26 +1,57 @@
 import { cp, mkdir, rename, rm } from 'node:fs/promises';
-import { dirname, join, relative } from 'node:path';
+import { dirname, join, posix, relative } from 'node:path';
 
+import ts from 'typescript';
 import plugin from '../openclaw.plugin.json' with { type: 'json' };
 import hooks from '../hooks/hooks.json' with { type: 'json' };
 import metadata from '../package.json' with { type: 'json' };
 
-// keep the public schema types available without making OPENCLAW capture a runtime
-// dependency for declarations. use the same locked version as the bundled code.
+// The plugin loader inventories every file. Keep TypeBox's declaration graph
+// in one file without flattening distinct modules or exposing a global "typebox".
 async function stageManifestTypes(stage: string) {
   const types = join(stage, 'types');
   const vendor = join(types, 'typebox');
+  const prefix = `@tanaab/openclaw-agent-system/internal/typebox-${metadata.dependencies.typebox}/`;
+  const modules = new Map<string, string>();
+  async function collect(id: string): Promise<void> {
+    if (modules.has(id)) return;
+    modules.set(id, '');
+    const path = join('node_modules/typebox/build', id.replace(/\.mjs$/, '.d.mts'));
+    const source = await Bun.file(path).text();
+    const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+    const edits: { start: number; end: number; value: string }[] = [];
+    for (const node of file.statements) {
+      if (ts.canHaveModifiers(node)) {
+        const declare = ts.getModifiers(node)?.find((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+        if (declare) edits.push({ start: declare.getStart(file), end: declare.end, value: '' });
+      }
+      if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
+      const ref = node.moduleSpecifier;
+      if (!ref || !ts.isStringLiteral(ref)) continue;
+      const target = posix.join(posix.dirname(id), ref.text);
+      if (!ref.text.startsWith('.') || target.startsWith('../'))
+        throw new Error('Unexpected TypeBox dependency: ' + ref.text);
+      await collect(target);
+      edits.push({ start: ref.getStart(file) + 1, end: ref.end - 1, value: prefix + target });
+    }
+    let body = source;
+    for (const { start, end, value } of edits.sort((a, b) => b.start - a.start))
+      body = body.slice(0, start) + value + body.slice(end);
+    modules.set(id, `declare module '${prefix}${id}' {\n${body}\n}\n`);
+  }
+  await collect('index.mjs');
   for await (const path of new Bun.Glob('**/*.d.ts').scan({ cwd: types })) {
     const file = join(types, path);
     const source = await Bun.file(file).text();
     if (!source.includes("from 'typebox'")) continue;
-    const target = relative(dirname(file), join(vendor, 'index.mjs'));
-    await Bun.write(file, source.replaceAll("from 'typebox'", `from './${target}'`));
+    const target = relative(dirname(file), join(vendor, 'index.d.ts'));
+    await Bun.write(
+      file,
+      `/// <reference path="${target}" />\n` +
+        source.replaceAll("from 'typebox'", `from '${prefix}index.mjs'`),
+    );
   }
-  await cp('node_modules/typebox/build', vendor, {
-    recursive: true,
-    filter: (path) => !path.endsWith('.mjs') && !path.endsWith('.map'),
-  });
+  await Bun.write(join(vendor, 'index.d.ts'), [...modules.values()].join('\n'));
   await cp('node_modules/typebox/license', join(vendor, 'LICENSE'));
 }
 
