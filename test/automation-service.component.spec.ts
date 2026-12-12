@@ -2496,21 +2496,41 @@ describe('agent/automation-service', () => {
       { provider: 'openai', id: 'test', available: false, unavailableReason: 'missing-auth' },
     ];
     preparedModelRows = [{ provider: 'openai', id: 'test', agentRuntime: { id: 'codex' } }];
-    let checked = false;
+    let invalidate = false;
+    const checked = new Set<string>();
     const peer = new AutomationService({
       ...service.dependencies,
       request: async (method, params) => {
-        if (method === 'cron.list') {
+        if (method === 'cron.list' || method === 'models.list') {
           const selection = automationThreadSelection(manifest.automations![0]!, 'openclaw')!;
           await store.withLock([selection.key], async () => {
-            checked = true;
+            checked.add(method);
+            if (invalidate && method === 'models.list') {
+              invalidate = false;
+              const stale = await store.read();
+              stale.records.push({
+                id: 'other',
+                marker: store.marker('other'),
+                nativeId: 'peer',
+                hash: 'a'.repeat(64),
+                triggerHash: 'b'.repeat(64),
+                generation: 1,
+                anchorMs: now,
+                removed: false,
+              });
+              await store.write(stale);
+            }
           });
         }
         return service.dependencies.request!(method, params);
       },
     });
     await peer.reconcile(manifest, root);
-    assert.equal(checked, true);
+    assert.deepEqual(checked, new Set(['cron.list', 'models.list']));
+    invalidate = true;
+    await assert.rejects(peer.reconcile(manifest, root), /automation-journal-busy/);
+    assert.equal((await store.record('other'))?.nativeId, 'peer');
+    assert.equal(native.length, 0);
   });
 
   it('isolates a job from unreadable sibling registrations without accepting its own damage', async () => {
