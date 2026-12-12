@@ -257,12 +257,36 @@ export function createAutomationGateway(
         if (!readOnly || (!retryable && !automationGatewayUnavailable(error))) throw error;
         if (retryable) await sleep(error.retryAfterMs ?? 0, privateStateLockSignal());
         assertPrivateStateLocksHeld();
-        if (retryable && method === 'models.list' && params.refresh === true) {
+        if (retryable && method === 'models.list') {
           // Acquisition may have published before the response was invalidated. Read
           // the current evidence rather than initiating another catalog replacement.
           const readParams = { ...params };
           delete readParams.refresh;
-          return await readCatalog({ ...readParams, preparedOnly: true });
+          const prepared = params.refresh === true ? { ...readParams, preparedOnly: true } : params;
+          try {
+            return await readCatalog(prepared);
+          } catch (next) {
+            // Metadata can change again during the first retry. Bound read-only recovery
+            // by the same deadline as session reads; never request another refresh.
+            return await retrySessionRead(
+              next,
+              (timeout, signal) => invoke(prepared, timeout, signal),
+              {
+                sleep,
+                now,
+                deadline: resolutionDeadline,
+                signal: privateStateLockSignal(),
+                assertCurrent: assertPrivateStateLocksHeld,
+                isStale: (failure) =>
+                  isGatewayClientRequestError(failure) &&
+                  failure.gatewayCode === ErrorCodes.UNAVAILABLE &&
+                  failure.retryable === true &&
+                  !failure.retryAfterMs &&
+                  failure.message ===
+                    'Chat metadata access changed while preparing its metadata. Retry the request.',
+              },
+            );
+          }
         }
         return await (method === 'models.list' ? readCatalog() : invoke());
       }

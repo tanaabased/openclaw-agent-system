@@ -193,6 +193,37 @@ describe('agent/automation-gateway', () => {
     }
   });
 
+  it('should tolerate repeated metadata replacement without repeating catalog acquisition', async () => {
+    const reads: unknown[] = [];
+    let elapsed = 0;
+    const request = createAutomationGateway(
+      async (_method, _options, params) => {
+        reads.push(params);
+        if (reads.length < 3)
+          throw Object.assign(
+            new Error(
+              'Chat metadata access changed while preparing its metadata. Retry the request.',
+            ),
+            {
+              name: 'GatewayClientRequestError',
+              gatewayCode: 'UNAVAILABLE',
+              retryable: true,
+              retryAfterMs: 0,
+            },
+          );
+        return { models: [] };
+      },
+      async (ms) => {
+        elapsed += ms;
+      },
+      undefined,
+      () => elapsed,
+    );
+    await request('models.list', { refresh: true });
+    assert.deepEqual(reads, [{ refresh: true }, { preparedOnly: true }, { preparedOnly: true }]);
+    assert.ok(elapsed > 0);
+  });
+
   it('should honor a native retry hint once and re-read after superseded catalog acquisition', async () => {
     const calls: { method: string; params: unknown }[] = [];
     const waits: number[] = [];
