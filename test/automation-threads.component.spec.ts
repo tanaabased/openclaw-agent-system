@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 
 import { nativeObject } from '../utils/native-object.ts';
+import { createAutomationGateway } from '../agent/automations/automation-gateway.ts';
 import { AutomationError } from '../agent/automations/automation-errors.ts';
 import AutomationThreads, {
   AutomationThreadSettingsError,
@@ -448,6 +449,48 @@ describe('agent/automation-threads', () => {
     assert.equal(writes, 0);
     assert.equal(f.creates(), 1);
   });
+  for (const outcome of ['transient', 'persistent', 'committed', 'changed'] as const)
+    it(`should reconcile an unavailable settings patch when the result is ${outcome}`, async () => {
+      const workspaceDir = await realpath(root);
+      const row = {
+        key: 'chat',
+        sessionId: 'same',
+        workspaceDir,
+        lifecycleRevision: 'r1',
+        model: 'test/old',
+      };
+      let writes = 0;
+      const request = createAutomationGateway(async (method, _options, input) => {
+        if (method === 'sessions.resolve') return { ok: true, key: row.key, agentId: 'a' };
+        if (method === 'sessions.list') return { sessions: [row] };
+        assert.equal(method, 'sessions.patch');
+        writes++;
+        assert.equal((input as Record<string, unknown>).expectedLifecycleRevision, 'r1');
+        if (outcome === 'changed') row.lifecycleRevision = 'r2';
+        if (outcome === 'committed' || (writes === 2 && outcome === 'transient')) {
+          row.model = 'test/new';
+          row.lifecycleRevision = 'r2';
+          if (outcome === 'transient') return { ok: true };
+        }
+        throw new GatewayClientRequestError({
+          code: 'UNAVAILABLE',
+          message: 'Session patch failed unexpectedly. Retry the request.',
+        });
+      });
+      const adapter = automationThreadGateway(request, {
+        agentId: 'a',
+        workspaceDir,
+        scope: 'native',
+      });
+      const current = await adapter.lookup(row.key);
+      const change = adapter.updateSettings!(current!, { model: 'test/new' });
+      if (outcome === 'persistent')
+        await assert.rejects(change, rejects('automation-thread-settings-busy'));
+      else if (outcome === 'changed')
+        await assert.rejects(change, rejects('automation-thread-settings-uncertain'));
+      else await change;
+      assert.equal(writes, outcome === 'committed' || outcome === 'changed' ? 1 : 2);
+    });
   it('should select through the native adapter after registration and reconcile a committed lost acknowledgement', async () => {
     const workspaceDir = await realpath(root);
     const native = new Map<string, Record<string, unknown>>();

@@ -113,38 +113,66 @@ export default function automationThreadGateway(
       )
         throw new AutomationError('automation-thread-settings-conflict');
       if (latest.busy) throw new AutomationError('automation-thread-settings-busy');
-      try {
-        await request('sessions.patch', {
-          key: current.id,
-          expectedSessionId: latest.sessionId,
-          ...(latest.lifecycleRevision
-            ? { expectedLifecycleRevision: latest.lifecycleRevision }
-            : {}),
-          ...(settings.model === undefined ? {} : { model: settings.model }),
-          ...(settings.effort === undefined ? {} : { thinkingLevel: settings.effort }),
-        });
-      } catch (error) {
-        // the enrolled backend deliberately replaces native error prose with safe codes.
-        if (error instanceof Error) {
-          if (error.message === 'session-dispatch-sessions-patch-model-runtime-unavailable')
-            throw new AutomationError('automation-model-unavailable');
-          if (
-            [
-              'session-dispatch-sessions-patch-request-invalid',
-              'session-dispatch-sessions-patch-forbidden',
-            ].includes(error.message)
-          )
-            throw new AutomationError('automation-thread-settings-denied');
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await request('sessions.patch', {
+            key: current.id,
+            expectedSessionId: latest.sessionId,
+            ...(latest.lifecycleRevision
+              ? { expectedLifecycleRevision: latest.lifecycleRevision }
+              : {}),
+            ...(settings.model === undefined ? {} : { model: settings.model }),
+            ...(settings.effort === undefined ? {} : { thinkingLevel: settings.effort }),
+          });
+          return;
+        } catch (error) {
+          // the enrolled backend deliberately replaces native error prose with safe codes.
+          if (error instanceof Error) {
+            if (error.message === 'session-dispatch-sessions-patch-model-runtime-unavailable')
+              throw new AutomationError('automation-model-unavailable');
+            if (
+              [
+                'session-dispatch-sessions-patch-request-invalid',
+                'session-dispatch-sessions-patch-forbidden',
+              ].includes(error.message)
+            )
+              throw new AutomationError('automation-thread-settings-denied');
+          }
+          const diagnostic =
+            error instanceof AutomationError
+              ? error.diagnostic
+              : automationGatewayDiagnostic('sessions.patch', error);
+          if (diagnostic?.reason === 'model-runtime-unavailable')
+            throw new AutomationError('automation-model-unavailable', diagnostic);
+          if (diagnostic?.gatewayCode === 'UNAVAILABLE') {
+            const observed = await lookup(current.id).catch(() => null);
+            if (
+              !observed ||
+              observed.id !== current.id ||
+              observed.incarnation !== latest.incarnation ||
+              observed.archived
+            )
+              throw new AutomationError('automation-thread-settings-uncertain', diagnostic);
+            if (
+              (settings.model === undefined || settings.model === observed.model) &&
+              (settings.effort === undefined || settings.effort === observed.effort)
+            )
+              return;
+            if (
+              !latest.lifecycleRevision ||
+              observed.lifecycleRevision !== latest.lifecycleRevision ||
+              observed.model !== latest.model ||
+              observed.effort !== latest.effort
+            )
+              throw new AutomationError('automation-thread-settings-uncertain', diagnostic);
+            if (attempt || observed.busy || diagnostic.retryAfterMs)
+              throw new AutomationError('automation-thread-settings-busy', diagnostic);
+            continue;
+          }
+          if (diagnostic?.category === 'rejected')
+            throw new AutomationError('automation-thread-settings-denied', diagnostic);
+          throw error;
         }
-        const diagnostic =
-          error instanceof AutomationError
-            ? error.diagnostic
-            : automationGatewayDiagnostic('sessions.patch', error);
-        if (diagnostic?.reason === 'model-runtime-unavailable')
-          throw new AutomationError('automation-model-unavailable', diagnostic);
-        if (diagnostic?.category === 'rejected')
-          throw new AutomationError('automation-thread-settings-denied', diagnostic);
-        throw error;
       }
     },
     async setGroup(id, group) {
