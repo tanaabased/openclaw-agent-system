@@ -11,7 +11,6 @@ import createSetupCommandRunner, {
   SetupCommandError,
   type SetupCommandResult,
 } from './lifecycle/setup-runner.ts';
-import executeBoundTool from './execute-bound-tool.ts';
 import AgentSystemToolError from '../api/error.ts';
 import type AgentSystemToolRegistry from '../api/registry.ts';
 import type AgentSystemToolRuntime from '../api/runtime.ts';
@@ -80,21 +79,33 @@ export default class BoundCommandService {
               signal ? AbortSignal.any([signal, commandSignal]) : commandSignal,
             );
           }
-          return await executeBoundTool(
+          const result = await dependencies.toolRegistry.invoke(
+            input.command,
+            dependencies.toolRuntime,
+            input.argv,
             {
-              toolRegistry: dependencies.toolRegistry,
-              toolRuntime: dependencies.toolRuntime,
+              source: 'agent-command',
               executionDeadline,
-              inspect: target.mode === 'check',
-              onTimeout() {
-                toolFailed = true;
-              },
+              ...(streams ? { stdinStream: streams.input, writeOutput: streams.output } : {}),
+              ...(target.mode === 'check' ? { configurationMode: 'inspect' as const } : {}),
+              agentId: binding.agentId,
+              workspaceDir: binding.workingDirectory,
+              admittedWorkingDirectories: binding.admittedWorkingDirectories,
             },
-            input,
-            binding,
+            input.stdin,
             commandSignal,
-            streams,
           );
+          if (result.kind === 'cli') {
+            const { exitCode, stdout, stderr } = result.commandResult;
+            if (result.commandResult.timedOut || exitCode === null) toolFailed = true;
+            return { exitCode, stdout, stderr };
+          }
+          const serialized = JSON.stringify(result.output, undefined, 2);
+          return {
+            exitCode: 0,
+            stdout: serialized === undefined ? '' : `${serialized}\n`,
+            stderr: '',
+          };
         } catch (error) {
           toolFailed = true;
           const code = error instanceof AgentSystemToolError ? error.code : 'execution_failed';

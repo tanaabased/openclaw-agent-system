@@ -1,3 +1,4 @@
+import { readSnapshot, sealSnapshot, type CacheRead } from './op-cache-transfer.ts';
 import opDiagnostic from './op-diagnostic.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../utils/provider-diagnostic.ts';
 import { createHash } from 'node:crypto';
@@ -226,7 +227,22 @@ export default class OpCache {
     };
   }
 
+  #context(key: string) {
+    return opDigest([key, this.#configuration, this.#policy]);
+  }
+
+  respond(message: string) {
+    const key = message.slice(0, 64);
+    const entry = this.#entries.get(key);
+    if (!entry?.snapshot || (entry.expiresAt !== undefined && entry.expiresAt <= this.#now()))
+      return;
+    const sealed = sealSnapshot(message, this.#context(key), entry.fingerprint, entry.snapshot);
+    if (sealed) this.count('hits');
+    return sealed;
+  }
+
   async load(input: {
+    read?: CacheRead;
     agentId: string;
     workspaceDir: string;
     fingerprint: string;
@@ -303,6 +319,18 @@ export default class OpCache {
       input.generation === this.#generations.get(input.agentId) &&
       (policy.mode === 'off' || this.#entries.get(key) === selected);
     const pending = (async () => {
+      // Never extend a remote snapshot's lifetime by putting it in the local cache.
+      if (
+        input.read &&
+        input.retain &&
+        !input.fresh &&
+        policy.mode !== 'off' &&
+        input.workspaceDir
+      ) {
+        const hit = await readSnapshot(input.read, key, this.#context(key), input.fingerprint);
+        if (!current()) return invalidatedOpLoad();
+        if (hit) return freezeSnapshot(hit);
+      }
       let result: OpEnvironmentLoadResult;
       try {
         selected.client ??= (async () => {

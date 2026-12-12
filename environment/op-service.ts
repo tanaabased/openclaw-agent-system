@@ -2,6 +2,7 @@ import opDiagnostic from './op-diagnostic.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../utils/provider-diagnostic.ts';
 import type { GetVariablesResponse } from '@1password/sdk';
 
+import type { CacheRead } from './op-cache-transfer.ts';
 import OpCache, { opDigest } from './op-cache.ts';
 
 import type { OpEnvironmentRequirements } from './op-requirements.ts';
@@ -119,6 +120,13 @@ export default class OpEnvironmentService {
   readonly #integrationVersion: string;
   readonly #cache: OpCache;
   readonly #readCachePolicy: () => unknown;
+
+  readSnapshot?: CacheRead;
+
+  respond(message: string) {
+    this.#cache.configure(this.#readCachePolicy());
+    return this.#cache.respond(message);
+  }
 
   flush(agentId?: string) {
     return this.#cache.flush(agentId);
@@ -314,6 +322,7 @@ export default class OpEnvironmentService {
       );
     });
     return this.#cache.load({
+      read: this.readSnapshot,
       agentId,
       workspaceDir: options.workspaceDir,
       token,

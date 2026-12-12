@@ -10,7 +10,7 @@ import {
 } from './command-stream.ts';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { chmod, lstat, mkdir, realpath, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readlink, realpath, symlink, unlink } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
@@ -124,6 +124,7 @@ export interface AgentCommandAuthorityDependencies {
   resolveCodexAgentId?(context: CodexCommandContext): Promise<string | undefined>;
   rootDir?: string;
   socketTimeoutMs?: number;
+  cache?: { id: string; respond(message: string): string | undefined };
   /** Only a runtime owner with a bound tool registry may offer command execution. */
   executeCommand?(
     command: AgentBoundCommand,
@@ -277,6 +278,7 @@ export default class AgentCommandAuthority {
   readonly #resolveCodexAgentId?: (context: CodexCommandContext) => Promise<string | undefined>;
   readonly #rootDir: string;
   readonly #socketTimeoutMs: number;
+  readonly #cache?: AgentCommandAuthorityDependencies['cache'];
   readonly #executeCommand?: AgentCommandAuthorityDependencies['executeCommand'];
   readonly #executions = new Map<
     Socket,
@@ -300,6 +302,7 @@ export default class AgentCommandAuthority {
     this.#rootDir = resolve(dependencies.rootDir ?? defaultAuthorityRoot());
     this.#socketTimeoutMs = dependencies.socketTimeoutMs ?? defaultSocketTimeoutMs;
     this.#executeCommand = dependencies.executeCommand;
+    this.#cache = dependencies.cache;
   }
 
   async start(): Promise<void> {
@@ -340,6 +343,18 @@ export default class AgentCommandAuthority {
       this.#authorityId = authorityId;
       this.#server = server;
       this.#socketPath = socketPath;
+      if (this.#cache) {
+        // Advertise only the public socket name, never an authority capability.
+        const link = this.#cacheLink(this.#cache.id);
+        const prior = await readlink(link).catch(() => undefined);
+        if (
+          prior &&
+          /^[0-9a-f]{16}\.sock$/u.test(prior) &&
+          !(await lstat(join(this.#rootDir, prior)).catch(() => undefined))
+        )
+          await unlink(link).catch(() => undefined);
+        await symlink(authorityId + '.sock', link).catch(() => undefined);
+      }
       this.#unavailableReason = 'issuer-inactive';
     } catch (error) {
       this.#unavailableReason = failure;
@@ -347,7 +362,32 @@ export default class AgentCommandAuthority {
     }
   }
 
+  #cacheLink(id: string) {
+    return join(this.#rootDir, 'cache-' + id);
+  }
+
+  async lookupCache(id: string, message: string): Promise<string | undefined> {
+    const target = await readlink(this.#cacheLink(id));
+    if (!/^[0-9a-f]{16}\.sock$/u.test(target)) return;
+    const socket = createConnection(join(this.#rootDir, target));
+    // A cache miss is always safe. Bound the whole exchange, not just idle time.
+    const timer = setTimeout(() => socket.destroy(), 250);
+    try {
+      await once(socket, 'connect');
+      socket.write(JSON.stringify({ cache: message }) + '\n');
+      return await readSocketMessage(socket, maximumCommandMessageBytes);
+    } finally {
+      clearTimeout(timer);
+      socket.destroy();
+    }
+  }
+
   async stop(): Promise<void> {
+    if (this.#cache && this.#authorityId) {
+      const link = this.#cacheLink(this.#cache.id);
+      if ((await readlink(link).catch(() => undefined)) === this.#authorityId + '.sock')
+        await unlink(link).catch(() => undefined);
+    }
     const server = this.#server;
     const socketPath = this.#socketPath;
     this.#server = undefined;
@@ -553,6 +593,17 @@ export default class AgentCommandAuthority {
       parsed = JSON.parse(source);
     } catch {
       parsed = undefined;
+    }
+    if (
+      this.#cache &&
+      parsed &&
+      typeof parsed === 'object' &&
+      'cache' in parsed &&
+      typeof parsed.cache === 'string'
+    ) {
+      const response = this.#cache.respond(parsed.cache);
+      socket.end(response && response.length < maximumCommandMessageBytes ? response + '\n' : '\n');
+      return;
     }
     const response = isRequest(parsed)
       ? await this.#authorize(parsed)

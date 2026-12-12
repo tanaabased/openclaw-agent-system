@@ -61,7 +61,7 @@ import {
 } from '../agent/automations/automation-gateway.ts';
 import { AutomationError } from '../agent/automations/automation-errors.ts';
 import BoundCommandService from '../agent/bound-command-service.ts';
-import { createGatewayToolExecutor } from '../agent/execute-bound-tool.ts';
+import { opDigest } from '../environment/op-cache.ts';
 import AgentCommandAuthority from '../agent/command-authority.ts';
 import AgentDoctorService from '../agent/lifecycle/doctor-service.ts';
 import AgentEnvironmentService, { resolveWorkspaceEnvironment } from '../environment/service.ts';
@@ -222,6 +222,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     input: process.stdin,
     output: process.stderr,
   });
+  const cacheId = opDigest([packageDir, api.runtime.state.resolveStateDir(), privateStateRoot]);
   const opCache = processOpCache({
     packageDir,
     stateDir: api.runtime.state.resolveStateDir(),
@@ -234,7 +235,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     readCachePolicy() {
       const config = readRuntimeConfig();
       const pluginConfig = config.plugins?.entries?.['agent-system']?.config;
-      opCache.configureContext([config.agents, pluginConfig]);
+      opCache.configureContext([cacheId, config.agents, pluginConfig]);
       return pluginConfig?.opCache;
     },
   });
@@ -905,7 +906,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   const commandAuthority = new AgentCommandAuthority({
     ...(currentUid === undefined ? {} : { currentUid }),
     manifestService,
-    executeCommand: createGatewayToolExecutor({ toolRegistry, toolRuntime }),
+    cache: { id: cacheId, respond: (message) => opEnvironmentService.respond(message) },
     async resolveCodexAgentId({ codexHome, openClawStateDir }) {
       const config = api.runtime.config.current() as OpenClawConfig;
       return resolveCodexCommandAgentId({
@@ -1058,6 +1059,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     },
   );
   api.registerCli(({ program }) => {
+    opEnvironmentService.readSnapshot = (message) => commandAuthority.lookupCache(cacheId, message);
     const automations = new AutomationService({
       ...automationDependencies,
       request: requestAutomationGateway,

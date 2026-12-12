@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
-import runAgentSystemTool from '../cli/tool.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, realpath, readdir, rm, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import AgentCommandAuthority from '../agent/command-authority.ts';
-import { createGatewayToolExecutor } from '../agent/execute-bound-tool.ts';
 import BoundCommandService from '../agent/bound-command-service.ts';
 import SetupCommandService, {
   type SetupCommandServiceDependencies,
@@ -535,117 +532,6 @@ describe('agent/setup-command-service', function () {
     }
     assert.deepEqual(environmentCalls, []);
     assert.deepEqual(requests, []);
-  });
-
-  it('should preserve bound stdin, separate binary output and status with and without warm execution', async () => {
-    const bytes = Buffer.from([0, 13, 10, 255]);
-    const owner = {
-      toolRuntime: dependencies.toolRuntime,
-      toolRegistry: {
-        async invoke(...args: Parameters<AgentSystemToolRegistry['invoke']>) {
-          const [, , , scope] = args;
-          assert.equal(scope.source, 'agent-command');
-          assert.equal(scope.agentId, 'emori');
-          assert.equal(scope.workspaceDir, workspaceDir);
-          assert.ok(scope.stdinStream && scope.writeOutput);
-          for await (const chunk of scope.stdinStream) await scope.writeOutput('stdout', chunk);
-          await scope.writeOutput('stderr', Buffer.from('notice'));
-          return {
-            kind: 'cli' as const,
-            auditId: 'test',
-            output: {},
-            operation: { action: 'probe', risk: 'read' as const, summary: 'probe' },
-            commandResult: {
-              exitCode: 23,
-              stdout: '',
-              stderr: '',
-              timedOut: false,
-              truncated: false,
-            },
-          };
-        },
-        hostFallback() {
-          assert.fail('must not use host credentials');
-        },
-      },
-    };
-    for (const warm of [false, true]) {
-      const authority = new AgentCommandAuthority({
-        rootDir: authorityRoot,
-        manifestService: dependencies.manifestService,
-        executeCommand: warm ? createGatewayToolExecutor(owner) : undefined,
-      });
-      await authority.start();
-      try {
-        const environment = authority.issue('emori');
-        const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
-        let status = 0;
-        await runAgentSystemTool({
-          ...owner,
-          workspaceDir,
-          invocationMode: 'managed',
-          command: 'probe',
-          argv: [],
-          manifestService: {
-            async loadForCommandDirectory() {
-              assert.fail('bound');
-            },
-          },
-          resolveCommandBinding: () => authority.resolve(environment, workspaceDir),
-          input: Readable.from([bytes]),
-          inheritStdio: true,
-          async writeOutput(stream, chunk) {
-            output[stream].push(chunk);
-          },
-          output: {
-            writeStdout(value) {
-              output.stdout.push(Buffer.from(value));
-            },
-            writeStderr(value) {
-              output.stderr.push(Buffer.from(value));
-            },
-          },
-          setExitCode(value) {
-            status = value;
-          },
-        });
-        assert.deepEqual(Buffer.concat(output.stdout), bytes);
-        assert.equal(Buffer.concat(output.stderr).toString(), 'notice');
-        assert.equal(status, 23);
-      } finally {
-        await authority.stop();
-      }
-    }
-  });
-
-  it('should recheck warm gateway policy before credentials and deny lifecycle commands', async () => {
-    const authority = new AgentCommandAuthority({
-      rootDir: authorityRoot,
-      manifestService: dependencies.manifestService,
-      executeCommand: createGatewayToolExecutor(dependencies),
-    });
-    await authority.start();
-    try {
-      const binding = await authority.resolve(authority.issue('emori'), workspaceDir);
-      assert.ok(binding?.executeCommand);
-      const command = { command: 'gh', argv: ['--version'] };
-      const result = await binding.executeCommand(command);
-      assert.equal(result.exitCode, 0);
-      assert.ok(!result.stdout.includes('agent-private-token'));
-      assert.deepEqual(environmentCalls, ['emori']);
-      assert.equal(requests.length, 1);
-      loaded = { ...loaded, manifest: { ...loaded.manifest, github: undefined } };
-      const rejected = await binding.executeCommand(command);
-      assert.equal(rejected.exitCode, 1);
-      assert.match(rejected.stderr, /capability_not_configured|tool_unavailable/u);
-      const lifecycle = await binding.executeCommand({ command: 'lifecycle', argv: ['install'] });
-      assert.equal(lifecycle.exitCode, 1);
-      assert.match(lifecycle.stderr, /operator-command-denied/u);
-      assert.deepEqual(environmentCalls, ['emori']);
-      assert.equal(requests.length, 1);
-    } finally {
-      await authority.stop();
-    }
   });
 
   it('should apply tool policy before resolving credentials', async () => {
