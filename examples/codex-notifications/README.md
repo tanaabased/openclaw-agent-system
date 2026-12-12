@@ -157,7 +157,7 @@ codex-tools cache check --repo-root "$root/package/package" --json | tee "$root/
 # should diagnose missing workflow input before accessing private state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 status=0
 node "$runtime" dispatch context --plugin-data "$root/uncreated-input-data" < /dev/null > "$root/input-stdout.txt" 2> "$root/input-result.json" || status=$?
 test "$status" -ne 0
@@ -168,7 +168,7 @@ test ! -e "$root/uncreated-input-data"
 # should reject an unattended reset without an explicit target before accessing private state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 status=0
 node "$runtime" notifications reset --plugin-data "$root/uncreated-reset-data" > "$root/reset-stdout.txt" 2> "$root/reset-result.json" <<'JSON' || status=$?
 {"yes":true}
@@ -181,7 +181,7 @@ test ! -e "$root/uncreated-reset-data"
 # should explain a host permission failure in one heartbeat without accessing tracking state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"codex-host-access-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-failure-data" \
   | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`codex-host-access-required`") and contains("native host approval"))'
@@ -190,7 +190,7 @@ test ! -e "$root/uncreated-failure-data"
 # should distinguish a required automation update from first-time setup in the packaged failure response
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"intake-automation-update-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-update-data" \
   | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`intake-automation-update-required`") and contains("New intake is paused") and contains("Install to apply the update"))'
@@ -202,7 +202,7 @@ test ! -e "$root/uncreated-update-data"
 # should format a packaged quiet heartbeat without activating intake or changing its state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","currentTimeIso":"2026-10-09T12:00:00.000Z","intake":{"status":"ready","changed":false},"dispatch":[{"status":"at-capacity","changed":false}]}' \
   | TZ=UTC node "$runtime" intake quiet-response --plugin-data "$root/quiet-data" \
   | jq -e '.status == "quiet" and .period == "afternoon" and (.message | length > 0) and .response == ("<heartbeat>\n  <automation_id>fixture-native-intake</automation_id>\n  <decision>DONT_NOTIFY</decision>\n  <message>" + .message + "</message>\n</heartbeat>")'
@@ -211,7 +211,7 @@ test ! -e "$root/quiet-data"
 # should preserve an actionable earlier result instead of replacing it with quiet text
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","currentTimeIso":"2026-10-09T12:00:00.000Z","intake":{"status":"ready","changed":false},"dispatch":[{"status":"completed","changed":true},{"status":"idle","changed":false}]}' \
   | node "$runtime" intake quiet-response --plugin-data "$root/quiet-data" \
   | jq -e '.status == "not-quiet" and (has("response") | not)'
@@ -219,7 +219,7 @@ printf '%s\n' '{"automationId":"fixture-native-intake","currentTimeIso":"2026-10
 # should plan independent assignment and review schedules without activating either
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/active" --confirm \
   | jq -e '.status == "bound" and .preview.manifest.status == "valid"'
@@ -241,7 +241,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose the packaged reviewer skill and reject an unowned review caller
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 test -f "$plugin_root/skills/task-review/SKILL.md"
 if output=$(printf '%s\n' '{"action":"review","operation":"context"}' | env -u CODEX_THREAD_ID node "$runtime" dispatch review context --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "review-native-caller-required"'
@@ -250,7 +250,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose direct reply without intake activation while requiring an actual native caller
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 if output=$(printf '%s\n' '{"action":"reply","operation":"compose","target":"https://github.com/tanaabased/big-test-bucket/issues/1","privateText":"A supplied response."}' | env -u CODEX_THREAD_ID node "$runtime" feedback reply compose --plugin-data "$plugin_data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "reply-native-caller-required"'
@@ -261,7 +261,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose manual launch without granting authority to a headless caller
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 if output=$(printf '%s\n' '{"action":"launch","operation":"context","target":"tanaabased/big-test-bucket#1"}' | env -u CODEX_THREAD_ID node "$runtime" dispatch launch context --plugin-data "$plugin_data" 2>&1); then exit 1; fi
 if ! printf '%s\n' "$output" | jq -e '.status == "error" and .code == "native-inventory-caller-required"'; then
@@ -275,7 +275,7 @@ test ! -d "$CODEX_HOME/automations"
 # should keep launch behind native operator input
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 if output=$(printf '%s\n' '{"action":"launch","operation":"context","target":"tanaabased/big-test-bucket#1","pullRequest":"https://github.com/tanaabased/big-test-bucket/pull/2"}' | env -u CODEX_THREAD_ID node "$runtime" dispatch launch context --plugin-data "$plugin_data" 2>&1); then exit 1; fi
 if ! printf '%s\n' "$output" | jq -e '.status == "error" and .code == "native-inventory-caller-required"'; then
@@ -286,7 +286,7 @@ fi
 # should reject copied bindings across packaged workflow commands
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 while IFS='|' read -r route action operation caller expected request; do
   args=("$route")
   [[ -z "$action" ]] || args+=("$action")
@@ -316,14 +316,14 @@ test ! -d "$GITHUB_WORKSPACE/examples/codex-notifications/active/.agent-system/r
 # should require a native caller for semantic-only delivery
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(printf '%s\n' '{"pullRequest":"https://github.com/tanaabased/big-test-bucket/pull/2"}' | env -u CODEX_THREAD_ID node "$runtime" delivery bind --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "turn-context-native-caller-required"'
 
 # should reject unsupported configuration before binding
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 sed 's/  schema-version: 3/  schema-version: 3\n  notifications: {obsolete: true}/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/unsupported-agent.yaml"
 cp "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" "$root/original-agent.yaml"
 trap 'cp "$root/original-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"' EXIT
@@ -336,7 +336,7 @@ node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-no
 # should reject removed global feedback before binding or activation
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/removed-feedback" \
   | jq -e '.manifest.status == "invalid" and any(.manifest.diagnostics[]; .code == "manifest-unknown-key")'
 test ! -d "$CODEX_HOME/automations"
@@ -344,7 +344,7 @@ test ! -d "$CODEX_HOME/automations"
 # should reject retired repository scope before binding or activation
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/retired-repository-scope" \
   | jq -e '.manifest.status == "invalid" and any(.manifest.diagnostics[]; .code == "github-repository-owners-removed" and (.message | contains("github.routing")))'
 test ! -d "$CODEX_HOME/automations"
@@ -352,7 +352,7 @@ test ! -d "$CODEX_HOME/automations"
 # should reject retired pickup spellings before binding or activation
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/fixtures/retired-pickup" \
   | jq -e '.manifest.status == "invalid" and any(.manifest.diagnostics[]; .code == "github-project-pickup-removed") and any(.manifest.diagnostics[]; .code == "github-routing-project-pickup-removed")'
 test ! -d "$CODEX_HOME/automations"
@@ -360,7 +360,7 @@ test ! -d "$CODEX_HOME/automations"
 # should validate routed multi-repository pickup and reject copied native inventory
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/issue-pickup" \
   | jq -e '.manifest.status == "valid"'
 test ! -d "$CODEX_HOME/automations"
@@ -372,7 +372,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose packaged dispatch without creating work
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 printf '%s\n' '{"action":"inspect"}' | node "$runtime" dispatch --plugin-data "$plugin_data" \
   | jq -e '.version == 4 and .records == []'
@@ -383,7 +383,7 @@ test ! -d "$GITHUB_WORKSPACE/examples/codex-notifications/active/.agent-system/r
 # should correct a rejected assessment shape without opening workflow state or exposing its source
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 cat > "$TMPDIR/assessment-shape.json" <<'JSON'
 {"action":"assessment","operation":"render","target":"https://github.com/tanaabased/big-test-bucket/issues/1","result":{"outcome":"plan-ready","reviewSummary":"You can review the documented change."}}
 JSON
@@ -395,7 +395,7 @@ node "$runtime" dispatch assessment render --plugin-data "$root/notification-dat
 # should reject packaged continuation without newly reconciled work authority
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(printf '%s\n' '{"action":"next"}' | CODEX_THREAD_ID=fixture-intake node "$runtime" continuation --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "dispatch-activation-required"'
 test ! -d "$CODEX_HOME/automations"
@@ -403,7 +403,7 @@ test ! -d "$CODEX_HOME/automations"
 # should reject packaged feedback without a freshly reconciled intake schedule
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(printf '%s\n' '{"action":"next"}' | CODEX_THREAD_ID=fixture-intake node "$runtime" feedback --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "dispatch-activation-required"'
 test ! -d "$CODEX_HOME/automations"
@@ -411,7 +411,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose packaged delivery while rejecting malformed envelopes
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" delivery --help | grep -F 'present renders the card and notices even when attachment is pending'
 printf '%s\n' '{"status":"prepared","publishRequest":{"action":"publish","id":"missing"}}' > "$root/prepared-delivery.json"
 if output=$(node "$runtime" delivery prepare --plugin-data "$root/notification-data" < "$root/prepared-delivery.json" 2>&1); then exit 1; fi
@@ -421,7 +421,7 @@ printf '%s\n' "$output" | jq -e '.status == "error" and .code == "workflow-prepa
 # should retain a paused declaration and diagnose its inverse compatibility alias
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/disabled-notification-data"
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/disabled" --confirm \
   | jq -e '.status == "bound" and .preview.manifest.status == "valid"'
@@ -435,14 +435,14 @@ test ! -d "$CODEX_HOME/automations"
 # should plan intake conversation setup without a global scanner rule or reload acknowledgment
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"nativeInventory":{"schemaVersion":4,"sections":[],"unavailableHosts":[],"unavailableSources":[]}}' | node "$runtime" automations plan --plugin-data "$root/notification-data" | jq -e '.status == "requires-native-app-sync" and any(.findings[]; .code == "automation-thread-sync-required")'
 test ! -d "$CODEX_HOME/rules"
 
 # should bind work preparation to the installed runtime with explicit sidebar fixtures
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 sed 's/mode: auto/mode: work/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/work-agent.yaml"
 mv "$root/work-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"
@@ -521,7 +521,7 @@ NODE
 # should plan independent polling intervals without changing the assignment prompt
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/before-timing.json"
 sed -e 's/  schema-version: 3/  schema-version: 3\n  interval-minutes: 17\n  max-concurrent-items: 8/' -e 's/  review-request:/  review-request:\n    interval-minutes: 60/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"

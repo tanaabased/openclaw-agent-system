@@ -51,7 +51,7 @@ codex-tools cache check --repo-root "$root/package/package" --json | tee "$root/
 # should plan automation sync through the packed runtime without native scheduler writes
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-automations/automation" && pwd -P)
 node "$runtime" binding bind --plugin-data "$root/automation-data" --workspace "$workspace" --confirm
 node "$runtime" setup install --plugin-data "$root/automation-data" \
@@ -66,7 +66,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose list sync and explicit occurrence gaps through the installed runtime
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" automations --help | grep -F 'run-now'
 node "$runtime" automations list --plugin-data "$root/automation-data" < "$root/automation-input.json" | jq -e '.jobs[0].id == "review" and .jobs[0].nativeId == null'
 node "$runtime" automations sync --plugin-data "$root/automation-data" < "$root/automation-input.json" | jq -e '.status == "requires-native-app-sync"'
@@ -79,7 +79,7 @@ test ! -d "$CODEX_HOME/automations"
 # should prepare timezone creation for review without writing a native schedule
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 digest=$(jq -r .digest "$root/automation-plan.json")
 jq --arg digest "$digest" '. + {digest:$digest}' "$root/automation-input.json" > "$root/prepare-input.json"
 node "$runtime" automations prepare --plugin-data "$root/automation-data" < "$root/prepare-input.json" \
@@ -91,7 +91,7 @@ test ! -d "$CODEX_HOME/automations"
 # should create durable conversations with selected models and verified auto review
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding bind --plugin-data "$root/threads-data" --workspace "$GITHUB_WORKSPACE/examples/codex-automations/threads" --confirm
 node "$runtime" setup install --plugin-data "$root/threads-data" | jq -e '.status == "requires-native-app-sync"'
 node "$GITHUB_WORKSPACE/scripts/codex-sidebar-fixture.mjs" "$runtime" "$root/threads-data" "$root/sidebar-input.json" | tee "$root/threads-created.json" | jq -e '.status == "verified" and ([.threads[].id] | unique | length) == 2'
@@ -100,7 +100,7 @@ node "$runtime" automations plan --plugin-data "$root/threads-data" < "$root/sid
 # should restore a deleted sidebar group while retaining conversation identities and model settings
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 jq '.nativeInventory.sections |= map(select(.name != "AGENT SYSTEM"))' "$root/sidebar-input.json" > "$root/sidebar-deleted.json"
 mv "$root/sidebar-deleted.json" "$root/sidebar-input.json"
 node "$GITHUB_WORKSPACE/scripts/codex-sidebar-fixture.mjs" "$runtime" "$root/threads-data" "$root/sidebar-input.json" > "$root/threads-reused.json"
@@ -112,7 +112,7 @@ test ! -d "$CODEX_HOME/automations"
 # should update shared profile effort without replacing either conversation
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node --input-type=module -e 'import fs from "node:fs"; import {parse,stringify} from "yaml"; const path=process.env.GITHUB_WORKSPACE+"/examples/codex-automations/threads/agent.yaml"; const manifest=parse(fs.readFileSync(path,"utf8")); manifest.models.default.effort="high"; fs.writeFileSync(path,stringify(manifest));'
 node "$runtime" automations inspect --plugin-data "$root/threads-data" < "$root/sidebar-input.json" | jq -e 'any(.findings[]; .id == "check-builds" and .code == "automation-thread-model-drift" and .settings.requested.effort == "high" and .settings.observed.effort == "medium" and .settings.requested.model == .settings.observed.model)'
 node "$GITHUB_WORKSPACE/scripts/codex-sidebar-fixture.mjs" "$runtime" "$root/threads-data" "$root/sidebar-input.json" > "$root/threads-updated.json"
@@ -126,7 +126,7 @@ test ! -d "$CODEX_HOME/automations"
 # should replace only confirmed archived managed chat and keep its schedule paused
 root="$TMPDIR/agent-system-codex-automations"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-automations/threads" && pwd -P)
 archived=$(jq -er '.threads["check-builds"].id' "$root/threads-cold.json")
 bun "$GITHUB_WORKSPACE/examples/codex-automations/archive-thread.mjs" "$workspace" "$archived" archive
@@ -140,7 +140,7 @@ bun "$GITHUB_WORKSPACE/examples/codex-automations/archive-thread.mjs" "$workspac
 
 # should retain the saved finite rule across fresh process synchronization
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-automations/automation" && pwd -P)
 node "$GITHUB_WORKSPACE/examples/codex-automations/save-automation-fixture.mjs" "$root/finite-prepared.json" "$workspace" "$CODEX_HOME" finite-review
 node "$runtime" automations acknowledge --plugin-data "$root/automation-data" < "$root/prepare-input.json" | jq -e '.status == "verified"'
@@ -148,7 +148,7 @@ node "$runtime" automations plan --plugin-data "$root/automation-data" < "$root/
 
 # should establish an owned active cutover fixture through packaged prepare and readback
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 mkdir -p "$CODEX_HOME"
 cp -R "$GITHUB_WORKSPACE/examples/codex-automations/cutover" "$root/cutover-workspace"
@@ -163,7 +163,7 @@ node "$runtime" automations acknowledge --plugin-data "$root/cutover-data" < "$r
 
 # should pause a removed declaration through verified saved state
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 node --input-type=module -e 'import fs from "node:fs"; import YAML from "yaml"; const path=process.argv[1]; const manifest=YAML.parse(fs.readFileSync(path,"utf8")); manifest.automations=[]; fs.writeFileSync(path,YAML.stringify(manifest));' "$root/cutover-workspace/agent.yaml"
 node "$runtime" automations plan --plugin-data "$root/cutover-data" < "$root/cutover-input.json" | tee "$root/cutover-plan.json" | jq -e '(.actions | length) == 1 and .actions[0].manifestId == "nightly-refresh" and .actions[0].removed == true'
@@ -176,7 +176,7 @@ node "$runtime" automations acknowledge --plugin-data "$root/cutover-data" < "$r
 
 # should retire the deleted native job and retain its ownership history
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 rm "$CODEX_HOME/automations/cutover-old/automation.toml"
 touch "$CODEX_HOME/automations/.run-jitter-salt"
@@ -185,7 +185,7 @@ node "$runtime" automations sync --plugin-data "$root/cutover-data" < "$root/cut
 
 # should create a new job without reviving retired ownership
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 node --input-type=module -e 'import fs from "node:fs"; import YAML from "yaml"; const manifest=YAML.parse(fs.readFileSync(process.argv[1],"utf8")); manifest.automations[0].id="update"; fs.writeFileSync(process.argv[2],YAML.stringify(manifest));' "$GITHUB_WORKSPACE/examples/codex-automations/cutover/agent.yaml" "$root/cutover-workspace/agent.yaml"
 node "$runtime" automations plan --plugin-data "$root/cutover-data" < "$root/cutover-input.json" | tee "$root/cutover-replacement.json" | jq -e '(.actions | length) == 1 and .actions[0].manifestId == "update" and .actions[0].mode == "create"'
@@ -198,7 +198,7 @@ node "$runtime" automations sync --plugin-data "$root/cutover-data" < "$root/cut
 
 # should complete a target migration with a replacement before deleting the paused copy
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 workspace="$root/cutover-workspace"
 node --input-type=module -e 'import fs from "node:fs"; import YAML from "yaml"; const path=process.argv[1]; const manifest=YAML.parse(fs.readFileSync(path,"utf8")); manifest.automations[0].overrides.codex={target:{thread:"cutover-thread"}}; fs.writeFileSync(path,YAML.stringify(manifest));' "$workspace/agent.yaml"
@@ -212,7 +212,7 @@ done
 
 # should restore one paused job under its retired native id and reject conflicting readback
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 workspace="$root/cutover-workspace"
 node --input-type=module -e 'import fs from "node:fs"; import YAML from "yaml"; const path=process.argv[1]; const manifest=YAML.parse(fs.readFileSync(path,"utf8")); manifest.automations[0].enabled=false; fs.writeFileSync(path,YAML.stringify(manifest));' "$workspace/agent.yaml"
@@ -231,7 +231,7 @@ node "$runtime" automations sync --plugin-data "$root/cutover-data" < "$root/mig
 
 # should delete the former binding's saved job before planning its replacement
 root="$TMPDIR/agent-system-codex-automations"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 export CODEX_HOME="$root/cutover-home"
 workspace="$root/next-workspace"
 mkdir "$workspace"
