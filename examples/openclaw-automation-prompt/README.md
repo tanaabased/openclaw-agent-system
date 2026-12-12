@@ -27,6 +27,8 @@ Complete a scheduled prompt in its owning agent context, then preserve its job a
 # should prepare the packed plugin and strict scheduled-prompt fixture
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --yolo
 openclaw-aimock prepare --scenario openclaw-automation-prompt
+# Prepare the agent's model before Install contacts the running scheduler.
+openclaw config set agents.entries.automation-tanaabot "$(jq -nc --arg workspace "$GITHUB_WORKSPACE/examples/openclaw-automation-prompt" '{workspace:$workspace,name:"Tanaabot",identity:{name:"Tanaabot"},model:{primary:"aimock/gpt-5.5"},thinkingDefault:"high"}')" --strict-json
 OPENCLAW_LOG_LEVEL=debug openclaw-gateway start
 cd "$GITHUB_WORKSPACE/examples/openclaw-automation-prompt"
 openclaw agent-system install --skip-setup --yes --json

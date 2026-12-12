@@ -86,6 +86,16 @@ jobs:
         uses: tanaabased/actions/npm-pack@v1
         with:
           package-directory: dist
+      - name: Prepare private Node executable for the memory secret provider
+        if: matrix.example == 'openclaw-memory-embeddings'
+        shell: bash
+        run: |
+          # OpenClaw checks ownership and write permissions on process.execPath.
+          node_bin=$(mktemp -d "$RUNNER_TEMP/memory-node.XXXXXXXX")
+          node_path=$(node -p 'process.execPath')
+          stat -c 'Shared Node mode: %a' "$node_path"
+          install -m 700 "$node_path" "$node_bin/node"
+          echo "$node_bin" >> "$GITHUB_PATH"
       - name: Run Leia-backed example
         shell: bash
         env:
