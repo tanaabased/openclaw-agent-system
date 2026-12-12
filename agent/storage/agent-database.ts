@@ -999,6 +999,13 @@ class SqliteAgentStore extends SqliteDatabase {
     const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
     if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
       throw new ErrorType('automation-ownership-invalid');
+    const changed =
+      runtime === 'openclaw' && records.length === before.length && records.length > 1
+        ? records.flatMap((record, index) =>
+            isDeepStrictEqual(record, before[index]) ? [] : [index],
+          )
+        : [];
+    const index = changed.length === 1 ? changed[0]! : 0;
     return this.use(false, async (db) => {
       if (owner) await this.shared.attach(db.$client);
       db.transaction(
@@ -1009,14 +1016,13 @@ class SqliteAgentStore extends SqliteDatabase {
           // Single-registration checkpoints never replace the full schedule plan.
           // Bound the scope-wide byte budget with stored payload lengths plus escaped IDs
           // and room for the fixed scalar fields. Near the limit use exact serialization below.
-          const prior = before[0];
-          const nextRecord = records[0];
+          const prior = before[index];
+          const nextRecord = records[index];
           if (
             (runtime === 'openclaw' || checkpoint) &&
             prior &&
             nextRecord &&
-            before.length === 1 &&
-            records.length === 1 &&
+            ((before.length === 1 && records.length === 1) || changed.length === 1) &&
             prior.id === nextRecord.id &&
             isDeepStrictEqual(current, expectedHeader) &&
             isDeepStrictEqual(current, header)
@@ -1036,7 +1042,9 @@ class SqliteAgentStore extends SqliteDatabase {
               .where(and(eq(t.scope, scope), sql`${t.id} != ${prior.id}`))
               .get()!;
             if (
-              siblings.bytes + Buffer.byteLength(JSON.stringify({ ...header, records })) + 1 <=
+              siblings.bytes +
+                Buffer.byteLength(JSON.stringify({ ...header, records: [nextRecord] })) +
+                1 <=
               maximumLedgerBytes
             ) {
               tx.update(t)

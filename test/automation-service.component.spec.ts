@@ -2600,8 +2600,15 @@ describe('agent/automation-service', () => {
       join(service.dependencies.sqliteInstallation!.agentRoot, manifest.agent.id + '.sqlite'),
     );
     const damage = db.prepare("UPDATE automation_registrations SET data='broken' WHERE id=?");
-    assert.equal(damage.run('other').changes, 1);
     const { store } = await service.scope(manifest, root);
+    const plan = await store.read();
+    const competing = await store.read();
+    assert.equal(damage.run('other').changes, 1);
+    plan.records.find(({ id }) => id === 'check')!.generation++;
+    await store.write(plan);
+    competing.records.find(({ id }) => id === 'check')!.generation += 2;
+    await assert.rejects(store.write(competing), /automation-journal-busy/);
+    assert.equal((await store.record('check'))?.generation, 2);
     await assert.rejects(store.read(), /automation-ownership-invalid/);
     assert.equal((await service.run(manifest, root, 'check')).status, 'queued');
     assert.equal(damage.run('check').changes, 1);
