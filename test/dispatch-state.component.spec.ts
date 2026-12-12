@@ -85,6 +85,32 @@ describe('agent/shared dispatch state', () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it('registers, observes and checkpoints discovery without decoding task payloads', async () => {
+    const journal = openclawStore(scope);
+    const before = await journal.read();
+    await seedState(journal, { ...before, records: [pending()] });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.exec("UPDATE dispatch_records SET data='broken'");
+    const occurrence = { sessionKey: 'coordinator', sessionId: 'session', runId: 'one' };
+    await journal.registerOccurrence(before, occurrence);
+    await journal.observeIntake(async (state, save) => {
+      state.checked = { at: 1, digest: 'a'.repeat(64) };
+      await save();
+    });
+    await journal.saveDiscovery({
+      scope,
+      resetGeneration: 'initial',
+      pending: true,
+      cycleAt: 1,
+      sources: 1,
+      timings: { assignmentMs: 1, lifecycleMs: 1, feedbackMs: 1 },
+    });
+    const { dispatchState } = await openclawDb.read({ dispatchState: { scope } });
+    assert.deepEqual(dispatchState[0]?.data.openclawOccurrence, occurrence);
+    assert.equal(dispatchState[0]?.data.discoveryRevision, 1);
+    assert.ok(dispatchState[0]?.data.checked);
+  });
+
   it('records a failure without decoding a damaged sibling task', async () => {
     const journal = openclawStore(scope);
     await seedState(journal, {
@@ -98,6 +124,7 @@ describe('agent/shared dispatch state', () => {
     await journal.checkpointFailure(pending().id, (r) => {
       r.lifecycleCheckedAt = 17;
     });
+    assert.equal((await journal.readIssueOwners(pending().id)).records.length, 1);
     assert.equal(
       db
         .prepare('SELECT lifecycle_checked_at AS at FROM dispatch_records WHERE id=?')

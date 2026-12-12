@@ -748,6 +748,27 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await assertCurrent?.();
     await this.contract.persistence.registerOccurrence(before, occurrence);
   }
+  async readIssueOwners(id: string) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const value: unknown = await agentStorage.readIssueOwners(storageScope, id);
+    if (!value) throw new Error('dispatch-recovery-owner-missing');
+    this.validateEnvelope(value);
+    for (const r of value.records)
+      if (!this.validRecord(r)) throw new Error('dispatch-task-record-invalid');
+    return value;
+  }
+
+  async readHeader() {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const header = await agentStorage.readDispatchHeader(storageScope);
+    const value = normalizeDispatchPickup({
+      ...(header ?? { version: 4, scope: this.scope, resetGeneration: 'initial' }),
+      records: [],
+    });
+    this.validateEnvelope(value);
+    return value;
+  }
   async inspectIntake() {
     const state = await this.readEnvelope();
     return {
@@ -761,9 +782,10 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       save: () => Promise<void>,
       readOwners: () => Pick<DispatchState<R>, 'records' | 'resetGeneration'>,
     ) => Promise<T>,
+    includeOwners = false,
   ): Promise<T> {
     await this.assertManagement();
-    const snapshot = await this.readEnvelope();
+    const snapshot = includeOwners ? await this.readEnvelope() : await this.readHeader();
     const fields = (state: DispatchState<R>) => ({ run: state.run, checked: state.checked });
     let expected = fields(snapshot);
     const observation = structuredClone(expected);
@@ -772,19 +794,19 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       async () => {
         await this.assertManagement();
         const next = structuredClone({ run: observation.run, checked: observation.checked });
-        await this.contract.persistence.checkpoint(this.scope, (stored) => {
+        const { agentStorage, storageScope } = this.contract.persistence;
+        await agentStorage.changeObservation(storageScope, this.scope, (stored) => {
           const current = normalizeDispatchPickup(stored);
           this.validateEnvelope(current);
           if (current.resetGeneration !== snapshot.resetGeneration)
             throw new Error('notification-reset-stale-operation');
           if (!isDeepStrictEqual(fields(current), expected)) {
-            if (isDeepStrictEqual(fields(current), next)) return { result: undefined };
+            if (isDeepStrictEqual(fields(current), next)) return undefined;
             throw snapshotGuard('intake-observation-changed');
           }
           const proposed = { ...current, ...next };
           this.validateEnvelope(proposed);
-          const state = JSON.parse(assertDispatchStorage(proposed, false)) as DispatchState<R>;
-          return { state, result: undefined };
+          return { ...proposed, records: [] };
         });
         expected = next;
       },

@@ -247,6 +247,7 @@ export default async function codexReview(
             ),
           };
         },
+        true,
       );
       const signal = new AbortController().signal;
       const client = await connect(signal);

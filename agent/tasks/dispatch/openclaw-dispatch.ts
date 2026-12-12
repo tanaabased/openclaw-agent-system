@@ -766,7 +766,7 @@ export default class OpenClawDispatch {
     )
       throw new Error('dispatch-intake-caller-required');
     if (!childAction && !operator) {
-      const before = await current.journal.read();
+      const before = await current.journal.readHeader();
       if (!before.openclawOccurrence || !sameIntakeRun(before.openclawOccurrence, caller)) {
         const code = await this.dependencies.intake.readiness(manifest, current.workspace);
         if (code) throw new Error(code);

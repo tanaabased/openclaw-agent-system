@@ -151,22 +151,21 @@ export default async function recoverOpenClawTask(options: {
           },
           recover,
         );
-      return current.journal.transaction(async (state) => {
-        const key = state.records.find((r) => r.id === input.id)?.issueKey;
-        const owners = (s: OpenClawDispatchState) => related(s, key);
-        const before = structuredClone(owners(state));
-        const preview = await recover(state, async () => {
-          throw new Error('dispatch-recovery-stale');
-        });
-        await entry.assertCurrent();
-        const latest = await current.journal.read();
-        if (
-          latest.resetGeneration !== state.resetGeneration ||
-          !isDeepStrictEqual(before, owners(latest))
-        )
-          throw new Error('dispatch-recovery-stale');
-        return preview;
+      const state = await current.journal.readIssueOwners(input.id);
+      const key = state.records.find((r) => r.id === input.id)?.issueKey;
+      const owners = (s: OpenClawDispatchState) => related(s, key);
+      const before = structuredClone(owners(state));
+      const preview = await recover(state, async () => {
+        throw new Error('dispatch-recovery-stale');
       });
+      await entry.assertCurrent();
+      const latest = await current.journal.readIssueOwners(input.id);
+      if (
+        latest.resetGeneration !== state.resetGeneration ||
+        !isDeepStrictEqual(before, owners(latest))
+      )
+        throw new Error('dispatch-recovery-stale');
+      return preview;
     },
   );
 }

@@ -655,7 +655,10 @@ function checkDispatchBudget(
     .get()!.bytes;
   const bytes = dispatchStorageBytes({ ...header, records: [] });
   const code = dispatchStorageViolation(
-    { contentBytes: bytes.contentBytes + extra, totalBytes: bytes.totalBytes + extra },
+    {
+      contentBytes: bytes.contentBytes + Number(extra),
+      totalBytes: bytes.totalBytes + Number(extra),
+    },
     false,
   );
   if (code) throw Object.assign(new Error(code), { code });
@@ -1665,6 +1668,80 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  readIssueOwners(scope: string, id: string) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => {
+        const header = readHeader(tx, scope);
+        if (!header) return;
+        const target = tx
+          .select({ issueKey: dispatchRecords.issueKey })
+          .from(dispatchRecords)
+          .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id)))
+          .get();
+        if (!target?.issueKey) throw new Error('dispatch-recovery-owner-missing');
+        const records = tx
+          .select()
+          .from(dispatchRecords)
+          .where(
+            and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.issueKey, target.issueKey)),
+          )
+          .orderBy(dispatchRecords.position)
+          .all()
+          .map((row) => {
+            if (row.data.id !== row.id) throw new Error('dispatch-state-invalid');
+            return dispatchRecordValue(row);
+          });
+        return {
+          version: header.version,
+          scope: header.scope,
+          resetGeneration: header.resetGeneration,
+          records,
+        };
+      }),
+    );
+  }
+
+  readDispatchHeader(scope: string) {
+    return this.use(true, (db) => db.transaction((tx) => readHeader(tx, scope)));
+  }
+
+  changeObservation(
+    scope: string,
+    journalScope: string,
+    change: (state: DispatchEnvelope) => DispatchEnvelope | undefined,
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const original = readHeader(tx, scope);
+          const state = change({
+            ...(original ?? { version: 4, scope: journalScope, resetGeneration: 'initial' }),
+            records: [],
+          });
+          if (!state) return;
+          const { records, ...header } = state;
+          if (records.length) throw new Error('dispatch-intake-isolation-required');
+          checkDispatchBudget(tx, scope, header);
+          const row = { scope, ...dispatchStateRow(header, original) };
+          tx.insert(dispatchState)
+            .values(row)
+            .onConflictDoUpdate({ target: dispatchState.scope, set: row })
+            .run();
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   saveDiscovery(scope: string, checkpoint: DiscoveryCheckpoint) {
     return this.use(false, (db) =>
       db.transaction(
@@ -1678,11 +1755,10 @@ class SqliteAgentStore extends SqliteDatabase {
               .get()
           )
             throw new Error('notification-reset-in-progress');
-          const current: DispatchEnvelope = readDispatch(tx, scope) ?? {
+          const current: Omit<DispatchEnvelope, 'records'> = readHeader(tx, scope) ?? {
             scope: checkpoint.scope,
             version: 4,
             resetGeneration: 'initial',
-            records: [],
           };
           if (current.scope !== checkpoint.scope || current.version !== 4)
             throw new Error('dispatch-state-invalid');
@@ -1702,9 +1778,8 @@ class SqliteAgentStore extends SqliteDatabase {
               sources: checkpoint.sources,
               ...(previous?.pending === checkpoint.pending && { reported: previous.reported }),
             };
-          assertDispatchStorage(current, false);
-          const { records, ...header } = current;
-          void records; // Records are persisted separately from the dispatch header.
+          checkDispatchBudget(tx, scope, current);
+          const header = current;
           const row = { scope, ...dispatchStateRow(header, original) };
           tx.insert(dispatchState)
             .values(row)
@@ -1846,12 +1921,11 @@ class SqliteAgentStore extends SqliteDatabase {
               .get()
           )
             throw new Error('notification-reset-in-progress');
-          const original = readDispatch(tx, scope);
-          const { records, ...state } = original ?? {
+          const original = readHeader(tx, scope);
+          const state = original ?? {
             version: 4 as const,
             scope: expected.scope,
             resetGeneration: 'initial',
-            records: [],
             openclawOccurrence: undefined,
           };
           if (state.version !== 4 || state.scope !== expected.scope)
@@ -1862,7 +1936,7 @@ class SqliteAgentStore extends SqliteDatabase {
           if (!isDeepStrictEqual(state.openclawOccurrence, expected.openclawOccurrence))
             throw new Error('dispatch-occurrence-mismatch');
           const next = { ...state, openclawOccurrence: occurrence };
-          assertDispatchStorage({ ...next, records }, false);
+          checkDispatchBudget(tx, scope, next);
           const row = { scope, ...dispatchStateRow(next, original) };
           tx.insert(dispatchState)
             .values(row)

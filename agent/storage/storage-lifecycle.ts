@@ -138,6 +138,13 @@ export interface BoundStorage {
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },
       ): Promise<string[]>;
+      readIssueOwners(scope: string, id: string): Promise<DispatchEnvelope | undefined>;
+      readDispatchHeader(scope: string): Promise<Omit<DispatchEnvelope, 'records'> | undefined>;
+      changeObservation(
+        scope: string,
+        journalScope: string,
+        change: (state: DispatchEnvelope) => DispatchEnvelope | undefined,
+      ): Promise<void>;
       saveDiscovery(
         scope: string,
         checkpoint: DiscoveryCheckpoint,
