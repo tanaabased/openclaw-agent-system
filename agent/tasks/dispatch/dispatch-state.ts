@@ -689,13 +689,13 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   }
   async checkpointFailure(id: string, change: (record: R) => void) {
     await this.assertManagement();
-    const before = await this.read();
-    if (!before.records.some((record) => record.id === id)) return;
-    await this.changeCheckpoint(before, id, (target) => {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    await agentStorage.updateTask(storageScope, this.scope, id, (value) => {
+      const target = value as R;
+      if (!this.validRecord(target)) throw new Error('dispatch-task-record-invalid');
       if (target.retirement || target.reset) throw snapshotGuard('record-retiring-or-reset');
-      const next = structuredClone(target);
-      change(next);
-      return next;
+      change(target);
+      if (!this.validRecord(target)) throw new Error('dispatch-task-record-invalid');
     });
   }
   private async changeCheckpoint(

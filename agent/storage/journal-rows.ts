@@ -76,7 +76,7 @@ export function intakeStateValue(row: ReturnType<typeof intakeStateRow>) {
   return restore(row, intakeStateFields) as Omit<IntakeState, 'records'>;
 }
 
-const dispatchRecordFields = [
+export const dispatchRecordFields = [
   ['issueKey', 'issueKey', 'string'],
   ['intakeId', 'intakeId', 'string'],
   ['sourceThreadId', 'sourceThreadId', 'string'],

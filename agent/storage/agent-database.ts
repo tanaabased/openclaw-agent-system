@@ -23,13 +23,18 @@ import {
 import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
 import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
 import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
-import { assertDispatchStorage } from '../tasks/dispatch/dispatch-storage.ts';
+import {
+  assertDispatchStorage,
+  dispatchStorageBytes,
+  dispatchStorageViolation,
+} from '../tasks/dispatch/dispatch-storage.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import {
   intakeRecordRow,
   intakeStateRow,
   dispatchRecordRow,
+  dispatchRecordFields,
   dispatchStateRow,
   intakeRecordValue,
   intakeStateValue,
@@ -622,6 +627,38 @@ function assertCheckoutCustody(
     const owner = record.worktree && claimed.get(record.worktree);
     if (owner && owner !== record.id) throw new Error('retirement-worktree-removal-pending');
   }
+}
+
+function readHeader(tx: Transaction, scope: string) {
+  const row = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
+  return row && rememberWriters(dispatchStateValue(row), row.writers);
+}
+
+// The emergency budget is shared. Sum the stored UTF-8 bytes, including
+// properties split out into indexed columns, without decoding sibling payloads.
+function checkDispatchBudget(
+  tx: Transaction,
+  scope: string,
+  header: Omit<DispatchEnvelope, 'records'>,
+) {
+  const parts = dispatchRecordFields.map(([column, path]) => {
+    const field = dispatchRecords[column];
+    const key = path.split('.').at(-1)!;
+    return sql`case when ${field} is null then 0 else ${key.length + 4}+octet_length(json_quote(${field})) end`;
+  });
+  const extra = tx
+    .select({
+      bytes: sql<number>`max(0,coalesce(sum(octet_length(${dispatchRecords.data})+1+${sql.join(parts, sql` + `)}),0)-1)`,
+    })
+    .from(dispatchRecords)
+    .where(eq(dispatchRecords.scope, scope))
+    .get()!.bytes;
+  const bytes = dispatchStorageBytes({ ...header, records: [] });
+  const code = dispatchStorageViolation(
+    { contentBytes: bytes.contentBytes + extra, totalBytes: bytes.totalBytes + extra },
+    false,
+  );
+  if (code) throw Object.assign(new Error(code), { code });
 }
 
 function readDispatch(tx: Transaction, scope: string) {
@@ -1695,6 +1732,53 @@ class SqliteAgentStore extends SqliteDatabase {
 
   readDispatch(scope: string) {
     return this.use(true, (db) => db.transaction((tx) => readDispatch(tx, scope)));
+  }
+
+  updateTask(
+    scope: string,
+    journalScope: string,
+    id: string,
+    change: (record: DispatchEnvelope['records'][number]) => void,
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
+          const row = tx.select().from(dispatchRecords).where(key).get();
+          if (!row) return;
+          const header = readHeader(tx, scope);
+          if (
+            !header ||
+            header.scope !== journalScope ||
+            header.version !== 4 ||
+            row.data.id !== id
+          )
+            throw new Error('dispatch-state-invalid');
+          const before = dispatchRecordValue(row);
+          const next = structuredClone(before);
+          change(next);
+          if (
+            next.id !== id ||
+            next.worktree !== before.worktree ||
+            !isDeepStrictEqual(next.retirement, before.retirement)
+          )
+            throw new Error('dispatch-task-isolation-required');
+          if (isDeepStrictEqual(next, before)) return;
+          tx.update(dispatchRecords).set(dispatchRecordRow(next, before)).where(key).run();
+          checkDispatchBudget(tx, scope, header);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
   }
 
   changeDispatchRecord(

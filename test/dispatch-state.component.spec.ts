@@ -85,6 +85,27 @@ describe('agent/shared dispatch state', () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it('records a failure without decoding a damaged sibling task', async () => {
+    const journal = openclawStore(scope);
+    await seedState(journal, {
+      version: 4,
+      scope,
+      resetGeneration: 'initial',
+      records: [pending(), pending('c'.repeat(64))],
+    } as Parameters<typeof seedState>[1]);
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id=?").run('c'.repeat(64));
+    await journal.checkpointFailure(pending().id, (r) => {
+      r.lifecycleCheckedAt = 17;
+    });
+    assert.equal(
+      db
+        .prepare('SELECT lifecycle_checked_at AS at FROM dispatch_records WHERE id=?')
+        .get(pending().id)?.at,
+      17,
+    );
+  });
+
   it('commits local dispatch and failure checkpoints during an installation write', async () => {
     using writer = new DatabaseSync(join(root, 'instance', 'agent-system.sqlite'));
     writer.exec('BEGIN IMMEDIATE');
