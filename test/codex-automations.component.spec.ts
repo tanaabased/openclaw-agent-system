@@ -971,6 +971,30 @@ describe('agent/codex-automations', () => {
     assert.ok(!ready.findings.some(({ code }) => code === 'automation-thread-schedule-conflict'));
     await syncThreads(dependencies);
     const sameChat = await inspectCodexAutomations(pluginData, inputs(), dependencies);
+    await writeFile(
+      join(workspace, 'agent.yaml'),
+      (await readFile(join(workspace, 'agent.yaml'), 'utf8')) + '\n# unrelated edit\n',
+    );
+    assert.equal(
+      (await inspectCodexAutomations(pluginData, inputs(), dependencies)).digest,
+      sameChat.digest,
+    );
+    const owned = await readCodexAutomationSnapshot(pluginData, dependencies);
+    const assignment = owned.jobs.find((job) => job.id === 'github-issue-assignment')!;
+    await withRegistrationThread(
+      owned.agentStorage,
+      owned.scope,
+      () =>
+        prepareCodexAutomation(
+          pluginData,
+          sameChat.digest,
+          inputs(),
+          dependencies,
+          'github-issue-pickup',
+        ),
+      [automationThreadSelection(assignment, 'codex')!.key],
+    );
+    await cancelCodexAutomation(pluginData, sameChat.digest, dependencies);
     const sameChatReplacement = sameChat.actions.find(
       ({ manifestId }) => manifestId === 'github-issue-pickup',
     )!;

@@ -429,7 +429,11 @@ async function plan(
     scope,
     workspace,
     agentId: loaded.manifest.agent.id,
-    manifestDigest: loaded.digest,
+    manifestDigest: automationHash({
+      agent: loaded.manifest.agent.id,
+      github: loaded.manifest.github,
+      storage: loaded.manifest.storage,
+    }),
     jobs,
     saved: selected.cleanupOnly
       ? saved.filter((item) =>
@@ -968,50 +972,60 @@ export async function prepareCodexAutomation(
   dependencies: CodexAutomationDependencies = {},
   id?: string,
 ) {
-  const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
-    const selected = await snapshot(pluginData, dependencies);
-    if (initial.scope !== selected.scope)
-      throw new CodexAutomationError('automation-binding-changed');
-    const { saved, result } = await plan(selected, inputs);
+  const selected = await snapshot(pluginData, dependencies);
+  const { saved, result } = await plan(selected, inputs);
+  if (
+    result.status !== 'requires-native-app-sync' ||
+    result.digest !== digest ||
+    !result.actions[0]
+  ) {
+    throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  }
+  const action =
+    id === undefined ? result.actions[0] : result.actions.find((item) => item.manifestId === id);
+  if (!action) throw new CodexAutomationError('automation-action-not-found');
+  if (
+    !selected.rebound &&
+    action.manifestId === issuePickupAutomationId &&
+    action.expected.status === 'ACTIVE'
+  )
+    await prepareCodexPickupEnrollment(pluginData, {
+      ...dependencies.intake,
+
+      codexHome: selected.codexHome,
+      inspectBinding: dependencies.inspectBinding,
+    });
+  if (
+    !selected.rebound &&
+    action.manifestId === intakeAutomationId &&
+    action.expected.status === 'ACTIVE'
+  ) {
+    const verified = await preflightCodexIntake(pluginData, {
+      ...dependencies.intake,
+
+      codexHome: selected.codexHome,
+      inspectBinding: dependencies.inspectBinding,
+    });
+    const fresh = await snapshot(pluginData, dependencies);
     if (
-      result.status !== 'requires-native-app-sync' ||
-      result.digest !== digest ||
-      !result.actions[0]
-    ) {
-      throw new CodexAutomationError('automation-plan-stale-or-blocked');
-    }
-    const action =
-      id === undefined ? result.actions[0] : result.actions.find((item) => item.manifestId === id);
-    if (!action) throw new CodexAutomationError('automation-action-not-found');
-    if (
-      !selected.rebound &&
-      action.manifestId === issuePickupAutomationId &&
-      action.expected.status === 'ACTIVE'
+      verified.manifestDigest !== selected.loaded.digest ||
+      fresh.loaded.digest !== selected.loaded.digest ||
+      fresh.scope !== selected.scope
     )
-      await prepareCodexPickupEnrollment(pluginData, {
-        ...dependencies.intake,
-
-        codexHome: selected.codexHome,
-        inspectBinding: dependencies.inspectBinding,
-      });
+      throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  }
+  const jobs = selected.jobs.filter((job) => job.id === action.manifestId);
+  return withJournal({ ...selected, jobs }, async () => {
+    const live = await snapshot(pluginData, dependencies);
     if (
-      !selected.rebound &&
-      action.manifestId === intakeAutomationId &&
-      action.expected.status === 'ACTIVE'
-    ) {
-      const verified = await preflightCodexIntake(pluginData, {
-        ...dependencies.intake,
-
-        codexHome: selected.codexHome,
-        inspectBinding: dependencies.inspectBinding,
-      });
-      const fresh = await snapshot(pluginData, dependencies);
-      if (
-        verified.manifestDigest !== selected.loaded.digest ||
-        fresh.loaded.digest !== selected.loaded.digest ||
-        fresh.scope !== selected.scope
-      )
+      live.scope !== selected.scope ||
+      live.loaded.digest !== selected.loaded.digest ||
+      live.ledger.pending
+    )
+      throw new CodexAutomationError('automation-plan-stale-or-blocked');
+    if (jobs.some((job) => automationThreadSelection(job, 'codex'))) {
+      const checked = await plan(live, inputs);
+      if (checked.result.status !== 'requires-native-app-sync' || checked.result.digest !== digest)
         throw new CodexAutomationError('automation-plan-stale-or-blocked');
     }
     const ledger: Ledger = {
