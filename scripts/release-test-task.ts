@@ -360,6 +360,45 @@ export function id(manifest: AgentManifest): string {return manifest.agent.id;}
     assert.ok(width >= 16, 'plugin icon must remain usable at 16 px');
   });
 
+  await check('resolve only the configured memory binding without a host SDK', async () => {
+    const home = join(temporaryRoot, 'memory-home');
+    await mkdir(home);
+    const config = join(home, 'openclaw.json');
+    await writeFile(
+      config,
+      JSON.stringify({ agents: { entries: { example: { workspace: home } } } }),
+    );
+    await writeFile(
+      join(home, 'agent.yaml'),
+      [
+        'schema-version: 1',
+        'agent: { id: example }',
+        'memory: { search: { provider: openai, api-key: EMBEDDINGS_KEY } }',
+        'environment: { set: { EMBEDDINGS_KEY: synthetic-value, OTHER: unrelated } }',
+      ].join('\n'),
+    );
+    const allowed = 'agents/example/environment/EMBEDDINGS_KEY';
+    const denied = 'agents/example/environment/OTHER';
+    const { stdout } = await run(
+      process.execPath,
+      [join(packageRoot, 'memory-secret-provider-entry.js')],
+      {
+        cwd: home,
+        env: { HOME: home, OPENCLAW_STATE_DIR: home, OPENCLAW_CONFIG_PATH: config },
+        input: JSON.stringify({
+          protocolVersion: 1,
+          provider: 'agent-system-environment',
+          ids: [allowed, denied],
+        }),
+      },
+    );
+    assert.deepEqual(JSON.parse(stdout), {
+      protocolVersion: 1,
+      values: { [allowed]: 'synthetic-value' },
+      errors: { [denied]: { code: 'NOT_FOUND' } },
+    });
+  });
+
   await check('ship the built Agent System plugin entry', async () => {
     const [localEntry, packedEntry] = await Promise.all([
       readFile(join(process.cwd(), 'dist', 'index.js')),
