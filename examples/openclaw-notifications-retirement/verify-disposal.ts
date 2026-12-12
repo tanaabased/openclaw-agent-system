@@ -20,6 +20,9 @@ async function main() {
                   json_extract(data, '$.retirement.code') AS code,
                   json_extract(data, '$.nativeInactive') AS nativeInactive,
                   json_extract(data, '$.retirement.archivedAt') AS archivedAt,
+                  EXISTS (SELECT 1 FROM json_each(data, '$.retirement.childArchiveRequests') AS child
+                           WHERE json_type(child.value, '$.at') = 'integer'
+                             AND json_extract(child.value, '$.code') IS NULL) AS helperRequested,
                   json_extract(data, '$.retirement.worktreeRemovalAttemptedAt') AS removalAttemptedAt,
                   json_extract(data, '$.retirement.worktreeRemovalCode') AS removalCode,
                   json_extract(data, '$.retirement.worktreeRemovedAt') AS worktreeRemovedAt
@@ -31,7 +34,13 @@ async function main() {
         retained &&
         retained.code === null &&
         retained.nativeInactive === 1 &&
-        typeof retained.archivedAt === 'number' &&
+        // A pass can stop between helper and parent archival. A request permits only
+        // the existing follow-up observation, never a successful disposal verdict.
+        (typeof retained.archivedAt === 'number' ||
+          (retained.helperRequested === 1 &&
+            retained.archivedAt === null &&
+            retained.removalAttemptedAt === null &&
+            retained.worktreeRemovedAt === null)) &&
         retained.removalCode === null &&
         (typeof retained.worktreeRemovedAt === 'number' ||
           (retained.worktreeRemovedAt === null && retained.removalAttemptedAt === null)) &&

@@ -2,6 +2,8 @@ import { GatewayClientRequestError } from '@openclaw/gateway-client';
 import assert from 'node:assert/strict';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import DiscoveryBudget from '../agent/discovery-budget.ts';
+import reconcileOpenClawLifecycle from '../agent/tasks/dispatch/openclaw-assignment-lifecycle.ts';
 import OpenClawDispatch from '../agent/tasks/dispatch/openclaw-dispatch.ts';
 import GitWorktreeConflict from '../tools/git/worktree-conflict.ts';
 import { baseline } from './github-intake-fixture.ts';
@@ -1484,6 +1486,7 @@ describe('agent/openclaw task-retirement', () => {
 
   for (const helperState of [
     'listed',
+    'interrupted',
     'checkpointed',
     'omitted',
     'dashboard',
@@ -1546,13 +1549,40 @@ describe('agent/openclaw task-retirement', () => {
         fixtureState.coordinator,
         { action: 'next' },
       );
-      fixtureState.service.dependencies.now = () => baseline + 24 * 60 * 60_000;
+      const deadline = baseline + 24 * 60 * 60_000;
+      fixtureState.service.dependencies.now = () => deadline;
+      if (helperState === 'interrupted') {
+        await reconcileOpenClawLifecycle({
+          service: fixtureState.service,
+          manifest: fixtureState.manifest,
+          workspace: fixtureState.root,
+          authority: {},
+          budget: new DiscoveryBudget(20000, undefined, () =>
+            helper.archived || nested.archived ? 20000 : 0,
+          ),
+        });
+        const partial = await fixtureState.record();
+        assert.equal(partial.retirement?.code, undefined);
+        assert.equal(removals, 0);
+        assert.equal(partial.nativeInactive, true);
+        assert.equal(partial.retirement?.archivedAt, undefined);
+        assert.equal(Object.keys(partial.retirement?.childArchiveRequests ?? {}).length, 1);
+        fixtureState.service.dependencies.now = () => deadline + 60000;
+      }
       await fixtureState.service.run(
         fixtureState.manifest,
         fixtureState.root,
         { ...fixtureState.coordinator, runId: 'cleanup' },
         { action: 'next' },
       );
+      if (helperState === 'interrupted') {
+        assert.equal(
+          fixtureState.calls.filter(
+            ({ method, params }) => method === 'sessions.patch' && params.archived,
+          ).length,
+          3,
+        );
+      }
       if (helperState === 'active' || helperState === 'queued') {
         assert.equal(typeof (await fixtureState.record()).retirement?.retiredAt, 'number');
         assert.equal(removals, 0);
