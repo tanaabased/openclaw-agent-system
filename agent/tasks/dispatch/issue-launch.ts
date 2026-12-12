@@ -17,8 +17,11 @@ import { automationHash } from '../../automation-hash.ts';
 import { githubOrigin } from './codex-dispatch-project.ts';
 import dispatchContext from './dispatch-context.ts';
 import { issueKey } from './dispatch-pending.ts';
-import type DispatchStore from './dispatch-state.ts';
-import type { SharedDispatchRecord } from './dispatch-state.ts';
+import {
+  dispatchOwner,
+  type default as DispatchStore,
+  type SharedDispatchRecord,
+} from './dispatch-state.ts';
 import { assertDispatchStorage } from './dispatch-storage.ts';
 import initialModelRouting from '../../models/initial-model-routing.ts';
 import { issueChatTitleGuidance } from './issue-chat-title.ts';
@@ -159,7 +162,8 @@ export default async function issueLaunch<
     for (const branch of [adopted.branch, adopted.base])
       await context.git(context.binding.workspace, ['check-ref-format', `refs/heads/${branch}`]);
   await context.assertCurrent();
-  const admitted = await journal.exclusive(
+  const admitted = await journal.scoped(
+    { resource: 'launch:' + item.nodeId },
     async (state, save) => {
       const manual: OperatorIssue = {
         version: 1,
@@ -278,7 +282,7 @@ export default async function issueLaunch<
               entry.threadId === context.binding.session ||
               (pullRequest && entry.delivery?.pullRequest?.pullRequestNodeId === item.nodeId),
           );
-        const expected = automationHash(related(state.records));
+        const expected = automationHash(related(state.records).map(dispatchOwner));
         const existing = {
           status: 'existing' as const,
           id: record.id,
@@ -295,7 +299,7 @@ export default async function issueLaunch<
           const fresh = await journal.read();
           if (
             fresh.resetGeneration !== state.resetGeneration ||
-            automationHash(related(fresh.records)) !== expected
+            automationHash(related(fresh.records).map(dispatchOwner)) !== expected
           )
             throw new Error('launch-owner-changed');
           return existing;
@@ -404,8 +408,6 @@ export default async function issueLaunch<
           issueChatTitleGuidance,
       };
     },
-    true,
-    'issue-launch',
   );
   return typeof admitted === 'function' ? admitted() : admitted;
 }

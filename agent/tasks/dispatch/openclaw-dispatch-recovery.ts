@@ -1,3 +1,4 @@
+import { dispatchOwner } from './dispatch-state.ts';
 import IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
@@ -133,11 +134,26 @@ export default async function recoverOpenClawTask(options: {
           },
         });
       };
+      const related = (s: OpenClawDispatchState, key?: string) =>
+        s.records
+          .filter((r) => r.issueKey === key)
+          .map((r) => [dispatchOwner(r), r.delivery, r.nativeTurns, r.work]);
       if (input.apply || input.digest !== undefined)
-        return current.journal.exclusive(recover, true, 'assignment-recovery');
+        return current.journal.scoped(
+          {
+            resource: 'task:' + input.id,
+            signal: authority.signal,
+            reconcile: (before, _proposed, latest) => {
+              const key = before.records.find((r) => r.id === input.id)?.issueKey;
+              if (!key || !isDeepStrictEqual(related(before, key), related(latest, key)))
+                throw new Error('dispatch-recovery-stale');
+            },
+          },
+          recover,
+        );
       return current.journal.transaction(async (state) => {
         const key = state.records.find((r) => r.id === input.id)?.issueKey;
-        const owners = (s: OpenClawDispatchState) => s.records.filter((r) => r.issueKey === key);
+        const owners = (s: OpenClawDispatchState) => related(s, key);
         const before = structuredClone(owners(state));
         const preview = await recover(state, async () => {
           throw new Error('dispatch-recovery-stale');

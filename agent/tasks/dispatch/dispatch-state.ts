@@ -1043,7 +1043,17 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     input: { selection?: unknown; cancel?: string },
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    const locked = () => this.exclusive(run, true, 'issue-pickup-run');
+    const locked = () =>
+      this.scoped(
+        {
+          resource: 'pickup',
+          reconcile: (before, _proposed, current) => {
+            if (!isDeepStrictEqual(before.issuePickup, current.issuePickup))
+              throw snapshotGuard('pickup-occurrence-changed');
+          },
+        },
+        run,
+      );
     if (input.selection !== undefined || input.cancel !== undefined) return locked();
     return this.transaction(
       (state, save, signal) =>

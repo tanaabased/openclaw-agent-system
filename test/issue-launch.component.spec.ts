@@ -209,17 +209,10 @@ describe('agent/issue-launch', () => {
       const other = { ...fixture.item, number: 4, nodeId: 'I_other', databaseId: 44 };
       const reached = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      const enteredB = Promise.withResolvers<void>();
       const original = fixture.client.getItem;
       fixture.client.getItem = async (...args) => {
         if (args[2] !== 4) return original(...args);
         return other;
-      };
-      const originalExclusive = journal.exclusive.bind(journal);
-      let admissions = 0;
-      journal.exclusive = (...args) => {
-        if (++admissions === 2) enteredB.resolve();
-        return originalExclusive(...args);
       };
       const writes: number[] = [];
       fixture.client.assignProjectIssue = async (_owner, _repo, number) => {
@@ -234,16 +227,13 @@ describe('agent/issue-launch', () => {
       await reached.promise;
       const b = launch('owner/repo#4');
       try {
-        await enteredB.promise;
-        // B reached the same admission boundary. Whether it waits is a performance
-        // property; the contract is that A's lost response never repeats its write.
+        assert.equal((await b).status, 'routing-required');
       } finally {
         release.resolve();
         await Promise.allSettled([a, b]);
       }
       const first = await a;
       assert.ok('id' in first);
-      assert.equal((await b).status, 'routing-required');
       const retry = await launch();
       assert.ok('id' in retry && retry.id === first.id);
       assert.deepEqual(writes, [3, 4]);

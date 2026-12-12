@@ -769,12 +769,19 @@ export default async function reconcileOpenClawLifecycle(input: {
             throw error;
           };
         }
-        if (input.reviewOwner && admission && !expected.retirement && !expected.cleanupPending) {
-          // Normal review polls only record when we checked and the session's activity.
+        if (
+          admission &&
+          !expected.retirement &&
+          !expected.cleanupPending &&
+          !expected.feedbackReactivation &&
+          !expected.assignmentObservation &&
+          !copy.assignmentObservation
+        ) {
+          // Routine polls only record when we checked and the session's activity.
           // Closure or archive still needs the locked retirement path and its custody checks.
           let routine = false;
           try {
-            if (!apply(copy)) {
+            if (!apply(copy) && !copy.assignmentObservation) {
               const native = await service.dependencies.credential.use(authority, (request) =>
                 observe(request, copy, false),
               );
@@ -801,6 +808,7 @@ export default async function reconcileOpenClawLifecycle(input: {
                   })
                 )
                   return;
+                if (!unchanged && !input.reviewOwner) return;
                 if (!record || !unchanged)
                   throw new DispatchSnapshotConflict(
                     { records: [expected] },
