@@ -801,6 +801,66 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       if (!this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
     return state;
   }
+  async ownedReview<T>(
+    threadId: string,
+    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+    signal = new AbortController().signal,
+    unbound?: () => Promise<T>,
+  ) {
+    signal.throwIfAborted();
+    const state = await this.readOwnerSnapshot({ threadId });
+    const [record] = state.records;
+    if (!record && unbound) return unbound();
+    if (
+      !record?.reviewAdmission ||
+      state.records.length !== 1 ||
+      record.reset ||
+      record.retirement ||
+      record.supersededBy
+    )
+      throw new Error('review-native-owner-required');
+    let expected = structuredClone(record);
+    const { agentStorage, storageScope } = this.contract.persistence;
+    return run(
+      state,
+      async () => {
+        signal.throwIfAborted();
+        await this.assertManagement();
+        await agentStorage.updateTasks(
+          storageScope,
+          this.scope,
+          [expected.id],
+          (_id, row) => {
+            signal.throwIfAborted();
+            const live = row as R | undefined;
+            if (
+              !live ||
+              !this.validRecord(live) ||
+              !isDeepStrictEqual(dispatchOwner(live), dispatchOwner(expected))
+            )
+              throw new DispatchSnapshotConflict(
+                { records: [expected] },
+                { records: live ? [live] : [] },
+                expected.id,
+              );
+            for (const field of [
+              'reviewPublication',
+              'reviewObservation',
+              'reviewRecoveryObservation',
+            ] as const) {
+              if (record[field] === undefined) delete live[field];
+              else Object.assign(live, { [field]: structuredClone(record[field]) });
+            }
+            if (!this.validRecord(live)) throw new Error('dispatch-task-record-invalid');
+          },
+          { generation: state.resetGeneration, threadId },
+        );
+        expected = structuredClone(record);
+      },
+      signal,
+    );
+  }
+
   async readIssueOwners(id: string) {
     await this.assertManagement();
     const { agentStorage, storageScope } = this.contract.persistence;

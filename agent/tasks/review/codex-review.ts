@@ -299,7 +299,14 @@ export default async function codexReview(
     }
     let observeRetiredReviews: (() => Promise<void>) | undefined;
     const checks = codexCommit(policy.maxConcurrentItems, undefined, 'review');
-    const result = await journal.transaction(async (state, save, signal) => {
+    const ownership = !input.target && ['publish', 'reconcile'].includes(input.operation);
+    const execute = <T>(
+      run: (state: DispatchState, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+    ) =>
+      ownership
+        ? journal.ownedReview(caller, run, undefined, () => journal.transaction(run, checks))
+        : journal.transaction(run, checks);
+    const result = await execute(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
         ? state.records.filter(
@@ -878,7 +885,7 @@ export default async function codexReview(
           : {}),
         ...(obstacles.length ? { obstacles } : {}),
       };
-    }, checks);
+    });
     // Receipt housekeeping must not hide a handoff the action already prepared.
     if (observeRetiredReviews) {
       try {

@@ -1866,7 +1866,7 @@ class SqliteAgentStore extends SqliteDatabase {
     journalScope: string,
     ids: string[],
     change: (id: string, record: DispatchEnvelope['records'][number] | undefined) => void,
-    expected?: { generation?: string },
+    expected?: { generation?: string; threadId?: string },
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -1883,6 +1883,21 @@ class SqliteAgentStore extends SqliteDatabase {
           const header = readHeader(tx, scope);
           if (expected && (header?.resetGeneration ?? 'initial') !== expected.generation)
             throw new Error('notification-reset-stale-operation');
+          if (expected?.threadId) {
+            const owners = tx
+              .select({ id: dispatchRecords.id })
+              .from(dispatchRecords)
+              .where(
+                and(
+                  eq(dispatchRecords.scope, scope),
+                  eq(dispatchRecords.threadId, expected.threadId),
+                ),
+              )
+              .limit(2)
+              .all();
+            if (owners.length !== 1 || owners[0]!.id !== ids[0])
+              throw new Error('review-owner-changed');
+          }
           let changed = false;
           for (const id of new Set(ids)) {
             const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));

@@ -1109,13 +1109,7 @@ export default async function openClawReview(
         throw new Error('review-owner-changed');
       return result;
     }
-    return journal.transaction((state, save, signal) => run(state, save, signal), {
-      signal: authority.signal,
-      reconcile: (before, _proposed, latest) => {
-        if (!isDeepStrictEqual(owners(before), owners(latest)))
-          throw new DispatchSnapshotConflict(before, latest);
-      },
-    });
+    return journal.ownedReview(caller.sessionKey, run, authority.signal);
   }
   return journal.transaction((state, save, signal) => run(state, save, signal, true), {
     signal: authority.signal,
