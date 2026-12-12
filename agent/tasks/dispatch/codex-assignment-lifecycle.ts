@@ -157,269 +157,283 @@ export default async function reconcileCodexLifecycle(
       current.workspace,
       new AbortController().signal,
     );
-    return await store.exclusive(
-      async (state, save, signal) => {
-        if (snapshot.resetGeneration !== state.resetGeneration)
-          throw new Error('notification-reset-stale-operation');
-        const target = manual && state.records.find((record) => record.id === manual.id);
-        if (manual && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
-          throw new Error('dispatch-retire-target-mismatch');
-        let prepared:
-          | {
-              id: string;
-              request: RetirementArchiveRequest;
-            }
-          | undefined;
-        let needsInventory = false;
-        await reconcileAssignmentLifecycle({
-          configuration,
-          configurationDiagnostic: codexCleanupConfigurationDiagnostic,
-          readConfiguration,
-          records: state.records,
-          admitted: admitted.records,
-          policy: current.policy!,
-          client,
-          targetId: manual?.id,
-          now,
-          save,
-          prepare: async (record, intake) => {
-            await retirementConsumption(
-              current.store,
-              intake,
-              record.id,
-              now,
-              record.retirement?.operatorRequest?.at ?? record.retirement?.at ?? now,
-            );
-            store.retainRetirementEffects(state, retirementEffects(record, intake));
-            pendingRetirement(record);
-            await save();
-          },
-          dispose: async (record, intake) => {
-            if (record.threadId)
-              await retirementLocalData({
-                sessionStorage: current.sessionStorage,
-                binding: {
-                  runtime: 'codex',
-                  agentId: current.agentId,
-                  workspace: current.workspace,
-                  namespace: current.codexHome,
-                  session: record.threadId,
-                  incarnation: record.threadId,
-                },
-                intake,
-                retain: async (effects) => {
-                  store.retainRetirementEffects(state, effects);
-                  await save();
-                },
-              });
-            await store.dispose(state, record);
-          },
-          fresh: async () => {
-            if (manual && (await native.operatorInput(caller)).turnId !== occurrence.id)
-              throw new Error('dispatch-native-caller-changed');
-            const selected = await selectCodexTaskContext(pluginData, deps);
-            const live = retainedIntakePolicy(selected.manifest, admitted, 'codex');
-            current.policy!.policy = live.policy;
-            current.policy!.policy.issueAssignment!.allowed =
-              selected.manifest.github?.notifications?.issueAssignment?.allowed ?? [];
-            const verified = manualTarget
-              ? { sourceThreadId: manualTarget.sourceThreadId }
-              : await (deps.activation ?? inspectCodexDispatchActivation)(
-                  pluginData,
-                  current.automationBinding,
-                  false,
-                  true,
-                );
-            if (
-              selected.store.location.scope !== current.store.location.scope ||
-              verified.sourceThreadId !== activation.sourceThreadId
-            )
-              throw new Error('retirement-workflow-changed');
-          },
-          pendingStartup: (record) =>
-            !record.manualIssue && !record.threadId && !record.effective && !record.worktree,
-          observe: async (record) => {
-            if (!record.request) return undefined;
-            const threadId = record.threadId ?? record.receiptThreadId;
-            if (!threadId) throw new Error('retirement-native-creation-unresolved');
-            const found = await native.find({
-              sourceThreadId: record.sourceThreadId,
-              prompt: record.request.prompt,
-              createdAfter: record.createdAt,
-              threadId,
-              observationOnly: true,
-            });
-            if (!found) throw new Error('retirement-native-observation-unavailable');
-            if (record.worktree && !found.archived && found.cwd !== record.worktree) {
-              if (
-                record.retirement?.reason !== 'issue-closed' ||
-                record.retirement.archiveAttempt ||
-                !record.project
-              )
-                throw new Error('retirement-worktree-identity-changed');
-              const intake = dispatchAdmission(record, admitted.records);
-              if (!intake) throw new Error('retirement-native-resource-unresolved');
-              // native handoff may replace the checkout without replacing this task's identity.
-              record.worktree = await verifyDispatchWorktree(
-                record.project,
-                found.cwd,
-                intake.repository.owner.login + '/' + intake.repository.name,
-                deps.git,
-                'handoff',
-              );
-              await save();
-            }
-            if (record.retirement?.archiveAttempt && !found.archived) {
-              const reader =
-                deps.retirementNative ??
-                (connection ? codexRetirementNative(connection.request) : undefined);
-              if (
-                reader &&
-                (await reader.archiveOutcome(
-                  record.retirement.archiveAttempt.sourceThreadId ?? record.sourceThreadId,
-                  threadId,
-                  record.retirement.archiveAttempt,
-                  (record.retirement.archiveAttempt.sourceThreadId ?? record.sourceThreadId) ===
-                    caller
-                    ? occurrence.id
-                    : undefined,
-                )) === 'unsubmitted'
-              ) {
-                delete record.retirement.archiveAttempt;
-                await save();
+    const reconcile = (id: string) =>
+      store.exclusive(
+        async (state, save, signal) => {
+          if (snapshot.resetGeneration !== state.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          if (
+            !manual &&
+            !lifecycleCandidates({ records: state.records, now }).some((record) => record.id === id)
+          )
+            return;
+          const target = manual && state.records.find((record) => record.id === manual.id);
+          if (manual && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
+            throw new Error('dispatch-retire-target-mismatch');
+          let prepared:
+            | {
+                id: string;
+                request: RetirementArchiveRequest;
               }
-            }
-            return {
-              archived: found.archived === true,
-              idle:
-                threadId !== caller &&
-                Boolean(found.turnEnded && ['idle', 'notLoaded'].includes(found.status)),
-              activityId: found.turnId,
-            };
-          },
-          reactivate: async (record, intake) => {
-            if ('origin' in intake) return false;
-            const pr = taskPullRequest(record);
-            return reactivateAssignmentFeedback({
-              record,
-              intake,
-              policy: current.policy!,
-              client,
-              now,
-              save,
-              budget: feedbackBudget,
-              comments: async () =>
-                (await (deps.feedbackConnect ?? connectCodexFeedback)(current.workspace, signal))
-                  .comments,
-              announcement: record.announcement,
-              ownReplies: async () => {
-                const provider = await (deps.feedbackConnect ?? connectCodexFeedback)(
-                  current.workspace,
-                  signal,
-                );
-                return replyOwnPublications({
+            | undefined;
+          let needsInventory = false;
+          await reconcileAssignmentLifecycle({
+            configuration,
+            configurationDiagnostic: codexCleanupConfigurationDiagnostic,
+            readConfiguration,
+            records: state.records,
+            admitted: admitted.records,
+            policy: current.policy!,
+            client,
+            targetId: id,
+            now,
+            save,
+            prepare: async (record, intake) => {
+              await retirementConsumption(
+                current.store,
+                intake,
+                record.id,
+                now,
+                record.retirement?.operatorRequest?.at ?? record.retirement?.at ?? now,
+              );
+              store.retainRetirementEffects(state, retirementEffects(record, intake));
+              pendingRetirement(record);
+              await save();
+            },
+            dispose: async (record, intake) => {
+              if (record.threadId)
+                await retirementLocalData({
                   sessionStorage: current.sessionStorage,
                   binding: {
                     runtime: 'codex',
                     agentId: current.agentId,
                     workspace: current.workspace,
                     namespace: current.codexHome,
-                    session: record.threadId!,
-                    incarnation: record.threadId!,
+                    session: record.threadId,
+                    incarnation: record.threadId,
                   },
-                  client: provider.comments,
-                  replies: provider.replies,
+                  intake,
+                  retain: async (effects) => {
+                    store.retainRetirementEffects(state, effects);
+                    await save();
+                  },
                 });
-              },
-              pullRequest: pr
-                ? { number: pr.pullRequestNumber, nodeId: pr.pullRequestNodeId }
-                : undefined,
-            });
-          },
-          cleanup: async (record, intake, fresh, shared, observed, issueClosed) => {
-            if (!record.request && !record.worktree)
-              return { archived: true, worktreeRemoved: true };
-            if (prepared) return { archived: false, worktreeRemoved: false };
-            if (!manual && state.run?.id === occurrence.id && state.run.actions >= 12)
-              return {
-                archived: false,
-                worktreeRemoved: false,
-                code: 'retirement-occurrence-budget-exhausted',
-              };
-            const result = await codexRetirementCleanup({
-              record,
-              shared,
-              codexHome: current.codexHome,
-              repository: intake.repository.owner.login + '/' + intake.repository.name,
-              archived: observed?.archived === true,
-              issueClosed,
-              inventory,
-              now,
-              turnId: occurrence.id,
-              sourceThreadId: caller,
-              native:
-                deps.retirementNative ??
-                codexRetirementNative(async (method, params) => {
-                  if (!connection) throw new Error('retirement-native-observation-unavailable');
-                  return connection.request(method, params);
-                }),
-              git: deps.git,
-              fresh,
-              save,
-            });
-            if ('request' in result && result.request) {
-              if (!manual) {
-                if (state.run?.id !== occurrence.id)
-                  state.run = { ...(await native.occurrence(caller)), actions: 0 };
-                state.run.actions++;
+              await store.dispose(state, record);
+            },
+            fresh: async () => {
+              if (manual && (await native.operatorInput(caller)).turnId !== occurrence.id)
+                throw new Error('dispatch-native-caller-changed');
+              const selected = await selectCodexTaskContext(pluginData, deps);
+              const live = retainedIntakePolicy(selected.manifest, admitted, 'codex');
+              current.policy!.policy = live.policy;
+              current.policy!.policy.issueAssignment!.allowed =
+                selected.manifest.github?.notifications?.issueAssignment?.allowed ?? [];
+              const verified = manualTarget
+                ? { sourceThreadId: manualTarget.sourceThreadId }
+                : await (deps.activation ?? inspectCodexDispatchActivation)(
+                    pluginData,
+                    current.automationBinding,
+                    false,
+                    true,
+                  );
+              if (
+                selected.store.location.scope !== current.store.location.scope ||
+                verified.sourceThreadId !== activation.sourceThreadId
+              )
+                throw new Error('retirement-workflow-changed');
+            },
+            pendingStartup: (record) =>
+              !record.manualIssue && !record.threadId && !record.effective && !record.worktree,
+            observe: async (record) => {
+              if (!record.request) return undefined;
+              const threadId = record.threadId ?? record.receiptThreadId;
+              if (!threadId) throw new Error('retirement-native-creation-unresolved');
+              const found = await native.find({
+                sourceThreadId: record.sourceThreadId,
+                prompt: record.request.prompt,
+                createdAfter: record.createdAt,
+                threadId,
+                observationOnly: true,
+              });
+              if (!found) throw new Error('retirement-native-observation-unavailable');
+              if (record.worktree && !found.archived && found.cwd !== record.worktree) {
+                if (
+                  record.retirement?.reason !== 'issue-closed' ||
+                  record.retirement.archiveAttempt ||
+                  !record.project
+                )
+                  throw new Error('retirement-worktree-identity-changed');
+                const intake = dispatchAdmission(record, admitted.records);
+                if (!intake) throw new Error('retirement-native-resource-unresolved');
+                // native handoff may replace the checkout without replacing this task's identity.
+                record.worktree = await verifyDispatchWorktree(
+                  record.project,
+                  found.cwd,
+                  intake.repository.owner.login + '/' + intake.repository.name,
+                  deps.git,
+                  'handoff',
+                );
+                await save();
               }
-              prepared = { id: record.id, request: result.request };
-              await save();
-            }
-            if ('code' in result && result.code === 'retirement-native-inventory-required')
-              needsInventory = true;
-            return result;
-          },
-        });
-        if (prepared)
-          return {
-            status: 'retirement-prepared',
-            ...prepared,
-            nativeHandoff: codexNativeHandoff('set_thread_archived', prepared.request),
-          };
-        if (needsInventory)
-          return {
-            status: 'retirement-inventory-required',
-            ...(target ? { id: target.id, retirement: target.retirement } : {}),
-            instructions:
-              'Call native list_threads and pass its complete parsed JSON object as threads to the same retire preview/apply request (or dispatch next from intake). Do not archive a chat without a retirement-prepared request.',
-          };
-        if (target)
-          return {
-            ...(target.retirement?.retiredAt !== undefined && state.records.includes(target)
-              ? {
-                  cleanupPending: true,
-                  ...(target.worktree && !target.retirement.worktreeRemovedAt
-                    ? { message: 'Task retired; checkout retained' }
-                    : {}),
+              if (record.retirement?.archiveAttempt && !found.archived) {
+                const reader =
+                  deps.retirementNative ??
+                  (connection ? codexRetirementNative(connection.request) : undefined);
+                if (
+                  reader &&
+                  (await reader.archiveOutcome(
+                    record.retirement.archiveAttempt.sourceThreadId ?? record.sourceThreadId,
+                    threadId,
+                    record.retirement.archiveAttempt,
+                    (record.retirement.archiveAttempt.sourceThreadId ?? record.sourceThreadId) ===
+                      caller
+                      ? occurrence.id
+                      : undefined,
+                  )) === 'unsubmitted'
+                ) {
+                  delete record.retirement.archiveAttempt;
+                  await save();
                 }
-              : {}),
-            status:
-              target.retirement?.retiredAt !== undefined ||
-              !state.records.some((record) => record.id === target.id)
-                ? 'retired'
-                : target.retirement
-                  ? 'retirement-pending'
-                  : 'active',
-            id: target.id,
-            retirement: target.retirement,
-          };
-      },
-      true,
-      'assignment-lifecycle',
-      undefined,
-      manual?.id,
-    );
+              }
+              return {
+                archived: found.archived === true,
+                idle:
+                  threadId !== caller &&
+                  Boolean(found.turnEnded && ['idle', 'notLoaded'].includes(found.status)),
+                activityId: found.turnId,
+              };
+            },
+            reactivate: async (record, intake) => {
+              if ('origin' in intake) return false;
+              const pr = taskPullRequest(record);
+              return reactivateAssignmentFeedback({
+                record,
+                intake,
+                policy: current.policy!,
+                client,
+                now,
+                save,
+                budget: feedbackBudget,
+                comments: async () =>
+                  (await (deps.feedbackConnect ?? connectCodexFeedback)(current.workspace, signal))
+                    .comments,
+                announcement: record.announcement,
+                ownReplies: async () => {
+                  const provider = await (deps.feedbackConnect ?? connectCodexFeedback)(
+                    current.workspace,
+                    signal,
+                  );
+                  return replyOwnPublications({
+                    sessionStorage: current.sessionStorage,
+                    binding: {
+                      runtime: 'codex',
+                      agentId: current.agentId,
+                      workspace: current.workspace,
+                      namespace: current.codexHome,
+                      session: record.threadId!,
+                      incarnation: record.threadId!,
+                    },
+                    client: provider.comments,
+                    replies: provider.replies,
+                  });
+                },
+                pullRequest: pr
+                  ? { number: pr.pullRequestNumber, nodeId: pr.pullRequestNodeId }
+                  : undefined,
+              });
+            },
+            cleanup: async (record, intake, fresh, shared, observed, issueClosed) => {
+              if (!record.request && !record.worktree)
+                return { archived: true, worktreeRemoved: true };
+              if (prepared) return { archived: false, worktreeRemoved: false };
+              if (!manual && state.run?.id === occurrence.id && state.run.actions >= 12)
+                return {
+                  archived: false,
+                  worktreeRemoved: false,
+                  code: 'retirement-occurrence-budget-exhausted',
+                };
+              const result = await codexRetirementCleanup({
+                record,
+                shared,
+                codexHome: current.codexHome,
+                repository: intake.repository.owner.login + '/' + intake.repository.name,
+                archived: observed?.archived === true,
+                issueClosed,
+                inventory,
+                now,
+                turnId: occurrence.id,
+                sourceThreadId: caller,
+                native:
+                  deps.retirementNative ??
+                  codexRetirementNative(async (method, params) => {
+                    if (!connection) throw new Error('retirement-native-observation-unavailable');
+                    return connection.request(method, params);
+                  }),
+                git: deps.git,
+                fresh,
+                save,
+              });
+              if ('request' in result && result.request) {
+                if (!manual) {
+                  if (state.run?.id !== occurrence.id)
+                    state.run = { ...(await native.occurrence(caller)), actions: 0 };
+                  state.run.actions++;
+                }
+                prepared = { id: record.id, request: result.request };
+                await save();
+              }
+              if ('code' in result && result.code === 'retirement-native-inventory-required')
+                needsInventory = true;
+              return result;
+            },
+          });
+          if (prepared)
+            return {
+              status: 'retirement-prepared',
+              ...prepared,
+              nativeHandoff: codexNativeHandoff('set_thread_archived', prepared.request),
+            };
+          if (needsInventory)
+            return {
+              status: 'retirement-inventory-required',
+              ...(target ? { id: target.id, retirement: target.retirement } : {}),
+              instructions:
+                'Call native list_threads and pass its complete parsed JSON object as threads to the same retire preview/apply request (or dispatch next from intake). Do not archive a chat without a retirement-prepared request.',
+            };
+          if (target)
+            return {
+              ...(target.retirement?.retiredAt !== undefined && state.records.includes(target)
+                ? {
+                    cleanupPending: true,
+                    ...(target.worktree && !target.retirement.worktreeRemovedAt
+                      ? { message: 'Task retired; checkout retained' }
+                      : {}),
+                  }
+                : {}),
+              status:
+                target.retirement?.retiredAt !== undefined ||
+                !state.records.some((record) => record.id === target.id)
+                  ? 'retired'
+                  : target.retirement
+                    ? 'retirement-pending'
+                    : 'active',
+              id: target.id,
+              retirement: target.retirement,
+            };
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        id,
+      );
+    if (manual) return await reconcile(manual.id);
+    let inventoryRequest;
+    for (const { id } of lifecycleCandidates({ records: snapshot.records, now })) {
+      const result = await reconcile(id);
+      if (result?.status === 'retirement-prepared') return result;
+      if (result?.status === 'retirement-inventory-required') inventoryRequest = result;
+    }
+    return inventoryRequest;
   } finally {
     await connection?.close();
   }

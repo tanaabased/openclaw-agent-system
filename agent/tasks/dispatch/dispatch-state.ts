@@ -1,3 +1,4 @@
+import { assertWorkflowIdle } from '../../storage/workflow-lock.ts';
 import type { BoundStorage } from '../../storage/storage-lifecycle.ts';
 import { DispatchSnapshotConflict } from './dispatch-snapshot-conflict.ts';
 import dispatchOwnershipSchema from './dispatch-ownership-schema.ts';
@@ -1305,7 +1306,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       },
     );
   }
-  private reviewLock(id: string) {
+  private taskEffectLock(id: string) {
     const { agentStorage, storageScope } = this.contract.persistence;
     return agentStorage.workflowLockPath(
       'dispatch',
@@ -1323,7 +1324,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     submit: () => Promise<T>,
   ) {
     return withDispatchLock(
-      this.reviewLock(id),
+      this.taskEffectLock(id),
       this.contract.runtime,
       'review-dispatch',
       true,
@@ -1354,21 +1355,31 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     signal?: AbortSignal,
     lifecycleTargetId?: string,
   ): Promise<T> {
+    const targetId = operation === 'assignment-lifecycle' ? lifecycleTargetId : undefined;
+    const { agentStorage, lockPath } = this.contract.persistence;
     return withDispatchLock(
-      this.contract.persistence.lockPath,
+      targetId ? this.taskEffectLock(targetId) : lockPath,
       this.contract.runtime,
       operation,
       waitForLock,
       signal,
-      (guard) =>
-        this.transaction(
+      async (guard) => {
+        // Reset owns the reset lease before inspecting task leases. Lifecycle
+        // owns the task lease before checking reset, so neither can miss the other.
+        if (targetId)
+          await assertWorkflowIdle(agentStorage.workflowLockPath('notification-reset', this.scope));
+        return this.transaction(
           async (state, save) => {
             for (const record of state.records) {
-              if (lifecycleTargetId && lifecycleTargetId !== record.id) continue;
+              if (targetId) break;
+              if (operation === 'notification-reset-fence') {
+                await assertWorkflowIdle(this.taskEffectLock(record.id));
+                continue;
+              }
               const publication = record.reviewPublication;
               if (!publication?.attempted || publication.receipt || publication.rejected) continue;
               await withDispatchLock(
-                this.reviewLock(record.id),
+                this.taskEffectLock(record.id),
                 this.contract.runtime,
                 operation,
                 waitForLock,
@@ -1423,7 +1434,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
               }
             },
           },
-        ),
+        );
+      },
     );
   }
   async reset(generation: string): Promise<void> {

@@ -209,7 +209,10 @@ export default async function runCodexNotificationReset(
     };
   };
   const participant = (pickup: boolean): NotificationResetAdapter => ({
-    fence: (run) => current.store.exclusive(() => journal.exclusive(() => run(), true)),
+    fence: (run) =>
+      current.store.exclusive(() =>
+        journal.exclusive(() => run(), true, 'notification-reset-fence'),
+      ),
     snapshot: async () => {
       const records = (await journal.read()).records;
       const state =

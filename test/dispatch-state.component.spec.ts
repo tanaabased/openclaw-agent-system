@@ -1,3 +1,4 @@
+import NotificationResetStore from '../agent/notification-reset-state.ts';
 import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
 import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import { seedDispatchRows, readDispatchRows } from './dispatch-record-fixture.ts';
@@ -307,6 +308,53 @@ describe('agent/shared dispatch state', () => {
     assert.equal(latest.records[0]!.lifecycleCheckedAt, 1);
     assert.equal(latest.records[0]!.context, 'changed');
   });
+
+  for (const runtime of ['openclaw', 'codex'] as const)
+    it(`isolates ${runtime} lifecycle leases while fencing reset and competing retirement`, async () => {
+      const store = runtime === 'codex' ? codexStore(scope) : openclawStore(scope);
+      const first = pending();
+      const second = pending('c'.repeat(64));
+      await seedState(store, { ...(await store.read()), records: [first, second] });
+      await store.exclusive(
+        async (state, save) => {
+          await store.exclusive(
+            async (other, commit) => {
+              other.records[1]!.lifecycleCheckedAt = 20;
+              await commit();
+            },
+            false,
+            'assignment-lifecycle',
+            undefined,
+            second.id,
+          );
+          await assert.rejects(
+            store.exclusive(async () => {}, false, 'assignment-lifecycle', undefined, first.id),
+            { code: 'private-state-file-lock-busy' },
+          );
+          await assert.rejects(
+            store.exclusive(async () => {}, false, 'notification-reset-fence'),
+            { code: 'private-state-file-lock-busy' },
+          );
+          state.records[0]!.lifecycleCheckedAt = 10;
+          await save();
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        first.id,
+      );
+      assert.deepEqual(
+        (await store.read()).records.map((r) => r.lifecycleCheckedAt),
+        [10, 20],
+      );
+      const reset = new NotificationResetStore(scope, store.contract.persistence.agentStorage);
+      await reset.exclusive(async () => {
+        await assert.rejects(
+          store.exclusive(async () => {}, false, 'assignment-lifecycle', undefined, second.id),
+          { code: 'private-state-file-lock-busy' },
+        );
+      });
+    });
 
   for (const operation of ['review', 'dispatch'] as const)
     it(`accepts matching idle observations when ${operation} commits last`, async () => {
