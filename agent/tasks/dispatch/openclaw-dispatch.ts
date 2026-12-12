@@ -750,8 +750,8 @@ export default class OpenClawDispatch {
       this.scope(manifest, workspace),
     );
     const retained =
-      'id' in input
-        ? (await current.journal.read()).records.find((record) => record.id === input.id)
+      'id' in input && input.id
+        ? (await current.journal.readOwnerSnapshot({ id: input.id })).records[0]
         : undefined;
     const sourceThreadId =
       (childAction || retained?.manualIssue ? retained?.sourceThreadId : undefined) ??
@@ -932,6 +932,13 @@ export default class OpenClawDispatch {
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {
       signal: authority.signal,
+      ...(childAction &&
+      'id' in input &&
+      !retained?.predecessorId &&
+      input.action !== 'delivery' &&
+      input.action !== 'feedback'
+        ? { taskId: input.id }
+        : {}),
       reconcile: preserveOpenClawProgress,
       validate: (before, after) => {
         const newlyReserved = after.records.some(

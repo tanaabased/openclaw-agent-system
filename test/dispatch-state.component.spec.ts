@@ -149,6 +149,27 @@ describe('agent/shared dispatch state', () => {
     assert.equal((await journal.read()).records[0]?.blocker, 'retry');
   });
 
+  it('commits local task progress while an unrelated record is unreadable', async () => {
+    const journal = openclawStore(scope);
+    await seedState(journal, {
+      ...(await journal.read()),
+      records: [pending(), pending('c'.repeat(64))],
+    });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id=?").run('c'.repeat(64));
+    await journal.transaction(
+      async (state, save) => {
+        state.records[0]!.blocker = 'owner-only';
+        await save();
+      },
+      { taskId: pending().id },
+    );
+    assert.equal(
+      (await journal.readOwnerSnapshot({ id: pending().id })).records[0]?.blocker,
+      'owner-only',
+    );
+  });
+
   it('records a failure without decoding a damaged sibling task', async () => {
     const journal = openclawStore(scope);
     await seedState(journal, {

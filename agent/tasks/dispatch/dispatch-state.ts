@@ -1079,6 +1079,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     options: {
       signal?: AbortSignal;
+      taskId?: string;
       reconcile?: (
         before: DispatchState<R>,
         proposed: DispatchState<R>,
@@ -1090,7 +1091,9 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     const signal = options.signal ?? new AbortController().signal;
     signal.throwIfAborted();
     await this.assertManagement();
-    const state = await this.read();
+    const state = options.taskId
+      ? await this.readOwnerSnapshot({ id: options.taskId })
+      : await this.read();
     signal.throwIfAborted();
     let before = structuredClone(state);
     return run(
@@ -1098,7 +1101,47 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       async () => {
         signal.throwIfAborted();
         await this.assertManagement();
-        const committed = await this.contract.persistence.checkpoint(this.scope, (stored) => {
+        const checkpoint = async (
+          change: (stored: unknown) => { state?: DispatchState<R>; result: DispatchState<R> },
+        ) => {
+          if (!options.taskId) return this.contract.persistence.checkpoint(this.scope, change);
+          const { agentStorage, storageScope } = this.contract.persistence;
+          let result: DispatchState<R> | undefined;
+          await agentStorage.updateTasks(
+            storageScope,
+            this.scope,
+            [options.taskId],
+            (id, value) => {
+              const live = value as R | undefined;
+              if (!live) throw new DispatchSnapshotConflict(before, { records: [] }, id);
+              const current = { ...before, records: [structuredClone(live)] };
+              const changed = change(current);
+              result = changed.result;
+              if (!changed.state) return;
+              const [next] = changed.state.records;
+              if (
+                !next ||
+                changed.state.records.length !== 1 ||
+                !isDeepStrictEqual(
+                  { ...changed.state, records: [] },
+                  { ...current, records: [] },
+                ) ||
+                next.id !== id ||
+                next.threadId !== live.threadId ||
+                next.issueKey !== live.issueKey ||
+                next.intakeId !== live.intakeId ||
+                !isDeepStrictEqual(next.request, live.request)
+              )
+                throw new Error('dispatch-task-isolation-required');
+              for (const key of Object.keys(live))
+                if (!Object.hasOwn(next, key)) delete live[key as keyof R];
+              Object.assign(live, next);
+            },
+            { generation: before.resetGeneration, threadId: before.records[0]?.threadId },
+          );
+          return result!;
+        };
+        const committed = await checkpoint((stored) => {
           const raw = normalizeDispatchPickup(stored);
           this.validateEnvelope(raw);
           const current = this.project(raw);
