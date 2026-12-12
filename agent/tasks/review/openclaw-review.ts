@@ -319,7 +319,13 @@ export default async function openClawReview(
       const check = (latest: OpenClawDispatchState) => {
         const live = latest.records.find((r) => r.id === record.id);
         const reset = latest.resetGeneration !== state.resetGeneration;
-        if (reset || !live || !isDeepStrictEqual(reviewOwner(live), reviewOwner(expected)))
+        // A retained input is only reconciled, never sent again. Its reviewer can
+        // publish concurrently without changing the owner of that exact input.
+        const owner =
+          stage === 'review-delivery' && expected.nativeTurns?.some((e) => e.role === 'review')
+            ? { ...expected, reviewPublication: live?.reviewPublication }
+            : expected;
+        if (reset || !live || !isDeepStrictEqual(reviewOwner(live), reviewOwner(owner)))
           throw new ReviewCheckpointConflict(
             reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
             'review-next',
@@ -345,8 +351,9 @@ export default async function openClawReview(
             latest,
             live,
             async () => {
-              latest.records[latest.records.findIndex((r) => r.id === live.id)] =
-                structuredClone(live);
+              // Keep the working record attached so commit refreshes it with
+              // concurrent publication changes before the next receipt save.
+              latest.records[latest.records.findIndex((r) => r.id === live.id)] = live;
               await commit();
               expected = structuredClone(live);
             },

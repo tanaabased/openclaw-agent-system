@@ -282,12 +282,53 @@ describe('openclaw independent review', () => {
     f.histories.get(reviewer)!.active = false;
     const pendingReceipts = f.inputReceipts;
     f.consumeSend = true;
+    // A fast reviewer can publish before chat.send returns to the coordinator.
+    f.afterSend = async () => {
+      await journal.transaction(async (state, save) => {
+        const live = state.records.find((r) => r.id === existing.id)!;
+        live.reviewPublication = {
+          head: feedbackPR.pullRequest.headSha,
+          draft: { event: 'APPROVE', body: 'Revision ready.', comments: [] },
+          attempted: true,
+          receipt: { databaseId: 85, nodeId: 'PRR_85' },
+        };
+        await save();
+      });
+    };
     const revision = await call('next');
+    f.afterSend = undefined;
+    assert.equal((await f.record(reviewer)).reviewPublication?.receipt?.databaseId, 85);
     assert.equal(revision.status, 'delivered');
     assert.equal('target' in revision && revision.target, 'https://github.com/owner/repo/pull/6');
     assert.equal((await f.record(reviewer)).reviewAdmission!.head, feedbackPR.pullRequest.headSha);
     pendingReceipts.splice(0);
+    // The reviewer publishes while the coordinator is confirming the original input.
+    const readItem = provider.getItem;
+    provider.getItem = async (...args) => {
+      if (args[2] === ciPR.number) {
+        provider.getItem = readItem;
+        await journal.transaction(async (state, save) => {
+          const live = state.records.find((r) => r.id !== existing.id && r.reviewAdmission)!;
+          live.reviewPublication = {
+            head: nextHead,
+            draft: { event: 'APPROVE', body: 'Ready.', comments: [] },
+            attempted: true,
+            receipt: { databaseId: 84, nodeId: 'PRR_84' },
+          };
+          await save();
+        });
+      }
+      return readItem(...args);
+    };
     assert.equal((await prepare(ciPR.number)).status, 'delivered');
+    const confirmed = (await journal.read()).records.find(
+      (r) => r.id !== existing.id && r.reviewAdmission,
+    )!;
+    assert.equal(confirmed.reviewPublication?.receipt?.databaseId, 84);
+    assert.equal(
+      confirmed.nativeTurns?.some((e) => e.role === 'review'),
+      false,
+    );
     assert.equal((await call('next')).status, 'unchanged');
     assert.equal(f.creates().length, 2);
     assert.equal(f.sends().length, 3);
