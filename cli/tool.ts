@@ -14,6 +14,11 @@ import readToolCommandStdin from '../api/read-command-stdin.ts';
 export interface RunAgentSystemToolOptions {
   invocationMode: 'operator' | 'managed' | 'contextual';
   manifestService: Pick<AgentManifestService, 'loadForCommandDirectory'>;
+  resolveOperatorCommand?(
+    cwd: string,
+    agentId?: string,
+    signal?: AbortSignal,
+  ): Promise<AgentCommandBinding | undefined>;
   resolveCommandContext?(
     environment: Readonly<NodeJS.ProcessEnv>,
     cwd: string,
@@ -88,6 +93,21 @@ export default async function runAgentSystemTool(
       throw new AgentSystemToolError(
         'invalid_arguments',
         'An active agent command binding may not select another agent.',
+      );
+    }
+    // A socket cannot preserve inherited terminal descriptors or interactive prompts.
+    if (
+      !binding &&
+      options.invocationMode !== 'managed' &&
+      !(
+        options.inheritStdio &&
+        (process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY)
+      )
+    ) {
+      binding = await options.resolveOperatorCommand?.(
+        options.workspaceDir,
+        options.agentId,
+        options.signal,
       );
     }
     const inheritStdio = options.inheritStdio && !binding;

@@ -53,6 +53,10 @@ openclaw-gateway start
 ## Testing
 
 ```bash
+# should retain the same declared tool identity with the gateway available
+cd "$TMPDIR/os execution/source"
+openclaw as tool declared-probe -- declared | grep -Fx declared-child-ready
+
 # should preserve path arguments stdin exit status and identity through a native shell
 openclaw agent \
   --agent os-execution \

@@ -59,6 +59,8 @@ type AuthorityManifestService = Pick<AgentManifestService, 'loadForAgentId'> &
   Partial<Pick<AgentManifestService, 'loadForCommandDirectory'>>;
 
 interface CapabilityLease {
+  operatorDirectory?: string;
+  operatorWorkspace?: string;
   agentId: string;
   expiresAt: number;
   setupMode?: 'check' | 'apply';
@@ -101,6 +103,8 @@ type AuthorityResponse =
   | { status: 'denied'; reason?: 'scope-rejected' | 'manifest-unavailable' };
 
 export interface AgentCommandBinding {
+  /** Set only by the server for an operator-issued single-command lease. */
+  operator?: true;
   admittedWorkingDirectories: readonly string[];
   agentId: string;
   workingDirectory: string;
@@ -367,7 +371,20 @@ export default class AgentCommandAuthority {
     if (socketPath) await unlink(socketPath).catch(() => undefined);
   }
 
+  issueOperator(agentId: string, directory: string, workspace: string): Record<string, string> {
+    return this.#issue(agentId, undefined, directory, workspace);
+  }
+
   issue(agentId: string, setupMode?: 'check' | 'apply'): Record<string, string> {
+    return this.#issue(agentId, setupMode);
+  }
+
+  #issue(
+    agentId: string,
+    setupMode?: 'check' | 'apply',
+    operatorDirectory?: string,
+    operatorWorkspace?: string,
+  ): Record<string, string> {
     const normalizedAgentId = agentId.trim();
     if (!this.#server || !this.#authorityId || !agentIdPattern.test(normalizedAgentId)) {
       return deniedAgentCommandEnvironment(this.#unavailableReason);
@@ -381,7 +398,11 @@ export default class AgentCommandAuthority {
     const capability = randomBytes(32).toString('base64url');
     this.#leases.set(capability, {
       agentId: normalizedAgentId,
-      expiresAt: this.#now() + this.#leaseLifetimeMs,
+      // An operator exchanges the lease immediately, unlike a long-lived shell.
+      expiresAt:
+        this.#now() + (operatorDirectory ? this.#socketTimeoutMs * 2 : this.#leaseLifetimeMs),
+      operatorDirectory,
+      operatorWorkspace,
       ...(setupMode === undefined ? {} : { setupMode }),
     });
     return {
@@ -554,6 +575,8 @@ export default class AgentCommandAuthority {
     } catch {
       parsed = undefined;
     }
+    const operator =
+      isRequest(parsed) && this.#leases.get(parsed.capability)?.operatorDirectory !== undefined;
     const response = isRequest(parsed)
       ? await this.#authorize(parsed)
       : ({ status: 'denied' } as const);
@@ -577,6 +600,7 @@ export default class AgentCommandAuthority {
         return this.#executeCommand!(
           parsed.command!,
           {
+            ...(operator ? { operator: true as const } : {}),
             agentId: response.agentId,
             workingDirectory: response.workingDirectory,
             admittedWorkingDirectories: response.admittedWorkingDirectories,
@@ -613,7 +637,19 @@ export default class AgentCommandAuthority {
     this.#prune();
     const lease = this.#leases.get(request.capability);
     if (!lease || lease.expiresAt <= this.#now()) return { status: 'denied' };
+    if (lease.operatorDirectory !== undefined) {
+      if (request.cwd !== lease.operatorDirectory) return { status: 'denied' };
+      // Consume before asynchronous admission so simultaneous requests cannot replay it.
+      if (request.command) this.#leases.delete(request.capability);
+    }
     const response = await this.#authorizeAgent(lease.agentId, request.cwd);
+    if (
+      lease.operatorDirectory !== undefined &&
+      (response.status !== 'allowed' ||
+        response.workingDirectory !== lease.operatorDirectory ||
+        response.admittedWorkingDirectories[0] !== lease.operatorWorkspace)
+    )
+      return { status: 'denied' };
     return response.status === 'allowed' && lease.setupMode
       ? { ...response, setupMode: lease.setupMode }
       : response;
