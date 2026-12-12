@@ -74,7 +74,7 @@ import { replyPublicationKey, replyPublicationReserved } from './reply-publicati
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import { and, or, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
@@ -474,8 +474,12 @@ type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof autom
 type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
+function byPosition(a: { position: number }, b: { position: number }) {
+  return a.position - b.position;
+}
+
 function readRegistrationRows(tx: Transaction, scope: string, selector?: string | { id: string }) {
-  return tx
+  const query = tx
     .select()
     .from(automationRegistrations)
     .where(
@@ -487,9 +491,10 @@ function readRegistrationRows(tx: Transaction, scope: string, selector?: string 
             ? eq(automationRegistrations.nativeId, selector)
             : eq(automationRegistrations.id, selector.id),
       ),
-    )
-    .orderBy(automationRegistrations.position)
-    .all();
+    );
+  return selector === undefined
+    ? query.orderBy(automationRegistrations.position).all()
+    : query.all().sort(byPosition);
 }
 
 function readScheduleHeader(tx: Transaction, scope: string) {
@@ -680,6 +685,28 @@ function checkDispatchBudget(
     false,
   );
   if (code) throw Object.assign(new Error(code), { code });
+}
+
+// ORDER BY position can turn a selective lookup into a scan of the whole scope.
+// Probe each key in the same transaction, then order the distinct matches.
+function dispatchMatches(
+  tx: Transaction,
+  scope: string,
+  filter: ReturnType<typeof eq>,
+  alternate?: ReturnType<typeof eq>,
+) {
+  const select = (key: ReturnType<typeof eq>) =>
+    tx
+      .select()
+      .from(dispatchRecords)
+      .where(and(eq(dispatchRecords.scope, scope), key))
+      .all();
+  const rows = select(filter);
+  if (alternate) {
+    const ids = new Set(rows.map((row) => row.id));
+    rows.push(...select(alternate).filter((row) => !ids.has(row.id)));
+  }
+  return rows.sort(byPosition);
 }
 
 function readDispatchRows(tx: Transaction, scope: string, lifecycleId?: string) {
@@ -1876,18 +1903,14 @@ class SqliteAgentStore extends SqliteDatabase {
           .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id)))
           .get();
         if (!target?.issueKey) throw new Error('dispatch-recovery-owner-missing');
-        const records = tx
-          .select()
-          .from(dispatchRecords)
-          .where(
-            and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.issueKey, target.issueKey)),
-          )
-          .orderBy(dispatchRecords.position)
-          .all()
-          .map((row) => {
-            if (row.data.id !== row.id) throw new Error('dispatch-state-invalid');
-            return dispatchRecordValue(row);
-          });
+        const records = dispatchMatches(
+          tx,
+          scope,
+          eq(dispatchRecords.issueKey, target.issueKey),
+        ).map((row) => {
+          if (row.data.id !== row.id) throw new Error('dispatch-state-invalid');
+          return dispatchRecordValue(row);
+        });
         return {
           version: header.version,
           scope: header.scope,
@@ -2017,19 +2040,19 @@ class SqliteAgentStore extends SqliteDatabase {
             .where(and(eq(dispatchRecords.scope, scope), filter))
             .orderBy(dispatchRecords.position)
             .all();
-        let rows = select(
+        let rows =
           'id' in selector
-            ? eq(dispatchRecords.id, selector.id)
+            ? dispatchMatches(tx, scope, eq(dispatchRecords.id, selector.id))
             : 'reviews' in selector
-              ? sql`case when ${dispatchRecords.intakeId} is null then json_type(${dispatchRecords.data},'$.reviewAdmission') is not null else 0 end`
-              : eq(dispatchRecords.threadId, selector.threadId),
-        );
-        if ('threadId' in selector && selector.alternate) {
-          const ids = new Set(rows.map((row) => row.id));
-          const alternate = select(eq(dispatchRecords[selector.alternate], selector.threadId));
-          rows.push(...alternate.filter((row) => !ids.has(row.id)));
-          rows.sort((a, b) => a.position - b.position);
-        }
+              ? select(
+                  sql`case when ${dispatchRecords.intakeId} is null then json_type(${dispatchRecords.data},'$.reviewAdmission') is not null else 0 end`,
+                )
+              : dispatchMatches(
+                  tx,
+                  scope,
+                  eq(dispatchRecords.threadId, selector.threadId),
+                  selector.alternate && eq(dispatchRecords[selector.alternate], selector.threadId),
+                );
         if (
           'threadId' in selector &&
           selector.pending &&
@@ -2164,24 +2187,15 @@ class SqliteAgentStore extends SqliteDatabase {
           const header = readHeader(tx, scope);
           if (!header || header.scope !== journalScope)
             throw snapshotGuard('journal-scope-mismatch');
-          const records = tx
-            .select()
-            .from(dispatchRecords)
-            .where(
-              and(
-                eq(dispatchRecords.scope, scope),
-                or(
-                  eq(dispatchRecords.id, id),
-                  caller === undefined ? undefined : eq(dispatchRecords.threadId, caller),
-                ),
-              ),
-            )
-            .orderBy(dispatchRecords.position)
-            .all()
-            .map((row) => {
-              if (row.id !== row.data.id) throw new Error('dispatch-state-invalid');
-              return dispatchRecordValue(row);
-            });
+          const records = dispatchMatches(
+            tx,
+            scope,
+            eq(dispatchRecords.id, id),
+            caller === undefined ? undefined : eq(dispatchRecords.threadId, caller),
+          ).map((row) => {
+            if (row.id !== row.data.id) throw new Error('dispatch-state-invalid');
+            return dispatchRecordValue(row);
+          });
           const current = {
             scope: header.scope,
             version: header.version,

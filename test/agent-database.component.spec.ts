@@ -544,6 +544,40 @@ describe('agent database', () => {
     });
   });
 
+  it('should merge overlapping caller and owner matches once in journal order', async () => {
+    const { agent } = bind(root, 'emori');
+    await agent.install();
+    const scope = 'one';
+    using db = new DatabaseSync(join(root, 'agents/emori.sqlite'));
+    db.prepare('INSERT INTO dispatch_state(scope,data) VALUES (?,?)').run(
+      scope,
+      JSON.stringify({ scope, version: 4 }),
+    );
+    const insert = db.prepare(
+      'INSERT INTO dispatch_records(scope,id,position,issue_key,thread_id,receipt_thread_id,data) VALUES (?,?,?,?,?,?,?)',
+    );
+    insert.run(scope, 'last', 8, 'issue', 'caller', 'caller', '{"id":"last"}');
+    insert.run(scope, 'first', 2, 'issue', null, 'caller', '{"id":"first"}');
+    insert.run(scope, 'other', 4, 'other', 'other', null, 'invalid');
+    const owners = await agent.readOwnerSnapshot(scope, {
+      threadId: 'caller',
+      alternate: 'receiptThreadId',
+    });
+    const issue = await agent.readIssueOwners(scope, 'last');
+    for (const result of [owners, issue])
+      assert.deepEqual(
+        result?.records.map((record) => record.id),
+        ['first', 'last'],
+      );
+    await agent.changeDispatchRecord(scope, scope, 'last', 'caller', ({ records }) => {
+      assert.deepEqual(
+        records.map((record) => record.id),
+        ['last'],
+      );
+      return records[0]!;
+    });
+  });
+
   it('should preserve untouched journal rows and return records in workflow order', async () => {
     const { agent } = bind(root, 'emori');
     await agent.install();
