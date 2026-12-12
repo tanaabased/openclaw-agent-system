@@ -242,7 +242,7 @@ export default async function openClawReview(
         nativeReceipt: sessionId,
         assertReserved: async () => {
           await fresh();
-          select(await journal.read());
+          select(await journal.readOwnerSnapshot({ id: reserved.id }));
         },
       });
       return journal.transaction(
@@ -255,6 +255,7 @@ export default async function openClawReview(
         },
         {
           signal,
+          taskId: reserved.id,
           reconcile: (_before, _proposed, latest) => {
             select(latest);
           },
@@ -345,7 +346,7 @@ export default async function openClawReview(
           const live = structuredClone(check(latest));
           const current = async () => {
             await fresh();
-            check(await journal.read());
+            check(await journal.readOwnerSnapshot({ id: record.id }));
           };
           await current();
           return action(

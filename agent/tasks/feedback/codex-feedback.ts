@@ -105,7 +105,7 @@ async function runCodexFeedbackScoped(
       inspectCodexFeedbackActivation(data, dependencies ?? {}, caller));
   const nativeContext =
     input.action !== 'next' &&
-    (await store.read()).records.some(
+    (await store.readOwnerSnapshot({ threadId: caller })).records.some(
       (record) =>
         record.id === input.id &&
         record.threadId === caller &&
@@ -117,7 +117,7 @@ async function runCodexFeedbackScoped(
   const schedule = activation?.schedule;
   const workflow =
     schedule?.current.workflow ??
-    ((await store.read()).records.some(
+    ((await store.readOwnerSnapshot({ threadId: caller })).records.some(
       (record) => record.threadId === caller && record.reviewAdmission,
     )
       ? 'review-request'
