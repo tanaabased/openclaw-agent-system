@@ -1795,6 +1795,55 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
+  readOwnerSnapshot(
+    scope: string,
+    selector: { threadId: string; pending?: boolean } | { id: string },
+  ) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => {
+        const header = tx
+          .select({
+            version: sql<number>`json_extract(${dispatchState.data},'$.version')`.mapWith(Number),
+            scope: sql<string>`json_extract(${dispatchState.data},'$.scope')`,
+            resetGeneration: dispatchState.resetGeneration,
+          })
+          .from(dispatchState)
+          .where(eq(dispatchState.scope, scope))
+          .get();
+        if (!header) return;
+        const select = (filter: ReturnType<typeof eq>) =>
+          tx
+            .select()
+            .from(dispatchRecords)
+            .where(and(eq(dispatchRecords.scope, scope), filter))
+            .orderBy(dispatchRecords.position)
+            .all();
+        let rows = select(
+          'id' in selector
+            ? eq(dispatchRecords.id, selector.id)
+            : eq(dispatchRecords.threadId, selector.threadId),
+        );
+        if (
+          'threadId' in selector &&
+          selector.pending &&
+          !rows.some((r) => !r.data.reset && !r.data.supersededBy)
+        ) {
+          rows = select(
+            sql`${dispatchRecords.threadId} is null and json_type(${dispatchRecords.data},'$.request')='object'`,
+          );
+        }
+        if (header.version !== 4 || rows.some((r) => r.id !== r.data.id))
+          throw new Error('dispatch-state-invalid');
+        return {
+          version: 4 as const,
+          scope: header.scope,
+          resetGeneration: header.resetGeneration ?? undefined,
+          records: rows.map(dispatchRecordValue),
+        };
+      }),
+    );
+  }
+
   readDispatchThread(scope: string, threadId: string) {
     return this.use(true, (db) => {
       const rows = db

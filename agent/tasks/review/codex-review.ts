@@ -202,35 +202,33 @@ export default async function codexReview(
   };
   try {
     if (input.operation === 'context') {
-      return await journal.transaction(async (state, _save, signal) => {
-        const possibleOwners = (snapshot: DispatchState) => {
-          const active = snapshot.records.filter((r) => !r.reset && !r.supersededBy);
-          const bound = active.filter((r) => r.threadId === caller);
-          return bound.length ? bound : active.filter((r) => !r.threadId && r.request);
-        };
-        const candidates = possibleOwners(state);
-        const owner = await selectCodexTaskOwner(candidates, caller, native.find);
-        if (!owner?.record.reviewAdmission) throw new Error('review-native-owner-required');
-        await connect(signal);
-        const path = await ownerPath(owner);
-        const context = await reviewContext({
-          record: { ...owner.record, worktree: path },
-          manifest: current.manifest,
-          workspace: current.workspace,
-          resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
-        });
-        await fresh(signal);
-        const latest = await journal.read();
-        if (
-          latest.resetGeneration !== state.resetGeneration ||
-          !isDeepStrictEqual(
-            candidates.map(dispatchOwner),
-            possibleOwners(latest).map(dispatchOwner),
-          )
-        )
-          throw new Error('review-owner-changed');
-        return context;
+      const signal = new AbortController().signal;
+      const select = () => journal.readOwnerSnapshot({ threadId: caller, pending: true });
+      const state = await select();
+      const possibleOwners = (snapshot: DispatchState) => {
+        const active = snapshot.records.filter((r) => !r.reset && !r.supersededBy);
+        const bound = active.filter((r) => r.threadId === caller);
+        return bound.length ? bound : active.filter((r) => !r.threadId && r.request);
+      };
+      const candidates = possibleOwners(state);
+      const owner = await selectCodexTaskOwner(candidates, caller, native.find);
+      if (!owner?.record.reviewAdmission) throw new Error('review-native-owner-required');
+      await connect(signal);
+      const path = await ownerPath(owner);
+      const context = await reviewContext({
+        record: { ...owner.record, worktree: path },
+        manifest: current.manifest,
+        workspace: current.workspace,
+        resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
       });
+      await fresh(signal);
+      const latest = await select();
+      if (
+        latest.resetGeneration !== state.resetGeneration ||
+        !isDeepStrictEqual(candidates.map(dispatchOwner), possibleOwners(latest).map(dispatchOwner))
+      )
+        throw new Error('review-owner-changed');
+      return context;
     }
     if (input.operation === 'scan') {
       const now = Date.now();

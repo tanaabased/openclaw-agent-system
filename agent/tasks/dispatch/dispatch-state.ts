@@ -787,6 +787,20 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await assertCurrent?.();
     await this.contract.persistence.registerOccurrence(before, occurrence);
   }
+  async readOwnerSnapshot(selector: { threadId: string; pending?: boolean } | { id: string }) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const state: unknown = (await agentStorage.readOwnerSnapshot(storageScope, selector)) ?? {
+      version: 4,
+      scope: this.scope,
+      resetGeneration: 'initial',
+      records: [],
+    };
+    this.validateEnvelope(state);
+    for (const record of state.records)
+      if (!this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
+    return state;
+  }
   async readIssueOwners(id: string) {
     await this.assertManagement();
     const { agentStorage, storageScope } = this.contract.persistence;

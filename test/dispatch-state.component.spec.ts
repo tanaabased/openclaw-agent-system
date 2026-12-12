@@ -164,6 +164,10 @@ describe('agent/shared dispatch state', () => {
     });
     assert.equal((await journal.readIssueOwners(pending().id)).records.length, 1);
     assert.equal(
+      (await journal.readOwnerSnapshot({ id: pending().id })).records[0]?.lifecycleCheckedAt,
+      17,
+    );
+    assert.equal(
       db
         .prepare('SELECT lifecycle_checked_at AS at FROM dispatch_records WHERE id=?')
         .get(pending().id)?.at,

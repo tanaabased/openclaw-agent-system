@@ -1091,27 +1091,31 @@ export default async function openClawReview(
     // including the attempted reservation under the submission fence.
     const owners = (state: OpenClawDispatchState) =>
       state.records.filter((record) => record.threadId === caller.sessionKey).map(dispatchOwner);
-    return journal.transaction(
-      async (state, save, signal) => {
-        const result = await run(state, save, signal);
-        if (input.operation === 'context') {
-          const latest = await journal.read();
-          if (
-            state.resetGeneration !== latest.resetGeneration ||
-            !isDeepStrictEqual(owners(state), owners(latest))
-          )
-            throw new Error('review-owner-changed');
-        }
-        return result;
-      },
-      {
-        signal: authority.signal,
-        reconcile: (before, _proposed, latest) => {
-          if (!isDeepStrictEqual(owners(before), owners(latest)))
-            throw new DispatchSnapshotConflict(before, latest);
+    if (input.operation === 'context') {
+      const select = () => journal.readOwnerSnapshot({ threadId: caller.sessionKey });
+      const state = await select();
+      const result = await run(
+        state,
+        async () => {
+          throw new Error('review-context-read-only');
         },
+        authority.signal ?? new AbortController().signal,
+      );
+      const latest = await select();
+      if (
+        state.resetGeneration !== latest.resetGeneration ||
+        !isDeepStrictEqual(owners(state), owners(latest))
+      )
+        throw new Error('review-owner-changed');
+      return result;
+    }
+    return journal.transaction((state, save, signal) => run(state, save, signal), {
+      signal: authority.signal,
+      reconcile: (before, _proposed, latest) => {
+        if (!isDeepStrictEqual(owners(before), owners(latest)))
+          throw new DispatchSnapshotConflict(before, latest);
       },
-    );
+    });
   }
   return journal.transaction((state, save, signal) => run(state, save, signal, true), {
     signal: authority.signal,
