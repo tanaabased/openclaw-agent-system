@@ -223,6 +223,27 @@ Agent System follows the shared JavaScript, OpenClaw plugin, documentation, and 
 
 See the [API reference](./API.md) for the public manifest loader and command report format.
 
+### SQLite Naming
+
+Use lowercase snake case in both installation and agent databases. Name the fact
+you store, not its current encoding. Put units, epochs and serialization formats
+in the schema or conversion code and verify them in round-trip tests.
+
+- Lead with the domain. Use plural nouns for collections (`reply_drafts`), singular
+  names for singletons and `_state` for scoped headers. Distinguish reservations
+  (`_claims`) from current ownership (`_owners`). Prefix a runtime only when the
+  concept belongs to that runtime alone.
+- Use `id` for local identity, `<entity>_id` for related identities and `_key` for
+  derived keys. Distinguish GitHub node IDs, numeric database IDs and display
+  numbers: `issue_node_id`, `comment_database_id`, `issue_number`.
+- Use `_at` for instants (`started_at`, `retry_at`) and name durations separately
+  (`retry_delay`). Name documents by purpose (`receipt`, `writers`); reserve
+  `data` for remaining record fields. Avoid storage suffixes such as `_ms`,
+  `_json` and `_blob`.
+- Use consistent names for the same concept across databases, such as
+  `checkout_path` and `owner_key`. Name indexes and constraints by table and
+  purpose, using `idx_`, `uq_`, `pk_`, `fk_` or `ck_` for explicitly named objects.
+
 ## Documentation
 
 Read [Documentation Design](./DOCUMENTATION.md) before editing docs: it owns the

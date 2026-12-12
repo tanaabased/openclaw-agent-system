@@ -95,6 +95,8 @@
 
 ## Storage design
 
+- Before changing installation or agent schemas, follow [SQLite naming](./DEVELOPMENT.md#sqlite-naming).
+
 - Agent System-owned storage must distinguish routine cleanup, new-work admission pressure, and emergency protection. Justify limits with concrete invariants and measurements, reserve headroom for admitted work to progress and retire, and preserve committed state when a proposed save exceeds its budget.
 
 ## Test design
