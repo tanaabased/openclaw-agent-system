@@ -686,6 +686,113 @@ describe('agent database', () => {
     }
   });
 
+  it('should roll back invalid upgrades and preserve both databases on retry', async () => {
+    const prior = join(root, 'prior');
+    for (const chain of ['migrations', 'installation-migrations']) {
+      for (const name of (await readdir(join(schemaRoot, chain))).sort()) {
+        if (name.endsWith('_integrity')) break;
+        await cp(join(schemaRoot, chain, name), join(prior, chain, name), { recursive: true });
+      }
+    }
+    const old = bind(root, 'receiver', prior);
+    await old.installation.install();
+    await old.agent.install();
+    const current = bind(root, 'receiver');
+    const sharedPath = join(root, 'instance/agent-system.sqlite');
+    const agentPath = join(root, 'agents/receiver.sqlite');
+    {
+      using shared = new DatabaseSync(sharedPath);
+      shared.exec(`
+        INSERT INTO instances VALUES ('a','first','{}'), ('b','duplicate','{}');
+        INSERT INTO codex_launchers VALUES ('launcher','/bin/tool','hash');
+        INSERT INTO google_activations VALUES ('home','{"generation":"old"}');
+        INSERT INTO checkout_custody VALUES ('path','receiver','owner','remove');
+        INSERT INTO codex_schedule_owners VALUES ('scope',NULL,7);
+      `);
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(`
+        INSERT INTO checkout_claims VALUES ('path','owner','remove');
+        INSERT INTO publication_destinations VALUES ('dest','attempt','owner');
+        INSERT INTO reply_drafts (scope,id,turn_id,input_id,author_login,author_node_id,attempted,receipt_node_id,data)
+          VALUES ('scope','draft','turn','input','author','node',1,'receipt','{"privateText":"café"}');
+      `);
+    }
+    for (const [store, path, repair, tables] of [
+      [
+        current.installation,
+        sharedPath,
+        "DELETE FROM instances WHERE id='b'",
+        [
+          'instances',
+          'codex_launchers',
+          'google_activations',
+          'checkout_custody',
+          'codex_schedule_owners',
+        ],
+      ],
+      [
+        current.agent,
+        agentPath,
+        'UPDATE reply_drafts SET receipt_database_id=42',
+        ['checkout_claims', 'publication_destinations', 'reply_drafts'],
+      ],
+    ] as const) {
+      function snapshot() {
+        using db = new DatabaseSync(path);
+        return tables.map((table) => db.prepare('SELECT * FROM ' + table).all());
+      }
+      const before = snapshot();
+      await assert.rejects(store.install(), /constraint|failed query/i);
+      assert.deepEqual(snapshot(), before);
+      assert.match((await store.inspect()).code, /migrations-pending/);
+      {
+        using db = new DatabaseSync(path);
+        db.exec(repair);
+      }
+      const repaired = snapshot();
+      assert.equal((await store.install()).status, 'updated');
+      assert.deepEqual(snapshot(), repaired);
+      assert.equal((await store.install()).status, 'unchanged');
+    }
+  });
+
+  it('should enforce exclusive keys and reject ambiguous identities and partial receipts', async () => {
+    const pair = bind(root, 'receiver');
+    await pair.agent.install();
+    await pair.installation.install();
+    using agent = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    using shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
+    for (const [db, statement] of [
+      [shared, "INSERT INTO checkout_custody VALUES (NULL,'agent','owner','prepare')"],
+      [shared, "INSERT INTO codex_launchers VALUES (NULL,'path','digest')"],
+      [shared, "INSERT INTO google_activations VALUES (NULL,'{}')"],
+      [shared, "INSERT INTO codex_schedule_owners VALUES (NULL,'agent',1)"],
+      [agent, "INSERT INTO checkout_claims VALUES (NULL,'owner','remove')"],
+      [agent, "INSERT INTO publication_destinations VALUES (NULL,'attempt','owner')"],
+    ] as const)
+      assert.throws(() => db.exec(statement), /NOT NULL/);
+    shared.exec("INSERT INTO instances VALUES ('a','first','{}')");
+    assert.throws(() => shared.exec("INSERT INTO instances VALUES ('b','second','{}')"), /UNIQUE/);
+    assert.throws(
+      () => agent.exec("INSERT INTO checkout_claims VALUES ('path','owner','other')"),
+      /CHECK/,
+    );
+    assert.throws(
+      () =>
+        agent.exec(`INSERT INTO reply_drafts
+      (scope,id,turn_id,input_id,author_login,author_node_id,receipt_node_id,data)
+      VALUES ('s','d','t','i','author','node','receipt','{}')`),
+      /CHECK/,
+    );
+    assert.throws(
+      () =>
+        agent.exec(`INSERT INTO direct_entries
+      (scope,kind,id,implementation_target,attempted_at,data)
+      VALUES ('s','native-retirement','r','issue',1,'{}')`),
+      /CHECK/,
+    );
+  });
+
   it('should preserve current enrollment ownership and pending receipts during install', async () => {
     const pair = bind(root, 'receiver');
     await pair.agent.install();

@@ -1,4 +1,12 @@
-import { integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import {
+  check,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/sqlite-core';
 
 import type {
   AssignmentClaimRecord,
@@ -16,7 +24,10 @@ export const instances = sqliteTable(
       .$type<Omit<AssignmentClaimState, 'claims' | 'instanceId' | 'displayName'>>()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.id] })],
+  (table) => [
+    primaryKey({ columns: [table.id] }),
+    uniqueIndex('uq_instances_singleton').on(sql`(1)`),
+  ],
 );
 export const assignmentClaims = sqliteTable(
   'assignment_claims',
@@ -68,18 +79,29 @@ export const managedRepositories = sqliteTable(
 );
 
 // A checkout path can be shared by several agents in one installation.
-export const checkoutCustody = sqliteTable('checkout_custody', {
-  path: text().primaryKey(),
-  agent: text().notNull(),
-  owner: text().notNull(),
-  kind: text().notNull(),
-});
+export const checkoutCustody = sqliteTable(
+  'checkout_custody',
+  {
+    path: text().notNull(),
+    agent: text().notNull(),
+    owner: text().notNull(),
+    kind: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.path] }),
+    check('ck_checkout_custody_kind', sql`${t.kind} in ('prepare','remove')`),
+  ],
+);
 
-export const codexLaunchers = sqliteTable('codex_launchers', {
-  id: text().primaryKey(),
-  path: text().notNull(),
-  sha256: text().notNull(),
-});
+export const codexLaunchers = sqliteTable(
+  'codex_launchers',
+  {
+    id: text().notNull(),
+    path: text().notNull(),
+    sha256: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.id] })],
+);
 
 // One logical GitHub comment for this publishing account, across all local agents.
 export const replyPublications = sqliteTable(
@@ -92,14 +114,28 @@ export const replyPublications = sqliteTable(
 );
 
 // Each GoG home can have only one active agent within an installation.
-export const googleActivations = sqliteTable('google_activations', {
-  home: text().primaryKey(),
-  value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
-});
+export const googleActivations = sqliteTable(
+  'google_activations',
+  {
+    home: text().notNull(),
+    value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.home] })],
+);
 
 // Standalone Codex reconciles one agent's schedules per native profile.
-export const codexScheduleOwners = sqliteTable('codex_schedule_owners', {
-  scope: text().primaryKey(),
-  agentId: text('agent_id'),
-  revision: integer().notNull(),
-});
+export const codexScheduleOwners = sqliteTable(
+  'codex_schedule_owners',
+  {
+    scope: text().notNull(),
+    agentId: text('agent_id'),
+    revision: integer().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope] }),
+    check(
+      'ck_codex_schedule_owners_revision',
+      sql`typeof(${t.revision}) = 'integer' and ${t.revision} >= 0`,
+    ),
+  ],
+);

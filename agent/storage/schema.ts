@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -33,11 +34,18 @@ function recordColumns<Value>() {
 }
 
 // Checkout custody outlives notification resets; only the initiating operation releases it.
-export const checkoutClaims = sqliteTable('checkout_claims', {
-  path: text().primaryKey(),
-  owner: text().notNull(),
-  kind: text({ enum: ['prepare', 'remove'] }).notNull(),
-});
+export const checkoutClaims = sqliteTable(
+  'checkout_claims',
+  {
+    path: text().notNull(),
+    owner: text().notNull(),
+    kind: text({ enum: ['prepare', 'remove'] }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.path] }),
+    check('ck_checkout_claims_kind', sql`${t.kind} in ('prepare','remove')`),
+  ],
+);
 
 export const replyDrafts = sqliteTable(
   'reply_drafts',
@@ -70,7 +78,15 @@ export const replyDrafts = sqliteTable(
       >()
       .notNull(),
   },
-  (table) => [primaryKey({ columns: [table.scope, table.id] })],
+  (table) => [
+    primaryKey({ columns: [table.scope, table.id] }),
+    index('idx_reply_drafts_input').on(table.scope, table.turnId, table.inputId),
+    check(
+      'ck_reply_drafts_receipt',
+      sql`(${table.receiptNodeId} is null) = (${table.receiptDatabaseId} is null)`,
+    ),
+    check('ck_reply_drafts_attempted', sql`${table.attempted} in (0,1)`),
+  ],
 );
 
 function scopedState<Value>(name: string) {
@@ -103,7 +119,6 @@ export const intakeRecords = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.scope, t.id] }),
     uniqueIndex('intake_records_position').on(t.scope, t.position),
-    index('intake_records_issue').on(t.scope, t.issueNodeId),
   ],
 );
 export const intakeState = sqliteTable(
@@ -151,14 +166,17 @@ export const dispatchRecords = sqliteTable(
     index('dispatch_records_worktree').on(t.scope, t.worktree),
     index('dispatch_records_request').on(t.scope, t.requestKey),
     index('dispatch_records_receipt').on(t.scope, t.receiptThreadId),
-    index('dispatch_records_retry').on(t.scope, t.retryAfter),
   ],
 );
-export const publicationDestinations = sqliteTable('publication_destinations', {
-  destination: text().primaryKey(),
-  attempt: text().notNull(),
-  owner: text().notNull(),
-});
+export const publicationDestinations = sqliteTable(
+  'publication_destinations',
+  {
+    destination: text().notNull(),
+    attempt: text().notNull(),
+    owner: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.destination] })],
+);
 
 export const dispatchState = sqliteTable(
   'dispatch_state',
@@ -249,7 +267,14 @@ export const directEntries = sqliteTable(
     archived: integer({ mode: 'boolean' }),
     kind: text({ enum: ['implementation', 'native-retirement'] }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.scope, t.kind, t.id] })],
+  (t) => [
+    primaryKey({ columns: [t.scope, t.kind, t.id] }),
+    check(
+      'ck_direct_entries_variant',
+      sql`(${t.kind} = 'implementation' and ${t.implementationTarget} is not null and ${t.repositoryId} is not null and ${t.subjectId} is not null and ${t.attemptedAt} is null and ${t.archived} is null)
+or (${t.kind} = 'native-retirement' and ${t.implementationTarget} is null and ${t.repositoryId} is null and ${t.subjectId} is null and ${t.attemptedAt} is not null and (${t.archived} is null or ${t.archived} = 1))`,
+    ),
+  ],
 );
 export const pickupEnrollments = sqliteTable(
   'pickup_enrollments',
