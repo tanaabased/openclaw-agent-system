@@ -32,6 +32,27 @@ const source: ClaimSource = {
 };
 
 describe('agent/assignment-claim', () => {
+  it('rolls back a stale independent insert that would exceed the combined claim budget', async () => {
+    const store = stores[0]!;
+    const { instanceId } = await store.identity();
+    const claim = { instanceId, firstPass: '界'.repeat(4096), attempted: false };
+    await store.checkpoint(async (state, save) => {
+      for (let i = 0; i < 330; i++) state.claims[i.toString(16).padStart(64, '0')] = claim;
+      await save();
+    });
+    const batch = (letter: string) =>
+      Object.fromEntries(Array.from({ length: 5 }, (_, i) => [letter.repeat(63) + i, claim]));
+    await store.checkpoint(async (state, save) => {
+      Object.assign(state.claims, batch('a'));
+      await store.checkpoint(async (peer, commit) => {
+        Object.assign(peer.claims, batch('b'));
+        await commit();
+      });
+      await assert.rejects(save(), /size limit/);
+    });
+    assert.equal(Object.keys((await store.read())!.claims).length, 335);
+  });
+
   let root: string;
   let stores: AssignmentClaimStore[];
   let comments: GitHubCanonicalIssueComment[];

@@ -110,7 +110,10 @@ import {
   managedRepositories,
   sidebarPlacements,
 } from './installation-schema.ts';
-import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
+import {
+  maximumClaimBytes,
+  type AssignmentClaimState,
+} from '../tasks/dispatch/assignment-claim-store.ts';
 import type {
   BoundStorage,
   SidebarPlacementChange,
@@ -2167,6 +2170,27 @@ class SqliteInstallationStore extends SqliteDatabase {
             if (after) tx.update(assignmentClaims).set(claimRow(id, after)).where(key).run();
             else tx.delete(assignmentClaims).where(key).run();
           }
+          // The caller's snapshot cannot account for peer inserts. Count UTF-8
+          // bytes of the merged claim map without loading any other claim into JS.
+          const aggregate = db.$client
+            .prepare(
+              `SELECT coalesce(sum(
+            octet_length(json_quote(id)) + 2 +
+            octet_length(json_patch(data, json_object(
+              'instanceId', instance_id, 'firstPass', first_pass,
+              'attempted', json(iif(attempted,'true','false')),
+              'commentId', comment_id, 'winnerId', winner_id,
+              'cleanupPending', json(case cleanup_pending when 1 then 'true' when 0 then 'false' end),
+              'cleaned', json(case cleaned when 1 then 'true' when 0 then 'false' end)
+            )))
+          ),0) as bytes FROM assignment_claims`,
+            )
+            .get();
+          const bytes =
+            Buffer.byteLength(JSON.stringify({ ...identity, claims: {} })) +
+            Math.max(0, Number(aggregate?.bytes) - 1);
+          if (bytes > maximumClaimBytes)
+            throw new Error('assignment claims exceed their size limit');
         },
         { behavior: 'immediate' },
       ),

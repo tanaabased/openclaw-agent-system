@@ -10,7 +10,7 @@ import {
   normalizeInstanceName,
 } from '../../../channels/github/provider/assignment-claim.ts';
 
-const maximumBytes = 4 * 1024 * 1024;
+export const maximumClaimBytes = 4 * 1024 * 1024;
 const words = [
   [
     'amber',
@@ -147,7 +147,10 @@ export default class AssignmentClaimStore {
     if (!state) throw new Error('instance-install-required');
     let previous = structuredClone(state);
     return run(state, async () => {
-      if (!Value.Check(schema, state) || Buffer.byteLength(JSON.stringify(state)) > maximumBytes)
+      if (
+        !Value.Check(schema, state) ||
+        Buffer.byteLength(JSON.stringify(state)) > maximumClaimBytes
+      )
         throw new Error('assignment-claim-state-invalid');
       await this.persistence.save(state, previous);
       previous = structuredClone(state);
