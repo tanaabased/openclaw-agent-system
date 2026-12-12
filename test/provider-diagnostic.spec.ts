@@ -286,23 +286,23 @@ describe('safe provider diagnostics', () => {
     assert.equal(f.calls(), 1);
   });
 
-  it('should preserve known throttling when a concurrent opaque failure also enters backoff', () => {
+  it('should preserve known throttling when a concurrent opaque failure also enters backoff', async () => {
     const cache = new OpCache(() => 1000);
     cache.failure(
       'synthetic-token',
-      opDiagnostic(new RateLimitExceededError(hostile), 'secret-resolve'),
+      await opDiagnostic(new RateLimitExceededError(hostile), 'secret-resolve'),
     );
-    cache.failure('synthetic-token', opDiagnostic(new Error(hostile), 'environment-read'));
+    cache.failure('synthetic-token', await opDiagnostic(new Error(hostile), 'environment-read'));
     assert.equal(cache.backoffDiagnostic('synthetic-token').classification, 'rate-limit');
     assert.equal(cache.backoffDiagnostic('synthetic-token').resetAt, null);
   });
 
-  it('should retain a fractional clock backoff as bounded whole milliseconds', () => {
+  it('should retain a fractional clock backoff as bounded whole milliseconds', async () => {
     let now = 1000.1;
     const cache = new OpCache(() => now);
     const evidence = cache.failure(
       'synthetic-token',
-      opDiagnostic(new Error(hostile), 'secret-resolve'),
+      await opDiagnostic(new Error(hostile), 'secret-resolve'),
     );
     assert.equal(evidence.localBackoffMs, 30_000);
     now += 0.25;
@@ -311,10 +311,10 @@ describe('safe provider diagnostics', () => {
     assert.equal(cache.backoffDiagnostic('synthetic-token').localBackoffMs, 0);
   });
 
-  it('should preserve typed authentication and reject name or message-based classifications', () => {
+  it('should preserve typed authentication and reject name or message-based classifications', async () => {
     for (const ErrorType of [AuthExpiredError, DesktopSessionExpiredError]) {
       assert.equal(
-        opDiagnostic(new ErrorType(hostile), 'client-create').classification,
+        (await opDiagnostic(new ErrorType(hostile), 'client-create')).classification,
         'authentication',
       );
     }
@@ -323,14 +323,14 @@ describe('safe provider diagnostics', () => {
       Object.assign(new Error('request 429 was rejected'), { name: 'RateLimitExceededError' }),
       { constructor: { name: 'AuthExpiredError' } },
     ]) {
-      const result = opDiagnostic(error, 'secret-resolve');
+      const result = await opDiagnostic(error, 'secret-resolve');
       assert.equal(result.classification, 'unknown');
       assert.equal(result.httpStatus, null);
       redacted(result);
     }
   });
 
-  it('should retain a bounded redacted sdk message and explicit http evidence without changing classification', () => {
+  it('should retain a bounded redacted sdk message and explicit http evidence without changing classification', async () => {
     for (const [error, status, source] of [
       [Object.assign(new Error('Service unavailable'), { statusCode: 503 }), 503, 'structured'],
       [new Error('request failed: HTTP 429 Too many requests'), 429, 'message'],
@@ -338,7 +338,7 @@ describe('safe provider diagnostics', () => {
       [new Error('request 429 failed'), null, undefined],
       [new Error('connection reset by peer'), null, undefined],
     ] as const) {
-      const result = opDiagnostic(error, 'environment-read');
+      const result = await opDiagnostic(error, 'environment-read');
       assert.equal(result.httpStatus, status);
       assert.equal(result.httpStatusSource, source);
       assert.equal(result.providerMessage, error.message);
@@ -348,7 +348,7 @@ describe('safe provider diagnostics', () => {
       assert.ok(!result.explanation.includes('withheld'));
     }
     const privateValue = 'sensitive returned value';
-    const result = opDiagnostic(
+    const result = await opDiagnostic(
       new Error(
         `HTTP 503: failed for ${privateValue} and ${encodeURIComponent(privateValue)}; ops_PRIVATE_TOKEN op://vault/item/key\nAuthorization: Bearer PRIVATE_VALUE\n{"password":"PRIVATE_RESPONSE"}\n${'x'.repeat(2000)}`,
       ),

@@ -313,7 +313,7 @@ export default class OpCache {
       } catch (error) {
         const evidence = this.failure(
           input.token,
-          opDiagnostic(error, 'client-create', [
+          await opDiagnostic(error, 'client-create', [
             input.token,
             ...(input.diagnosticRedactions ?? []),
           ]),

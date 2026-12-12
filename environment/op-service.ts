@@ -349,7 +349,7 @@ export default class OpEnvironmentService {
       } catch (error) {
         const evidence = this.#cache.failure(
           token,
-          opDiagnostic(error, 'secret-resolve', [
+          await opDiagnostic(error, 'secret-resolve', [
             token,
             ...requirements.secrets.map((entry) => entry.reference),
             ...requirements.environmentIds,
@@ -377,7 +377,7 @@ export default class OpEnvironmentService {
       } catch (error) {
         const evidence = this.#cache.failure(
           token,
-          opDiagnostic(error, 'environment-read', [
+          await opDiagnostic(error, 'environment-read', [
             token,
             ...requirements.secrets.map((entry) => entry.reference),
             ...requirements.environmentIds,
