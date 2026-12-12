@@ -1067,6 +1067,13 @@ describe('openclaw independent review', () => {
         const originalSubmit = provider.reviews.submit.bind(provider.reviews);
         provider.reviews.submit = async (...args) => {
           assert.equal((await f.record()).reviewPublication?.attempted, true);
+          await journal.exclusive(
+            async () => {},
+            false,
+            'assignment-lifecycle',
+            undefined,
+            'unrelated-task',
+          );
           await assert.rejects(
             journal.exclusive(async () => {}, false, 'notification-reset-fence'),
             {

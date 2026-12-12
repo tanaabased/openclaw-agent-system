@@ -1136,6 +1136,44 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       },
     );
   }
+  private reviewLock(id: string) {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    return agentStorage.workflowLockPath(
+      'dispatch',
+      JSON.stringify([storageScope, 'review-submit', id]),
+    );
+  }
+
+  // Serialize the attempted marker with reset/retirement. Keep only the
+  // publication lease during GitHub I/O. A fence sees either no attempt
+  // (and the subsequent reservation must revalidate) or a lease to drain.
+  async submitReview<T>(
+    id: string,
+    signal: AbortSignal,
+    reserve: (signal: AbortSignal) => Promise<void>,
+    submit: () => Promise<T>,
+  ) {
+    return withDispatchLock(
+      this.reviewLock(id),
+      this.contract.runtime,
+      'review-dispatch',
+      true,
+      signal,
+      async (publication) => {
+        await withDispatchLock(
+          this.contract.persistence.lockPath,
+          this.contract.runtime,
+          'review-dispatch',
+          true,
+          publication.signal,
+          (guard) => reserve(guard.signal),
+        );
+        publication.assertHeld();
+        return submit();
+      },
+    );
+  }
+
   /** Check the current journal under its lock before accepting new effects. */
   async reconcile(signal?: AbortSignal) {
     await this.exclusive(async () => {}, true, 'dispatch-reconcile', signal);
@@ -1155,15 +1193,29 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       signal,
       (guard) =>
         this.transaction(
-          (state, save) =>
-            run(
+          async (state, save) => {
+            for (const record of state.records) {
+              if (lifecycleTargetId && lifecycleTargetId !== record.id) continue;
+              const publication = record.reviewPublication;
+              if (!publication?.attempted || publication.receipt || publication.rejected) continue;
+              await withDispatchLock(
+                this.reviewLock(record.id),
+                this.contract.runtime,
+                operation,
+                waitForLock,
+                guard.signal,
+                async () => {},
+              );
+            }
+            return run(
               state,
               async () => {
                 guard.assertHeld();
                 await save();
               },
               guard.signal,
-            ),
+            );
+          },
           {
             signal: guard.signal,
             reconcile: (before, proposed, current) => {

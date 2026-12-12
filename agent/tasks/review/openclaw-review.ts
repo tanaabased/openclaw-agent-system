@@ -427,16 +427,16 @@ export default async function openClawReview(
         policy,
         fresh,
         save,
-        (submit) =>
-          journal.exclusive(
-            async (_state, _save, held) => {
+        (reserve, submit) =>
+          journal.submitReview(
+            owned.id,
+            signal,
+            async (held) => {
               await fresh();
               held.throwIfAborted();
-              return submit();
+              await reserve();
             },
-            true,
-            'review-dispatch',
-            signal,
+            submit,
           ),
       );
       if (

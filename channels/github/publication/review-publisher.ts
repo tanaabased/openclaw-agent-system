@@ -36,7 +36,7 @@ export default function reviewPublisher(
     authorLogin: string | undefined;
   },
   dependencies: Omit<GitHubNotificationCommentPublisherDependencies, 'connect'> & {
-    withSubmission?<T>(submit: () => Promise<T>): Promise<T>;
+    withSubmission?<T>(reserve: () => Promise<void>, submit: () => Promise<T>): Promise<T>;
     connect(): Promise<
       Pick<GitHubWorkEventClient, 'identity' | 'getItem' | 'getReviewCI'> &
         ReviewPublicationProvider
@@ -195,8 +195,7 @@ export default function reviewPublisher(
             const review = dependencies.withSubmission
               ? await dependencies.withSubmission(async () => {
                   await dependencies.beforeCreate?.(body);
-                  return submit();
-                })
+                }, submit)
               : await submit();
             return verify(review);
           },

@@ -22,7 +22,7 @@ export default async function publishOwnedReview(
   policy: GitHubNotificationPolicy,
   fresh: () => Promise<void>,
   save: () => Promise<void>,
-  withSubmission?: <T>(submit: () => Promise<T>) => Promise<T>,
+  withSubmission?: <T>(reserve: () => Promise<void>, submit: () => Promise<T>) => Promise<T>,
 ) {
   const observed = await observeReview(owned.reviewAdmission!, client, policy, true);
   if (input.operation === 'publish' && !turnId) throw new Error('review-native-turn-unavailable');

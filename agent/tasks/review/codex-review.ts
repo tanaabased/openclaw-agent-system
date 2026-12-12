@@ -399,16 +399,16 @@ export default async function codexReview(
           policy,
           () => fresh(signal),
           save,
-          (submit) =>
-            journal.exclusive(
-              async (_state, _save, held) => {
+          (reserve, submit) =>
+            journal.submitReview(
+              owned.id,
+              signal,
+              async (held) => {
                 await fresh(held);
                 held.throwIfAborted();
-                return submit();
+                await reserve();
               },
-              true,
-              'review-dispatch',
-              signal,
+              submit,
             ),
         );
       }
