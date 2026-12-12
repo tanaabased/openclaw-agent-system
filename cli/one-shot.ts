@@ -1,5 +1,3 @@
-import { defaultRuntime } from 'openclaw/plugin-sdk/runtime';
-
 export interface CliFlushStream {
   write(value: string, callback: (error?: Error | null) => void): boolean;
 }
@@ -26,5 +24,6 @@ export async function completeCliOneShot(
 ): Promise<void> {
   await flushStream(options.stdout ?? process.stdout);
   await flushStream(options.stderr ?? process.stderr);
-  (options.exit ?? defaultRuntime.exit)(code);
+  const exit = options.exit ?? (await import('openclaw/plugin-sdk/runtime')).defaultRuntime.exit;
+  exit(code);
 }

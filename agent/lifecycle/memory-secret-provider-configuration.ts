@@ -127,6 +127,8 @@ function isStandaloneConfiguration(value: unknown): boolean {
     return false;
   }
   const packageDir = dirname(dirname(args[0]));
+  if (isDeepStrictEqual(value, standaloneConfiguration(command, args[0], dirname(args[0]))))
+    return true;
   return isDeepStrictEqual(value, standaloneConfiguration(command, args[0], packageDir));
 }
 
@@ -157,7 +159,9 @@ export function createMemorySecretProviderConfiguration(params: {
     executable: true,
   });
   const distDir = canonicalDirectory(
-    join(trustedPackageDir, 'dist'),
+    trustedPackageDir.split(sep).at(-1) === 'dist'
+      ? trustedPackageDir
+      : join(trustedPackageDir, 'dist'),
     'Agent System dist directory',
   );
   const entrypoint = canonicalFile(

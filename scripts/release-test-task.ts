@@ -36,7 +36,7 @@ interface PackageMetadata {
   version?: string;
   openclaw?: {
     agentSystem?: { codexPlugin?: string };
-    runtimeExtensions?: string[];
+    extensions?: string[];
   };
 }
 
@@ -144,7 +144,15 @@ try {
 
       const packed = await run(
         'npm',
-        ['pack', '--ignore-scripts', '--json', '--silent', '--pack-destination', temporaryRoot],
+        [
+          'pack',
+          './dist',
+          '--ignore-scripts',
+          '--json',
+          '--silent',
+          '--pack-destination',
+          temporaryRoot,
+        ],
         { env: environment },
       );
       const result = Object.values(
@@ -159,85 +167,21 @@ try {
   );
 
   const packedPaths = new Set(packageResult.files?.map(({ path }) => path));
-  const packageSourcePaths = await check('inventory working-tree package sources', async () => {
-    const sourceDirectories = [
-      'agent',
-      'api',
-      'bin',
-      'channels',
-      'cli',
-      'core',
-      'credentials',
-      'environment',
-      'hooks',
-      'manifest',
-      'paths',
-      'skills',
-      'tools',
-      'utils',
-    ];
-    // hosted callers may supply the same inventory through native managed Git.
-    // this changes discovery only; every source must still exist in the real archive.
-    const inventoryPath = process.env.AGENT_SYSTEM_PACKAGE_SOURCE_INVENTORY?.trim();
-    const inventory: unknown = inventoryPath
-      ? JSON.parse(await readFile(inventoryPath, 'utf8'))
-      : undefined;
-    let supplied: { candidates: string[]; deleted: string[] } | undefined;
-    if (inventory !== undefined) {
-      assert.ok(inventory && typeof inventory === 'object');
-      const value = inventory as Record<string, unknown>;
-      assert.equal(value.workspaceDir, await realpath('.'));
-      for (const key of ['candidates', 'deleted'] as const) {
-        const paths = value[key];
-        assert.ok(Array.isArray(paths) && paths.length <= 10000);
-        assert.ok(
-          paths.every(
-            (path) =>
-              typeof path === 'string' &&
-              !/[\\\0\r\n]/u.test(path) &&
-              !path.split('/').some((part) => !part || part === '.' || part === '..') &&
-              sourceDirectories.some((directory) => path.startsWith(directory + '/')),
-          ),
-        );
-      }
-      supplied = value as unknown as typeof supplied;
-    }
-    const [candidates, deleted] = supplied
-      ? [{ stdout: supplied.candidates.join('\0') }, { stdout: supplied.deleted.join('\0') }]
-      : await Promise.all([
-          run('git', [
-            'ls-files',
-            '--cached',
-            '--others',
-            '--exclude-standard',
-            '-z',
-            '--',
-            ...sourceDirectories,
-          ]),
-          run('git', ['ls-files', '--deleted', '-z', '--', ...sourceDirectories]),
-        ]);
-    const deletedPaths = new Set(deleted.stdout.split('\0').filter(Boolean));
-    const paths = candidates.stdout.split('\0').filter((path) => path && !deletedPaths.has(path));
-    assert.notEqual(paths.length, 0, 'package source inventory must not be empty');
-    return paths;
-  });
   const requiredArtifactPaths = [
     '.codex-plugin/plugin.json',
     'package.json',
     'openclaw.plugin.json',
-    'dist/index.js',
-    'dist/manifest.js',
-    'dist/types/manifest/public.d.ts',
-    'dist/memory-secret-provider-entry.js',
-    'dist/codex/codex-runtime.js',
-    'dist/codex/agent-system.cjs',
-    'dist/codex/op-sdk-core.cjs',
-    'dist/codex/core_bg.wasm',
-    'dist/codex/keyring.darwin-arm64.node',
-    'dist/codex/keyring.darwin-x64.node',
+    'index.js',
+    'manifest.js',
+    'types/manifest/public.d.ts',
+    'memory-secret-provider-entry.js',
+    'codex/codex-runtime.js',
+    'codex/agent-system.cjs',
+    'codex/op-sdk-core.cjs',
+    'codex/core_bg.wasm',
+    'codex/keyring.darwin-arm64.node',
+    'codex/keyring.darwin-x64.node',
     'hooks/hooks.json',
-    'index.ts',
-    'agent/tasks/assessment/assessment-result.ts',
     'agent/automations/automation-report.schema.json',
     'bin/agent-system-ssh',
     'bin/agent-system-ssh-keygen',
@@ -292,12 +236,14 @@ try {
     for (const path of clawHubSourceMaps) {
       assert.equal(packedPaths.has(path), !withoutSourceMaps, `unexpected source map: ${path}`);
     }
-    for (const path of [...requiredArtifactPaths, ...packageSourcePaths]) {
+    for (const path of requiredArtifactPaths) {
       assert.equal(packedPaths.has(path), true, `packed plugin is missing ${path}`);
     }
   });
   await check('exclude repository-only files', () => {
     for (const path of [
+      'index.ts',
+
       'AGENTS.md',
       '.github/OPTIMIZATION.md',
       'examples/os-install/README.md',
@@ -326,9 +272,8 @@ try {
     const manifest = JSON.parse(manifestContents) as PluginManifest;
     const codexManifest = JSON.parse(codexManifestContents) as CodexPluginManifest;
     assert.equal(packageMetadata.name, '@tanaab/openclaw-agent-system');
-    assert.equal(packageMetadata.dependencies?.['@1password/sdk'], '0.5.0');
-    assert.equal(packageMetadata.dependencies?.['@clack/prompts'], '1.6.0');
-    assert.equal(packageMetadata.optionalDependencies?.['@napi-rs/keyring'], '1.3.0');
+    assert.equal(packageMetadata.dependencies, undefined);
+    assert.equal(packageMetadata.optionalDependencies, undefined);
     assert.equal(packageMetadata.openclaw?.agentSystem?.codexPlugin, '@openclaw/codex@2026.11.12');
     assert.equal(packageMetadata.dependencies?.['@openclaw/codex'], undefined);
     assert.equal(packageMetadata.optionalDependencies?.['@openclaw/codex'], undefined);
@@ -346,7 +291,7 @@ try {
         'Resolves one manifest-authorized agent environment binding for built-in memory search.',
       source: 'exec',
       command: '${node}',
-      args: ['./dist/memory-secret-provider-entry.js'],
+      args: ['./memory-secret-provider-entry.js'],
       timeoutMs: 90_000,
       noOutputTimeoutMs: 90_000,
       maxOutputBytes: 1_048_576,
@@ -361,7 +306,36 @@ try {
         'XDG_RUNTIME_DIR',
       ],
     });
-    assert.deepEqual(packageMetadata.openclaw?.runtimeExtensions, ['./dist/index.js']);
+    assert.deepEqual(packageMetadata.openclaw?.extensions, ['./index.js']);
+  });
+
+  await check('type-check a manifest consumer without checkout dependencies', async () => {
+    const consumer = join(temporaryRoot, 'consumer');
+    const scope = join(consumer, 'node_modules', '@tanaab');
+    await mkdir(scope, { recursive: true });
+    await symlink(packageRoot, join(scope, 'openclaw-agent-system'), 'dir');
+    await writeFile(
+      join(consumer, 'manifest.mts'),
+      `import { loadManifest, type AgentManifest } from '@tanaab/openclaw-agent-system/manifest';
+const result = await loadManifest({workspaceDir: '.'});
+export function id(manifest: AgentManifest): string {return manifest.agent.id;}
+`,
+    );
+    await writeFile(
+      join(consumer, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          module: 'NodeNext',
+          strict: true,
+          types: ['node'],
+          typeRoots: [resolve('node_modules/@types')],
+          noEmit: true,
+          skipLibCheck: false,
+        },
+        files: ['manifest.mts'],
+      }),
+    );
+    await run(process.execPath, [resolve('node_modules/typescript/bin/tsc'), '-p', consumer]);
   });
 
   await check('ship discoverable Codex skills', async () => {
@@ -389,16 +363,20 @@ try {
   await check('ship the built Agent System plugin entry', async () => {
     const [localEntry, packedEntry] = await Promise.all([
       readFile(join(process.cwd(), 'dist', 'index.js')),
-      readFile(join(packageRoot, 'dist', 'index.js')),
+      readFile(join(packageRoot, 'index.js')),
     ]);
     assert.deepEqual(
       packedEntry,
-      withoutSourceMaps
-        ? withoutClawHubSourceMapReference('dist/index.js', localEntry)
-        : localEntry,
+      withoutSourceMaps ? withoutClawHubSourceMapReference('index.js', localEntry) : localEntry,
     );
 
-    const entryUrl = pathToFileURL(join(process.cwd(), 'dist', 'index.js'));
+    // supply only the host peer; the extracted plugin must resolve its own runtime.
+    const peers = join(temporaryRoot, 'node_modules');
+    await mkdir(peers);
+    await symlink(resolve('node_modules/openclaw'), join(peers, 'openclaw'), 'dir');
+    const manifestApi = await import(pathToFileURL(join(packageRoot, 'manifest.js')).href);
+    assert.equal(typeof manifestApi.loadManifest, 'function');
+    const entryUrl = pathToFileURL(join(packageRoot, 'index.js'));
     const builtModule = (await import(entryUrl.href)) as {
       default?: { id?: string; name?: string; register?: unknown };
     };
@@ -410,12 +388,12 @@ try {
   await check('ship the built Agent System memory secret provider entry', async () => {
     const [localEntry, packedEntry] = await Promise.all([
       readFile(join(process.cwd(), 'dist', 'memory-secret-provider-entry.js')),
-      readFile(join(packageRoot, 'dist', 'memory-secret-provider-entry.js')),
+      readFile(join(packageRoot, 'memory-secret-provider-entry.js')),
     ]);
     assert.deepEqual(
       packedEntry,
       withoutSourceMaps
-        ? withoutClawHubSourceMapReference('dist/memory-secret-provider-entry.js', localEntry)
+        ? withoutClawHubSourceMapReference('memory-secret-provider-entry.js', localEntry)
         : localEntry,
     );
   });
@@ -547,7 +525,7 @@ try {
     assert.equal(await readFile(unrelated, 'utf8'), '#!/bin/sh\nexit 9\n');
 
     await rm(cli);
-    const runtime = join(packageRoot, 'dist/codex/codex-runtime.js');
+    const runtime = join(packageRoot, 'codex/codex-runtime.js');
     const data = join(home, 'plugins/data/agent-system-local');
     const inspect = async (invocation = options) =>
       JSON.parse(
@@ -740,8 +718,8 @@ try {
       join(upgraded, '.codex-plugin/plugin.json'),
       JSON.stringify({ name: 'agent-system', version: 'next-version' }),
     );
-    await mkdir(join(upgraded, 'dist/codex'), { recursive: true });
-    await writeFile(join(upgraded, 'dist/codex/codex-runtime.js'), "console.log('upgraded');");
+    await mkdir(join(upgraded, 'codex'), { recursive: true });
+    await writeFile(join(upgraded, 'codex/codex-runtime.js'), "console.log('upgraded');");
     await select('next-version');
     await rm(join(cache, manifest.version));
     assert.equal((await run(cli, ['--version'], options)).output.trim(), 'upgraded');
@@ -751,7 +729,7 @@ try {
   await check(
     'resolve routing from packaged codex profiles without an openclaw gateway',
     async () => {
-      const runtime = join(packageRoot, 'dist', 'codex', 'codex-runtime.js');
+      const runtime = join(packageRoot, 'codex', 'codex-runtime.js');
       const pluginData = join(temporaryRoot, 'routing-data');
       const workspace = join(temporaryRoot, 'routing-workspace');
       await mkdir(workspace);
@@ -804,7 +782,7 @@ try {
   );
 
   await check('ship a confirmed Codex workspace binding interface', async () => {
-    const runtime = join(packageRoot, 'dist', 'codex', 'codex-runtime.js');
+    const runtime = join(packageRoot, 'codex', 'codex-runtime.js');
     const pluginData = join(temporaryRoot, 'codex-binding-data');
     const workspace = join(temporaryRoot, 'codex-binding-workspace');
     await mkdir(workspace);
@@ -874,7 +852,7 @@ try {
   });
 
   await check('ship the Codex runtime-aware setup interface', async () => {
-    const runtime = join(packageRoot, 'dist', 'codex', 'codex-runtime.js');
+    const runtime = join(packageRoot, 'codex', 'codex-runtime.js');
     const pluginData = join(temporaryRoot, 'codex-setup-data');
     const workspace = join(temporaryRoot, 'codex-setup-workspace');
     await mkdir(workspace);

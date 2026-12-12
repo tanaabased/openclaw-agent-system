@@ -76,7 +76,7 @@
 - Reuse the existing runtime-owned session lifecycle. For managed OpenClaw issue workflows, use Agent System's enrolled native session adapters; use the public channel lifecycle where it owns the required behavior. The GitHub channel provides readiness/status, not issue-session creation. Do not introduce a competing lifecycle, private API dependency, or direct session-store mutation.
 - Use Bun pinned in `.bun-version` for installs, scripts, and builds and Node.js pinned in `.node-version` for tests and OpenClaw. Never run the Gateway under Bun.
 - Keep TypeScript runtime boundaries aligned: root source uses Node.js types, scripts use Bun and Node.js types, and tests use Mocha and Node.js types.
-- Keep the Node-targeted build's package dependencies external.
+- Bundle application dependencies for Node, keep the OpenClaw SDK external, and stage native assets explicitly. Link and pack `dist`, not the checkout.
 - Do not run direct OpenClaw installation, plugin, or Gateway commands as routine repository validation; the GitHub Actions-only Leia material under `examples/` is the operational exception.
 
 ## GitHub notification messages

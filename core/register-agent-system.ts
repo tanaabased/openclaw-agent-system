@@ -42,7 +42,6 @@ import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
 import { runPluginCommandWithTimeout } from 'openclaw/plugin-sdk/run-command';
-import { resolveSecretRefValues } from 'openclaw/plugin-sdk/secret-ref-runtime';
 
 import { withPrivateStateLock } from './private-state-lock-context.ts';
 import createGoogleCapability from '../tools/google/capability.ts';
@@ -779,6 +778,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
       },
       async inspectConfiguredSecret({ config, id }) {
         try {
+          const { resolveSecretRefValues } = await import('openclaw/plugin-sdk/secret-ref-runtime');
           const resolved = await resolveSecretRefValues(
             [{ source: 'exec', provider: memorySecretProviderAlias, id }],
             { config, env: process.env },
