@@ -309,11 +309,15 @@ export default class GitRepositoryService {
     return { path, source, kind };
   }
 
-  async verify(
+  async verify(context: GitWorktreeServiceContext, path: string, source: string) {
+    return (await this.#inspect(context, path, source)).form;
+  }
+
+  async #inspect(
     context: GitWorktreeServiceContext,
     path: string,
     source: string,
-  ): Promise<'bare' | 'working'> {
+  ): Promise<{ form: 'bare' | 'working'; origin: string }> {
     await ensureRepositoryDirectory(path, false);
     const identity = gitRemoteIdentity(source);
     const origin = requireGitSuccess(
@@ -332,7 +336,7 @@ export default class GitRepositoryService {
       'repository identity inspection',
       await this.#run(context, path, ['rev-parse', '--is-bare-repository']),
     ).stdout.trim();
-    if (bare === 'true') return 'bare';
+    if (bare === 'true') return { form: 'bare', origin };
     if (
       bare !== 'false' ||
       requireGitSuccess(
@@ -341,7 +345,7 @@ export default class GitRepositoryService {
       ).stdout.trim() !== path
     )
       throw new RepositoryPreparationError('repository-path-conflict', path, identity);
-    return 'working';
+    return { form: 'working', origin };
   }
 
   async #prepareVerified(
@@ -356,7 +360,7 @@ export default class GitRepositoryService {
     const retained = await this.#record(layout, repositoryId);
     const exists = await repositoryPathKind(path);
     if (exists !== 'absent') {
-      const form = await this.verify(context, path, source);
+      const { form, origin } = await this.#inspect(context, path, source);
       if ((kind === 'working' && form !== 'working') || (kind === 'bare' && form !== 'bare'))
         throw new RepositoryPreparationError(
           'repository-path-conflict',
@@ -372,10 +376,6 @@ export default class GitRepositoryService {
           retained.temporaryPath,
         );
       if (kind !== 'local' && reconcileOrigin) {
-        const origin = requireGitSuccess(
-          'origin inspection',
-          await this.#run(context, path, ['remote', 'get-url', 'origin']),
-        ).stdout.trim();
         if (normalizeGitWorktreeRemote(origin) !== source)
           await this.#reconcileManagedOrigin(context, path, origin, source);
       }
