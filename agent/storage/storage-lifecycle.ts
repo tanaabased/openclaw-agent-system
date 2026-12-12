@@ -173,6 +173,8 @@ export interface BoundStorage {
       changeDispatchRecord(
         scope: string,
         journalScope: string,
+        id: string,
+        caller: string | undefined,
         change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
       ): Promise<void>;
       registerDispatchOccurrence(

@@ -24,7 +24,6 @@ import { implementationEntriesSchema } from '../tasks/implementation/implementat
 import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
 import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
 import {
-  assertDispatchStorage,
   dispatchStorageBytes,
   dispatchStorageViolation,
 } from '../tasks/dispatch/dispatch-storage.ts';
@@ -75,7 +74,7 @@ import { replyPublicationKey, replyPublicationReserved } from './reply-publicati
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
+import { and, or, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
@@ -1122,11 +1121,10 @@ class SqliteAgentStore extends SqliteDatabase {
             )
               throw new Error('notification-reset-in-progress');
             const current = normalizeDispatchPickup(
-              readDispatch(tx, scope) ?? {
+              readHeader(tx, scope) ?? {
                 version: 4,
                 scope: key.scope,
                 resetGeneration: 'initial',
-                records: [],
               },
             ) as DispatchEnvelope;
             if (current.scope !== key.scope || current.version !== 4)
@@ -1135,9 +1133,8 @@ class SqliteAgentStore extends SqliteDatabase {
               throw new Error('notification-reset-stale-operation');
             const issuePickup = reconcilePickupState(current.issuePickup, value);
             if (issuePickup !== current.issuePickup) {
-              const { records, ...header } = current;
-              header.issuePickup = issuePickup;
-              assertDispatchStorage({ ...header, records }, false);
+              const header = { ...current, issuePickup };
+              checkDispatchBudget(tx, scope, header);
               tx.update(dispatchState)
                 .set(dispatchStateRow(header, current))
                 .where(eq(dispatchState.scope, scope))
@@ -1869,6 +1866,8 @@ class SqliteAgentStore extends SqliteDatabase {
   changeDispatchRecord(
     scope: string,
     journalScope: string,
+    id: string,
+    caller: string | undefined,
     change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
   ) {
     return this.use(false, (db) =>
@@ -1883,11 +1882,41 @@ class SqliteAgentStore extends SqliteDatabase {
               .get()
           )
             throw new Error('notification-reset-in-progress');
-          const current = readDispatch(tx, scope);
-          if (!current || current.scope !== journalScope)
+          const header = readHeader(tx, scope);
+          if (!header || header.scope !== journalScope)
             throw snapshotGuard('journal-scope-mismatch');
+          const records = tx
+            .select()
+            .from(dispatchRecords)
+            .where(
+              and(
+                eq(dispatchRecords.scope, scope),
+                or(
+                  eq(dispatchRecords.id, id),
+                  caller === undefined ? undefined : eq(dispatchRecords.threadId, caller),
+                ),
+              ),
+            )
+            .orderBy(dispatchRecords.position)
+            .all()
+            .map((row) => {
+              if (row.id !== row.data.id) throw new Error('dispatch-state-invalid');
+              return dispatchRecordValue(row);
+            });
+          const current = {
+            scope: header.scope,
+            version: header.version,
+            resetGeneration: header.resetGeneration,
+            records,
+          };
           const before = custodyInputs(current.records);
           const record = change(current);
+          if (
+            record.id !== id ||
+            record.retirement?.worktreeRemovalAttemptedAt !== before.get(id)?.[1] ||
+            record.worktree !== before.get(id)?.[0]
+          )
+            throw snapshotGuard('record-or-caller-changed');
           assertCheckoutCustody(
             this.shared,
             db.$client,
@@ -1908,6 +1937,7 @@ class SqliteAgentStore extends SqliteDatabase {
             .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
             .run();
           if (written.changes !== 1) throw snapshotGuard('sqlite-record-update-count');
+          checkDispatchBudget(tx, scope, header);
         },
         { behavior: 'immediate' },
       ),

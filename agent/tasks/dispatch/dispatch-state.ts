@@ -358,7 +358,12 @@ export interface DispatchPersistence<R extends SharedDispatchRecord> {
     expected: Pick<DispatchState<R>, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
     occurrence: NonNullable<DispatchState<R>['openclawOccurrence']>,
   ): Promise<void>;
-  changeRecord(scope: string, change: (current: unknown) => R): Promise<void>;
+  changeRecord(
+    scope: string,
+    id: string,
+    caller: string | undefined,
+    change: (current: unknown) => R,
+  ): Promise<void>;
   read(): Promise<unknown>;
   readThread(threadId: string): Promise<unknown[]>;
   save(state: DispatchState<R>, expected: DispatchState<R>): Promise<void>;
@@ -741,7 +746,7 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await this.assertManagement();
     const findCaller = (state: DispatchState<R>) =>
       state.records.filter((r) => r.threadId === caller);
-    await this.contract.persistence.changeRecord(this.scope, (stored) => {
+    await this.contract.persistence.changeRecord(this.scope, id, caller, (stored) => {
       const raw = normalizeDispatchPickup(stored);
       this.validateEnvelope(raw);
       if (raw.resetGeneration !== before.resetGeneration)
