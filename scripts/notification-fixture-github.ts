@@ -17,6 +17,7 @@ type FixtureRequest =
   | { action: 'create'; title: string; body: string; run: string }
   | { action: 'assign'; number: number }
   | { action: 'comment'; number: number; body: string; run: string }
+  | { action: 'no-comments'; number: number }
   | { action: 'pulls'; branch: string };
 
 function json(result: AgentSystemCliResult): unknown {
@@ -81,6 +82,19 @@ export default async function notificationFixtureGitHub(
       Number.isSafeInteger(request.number) && request.number > 0,
       'positive fixture issue required',
     );
+  if (request.action === 'no-comments') {
+    const result = await read([
+      'api',
+      `repos/${repository}/issues/${request.number}/comments?per_page=1`,
+    ]);
+    const comments = json(result);
+    assert.ok(
+      Array.isArray(comments),
+      `fixture comment read failed: ${formatProviderDiagnostic(githubCliDiagnostic(result))}`,
+    );
+    assert.equal(comments.length, 0, 'draft must not publish a comment');
+    return true;
+  }
   const issue = `repos/${repository}/issues${request.action === 'create' ? '' : `/${request.number}`}`;
   if (request.action === 'create')
     assert.ok(
@@ -210,7 +224,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   const [action] = positionals;
   assert.ok(
-    positionals.length === 1 && ['create', 'assign', 'comment', 'pulls'].includes(action ?? ''),
+    positionals.length === 1 &&
+      ['create', 'assign', 'comment', 'pulls', 'no-comments'].includes(action ?? ''),
     'select create, assign, comment or pulls',
   );
   const request: FixtureRequest =
@@ -223,16 +238,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             : (values.body ?? ''),
           run: `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`,
         }
-      : action === 'pulls'
-        ? { action, branch: values.branch ?? '' }
-        : action === 'assign'
-          ? { action, number: Number(values.number) }
-          : {
-              action: 'comment',
-              number: Number(values.number),
-              body: values.body ?? '',
-              run: `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`,
-            };
+      : action === 'no-comments'
+        ? { action, number: Number(values.number) }
+        : action === 'pulls'
+          ? { action, branch: values.branch ?? '' }
+          : action === 'assign'
+            ? { action, number: Number(values.number) }
+            : {
+                action: 'comment',
+                number: Number(values.number),
+                body: values.body ?? '',
+                run: `${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}`,
+              };
   const value = await notificationFixtureGitHub(request, async (argv, timeoutMs) => {
     const result = spawnSync('openclaw', ['agent-system', 'tool', 'gh', '--', ...argv], {
       encoding: 'utf8',

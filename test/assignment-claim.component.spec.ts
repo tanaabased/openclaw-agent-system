@@ -32,6 +32,27 @@ const source: ClaimSource = {
 };
 
 describe('agent/assignment-claim', () => {
+  it('rolls back a stale independent insert that would exceed the combined claim budget', async () => {
+    const store = stores[0]!;
+    const { instanceId } = await store.identity();
+    const claim = { instanceId, firstPass: '界'.repeat(4096), attempted: false };
+    await store.checkpoint(async (state, save) => {
+      for (let i = 0; i < 330; i++) state.claims[i.toString(16).padStart(64, '0')] = claim;
+      await save();
+    });
+    const batch = (letter: string) =>
+      Object.fromEntries(Array.from({ length: 5 }, (_, i) => [letter.repeat(63) + i, claim]));
+    await store.checkpoint(async (state, save) => {
+      Object.assign(state.claims, batch('a'));
+      await store.checkpoint(async (peer, commit) => {
+        Object.assign(peer.claims, batch('b'));
+        await commit();
+      });
+      await assert.rejects(save(), /size limit/);
+    });
+    assert.equal(Object.keys((await store.read())!.claims).length, 335);
+  });
+
   let root: string;
   let stores: AssignmentClaimStore[];
   let comments: GitHubCanonicalIssueComment[];
@@ -234,6 +255,16 @@ describe('agent/assignment-claim', () => {
     assert.ok(results.every((result) => result.winnerId === comments[0]!.databaseId));
   });
 
+  it('initializes one identity across simultaneous first uses', async () => {
+    const location = codexStoragePaths(root);
+    await bindSqliteInstallation(location).install();
+    const ids = await Promise.all(
+      Array.from({ length: 4 }, () => bindInstanceStore(location).identity()),
+    );
+    for (const id of ids) assert.deepEqual(id, ids[0]);
+    assert.deepEqual(await bindInstanceStore(location).inspect(), ids[0]);
+  });
+
   it('should reserve once and reject a stale checkpoint on independent connections to the same database', async () => {
     const location = codexStoragePaths(root);
     const first = bindSqliteInstallation(location);
@@ -295,14 +326,23 @@ describe('agent/assignment-claim', () => {
         code: 'ENOENT',
       });
       assert.deepEqual(await peer.identity(), identity);
-      await assert.rejects(peer.rotate(identity.instanceId), {
-        code: 'private-state-file-lock-busy',
+      await assert.rejects(peer.rotate(identity.instanceId), /claim-publication-unconfirmed/);
+      await assert.rejects(
+        claimManualAssignment({ store: peer, client, source, requestId: 'duplicate' }),
+        /claim-publication-unconfirmed/,
+      );
+      const other = { ...source, issueNodeId: 'other', assignmentEventId: 'other-event' };
+      await claimManualAssignment({
+        store: peer,
+        client: { ...client, create },
+        source: other,
+        requestId: 'independent',
       });
     } finally {
       resume.resolve();
       await publishing;
     }
-    assert.equal(writes, 1);
+    assert.equal(writes, 2);
     assert.notEqual((await peer.rotate(identity.instanceId)).instanceId, identity.instanceId);
   });
 
@@ -503,6 +543,64 @@ describe('agent/assignment-claim', () => {
     assert.equal(writes, 1);
   });
 
+  for (const change of ['rotate', 'transfer', 'unrelated'])
+    it('checks final ownership after ' + change, async () => {
+      await pass(0, 'first');
+      await pass(0, 'second');
+      await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'old' });
+      const peer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+      let reads = 0;
+      const result = pass(0, 'third', {
+        verify: async () => {
+          if (++reads !== 2) return;
+          if (change === 'rotate') await peer.rotate((await peer.identity()).instanceId);
+          else if (change === 'transfer') {
+            const input = {
+              store: peer,
+              client,
+              source,
+              predecessorReceipt: 'old',
+              recoveryId: 'transfer',
+            };
+            await recoverAssignmentClaim({ ...input, operation: 'reserve' });
+            await recoverAssignmentClaim({
+              ...input,
+              operation: 'accept',
+              successorReceipt: 'new',
+            });
+          } else
+            await claimManualAssignment({
+              store: peer,
+              client,
+              source: { ...source, issueNodeId: 'other', assignmentEventId: 'other' },
+              requestId: 'independent',
+            });
+        },
+      });
+      if (change === 'unrelated') assert.equal((await result).status, 'owned');
+      else await assert.rejects(result, /claim-checkpoint-conflict/);
+      assert.equal(reads, 2);
+    });
+
+  it('keeps a pending automatic post scoped to its event and installation identity', async () => {
+    const identity = await stores[0]!.identity();
+    const result = await pass(0, 'first', {
+      create: async (...args) => {
+        assert.equal((await pass(0, 'second')).code, 'claim-publication-unconfirmed');
+        await assert.rejects(
+          stores[0]!.rotate(identity.instanceId),
+          /claim-publication-unconfirmed/,
+        );
+        const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
+        assert.equal((await pass(0, 'independent', {}, true, undefined, other)).status, 'pending');
+        return client.create(...args);
+      },
+    });
+    assert.equal(result.status, 'pending');
+    assert.equal((await pass(0, 'second')).status, 'owned');
+    assert.equal(writes, 2);
+  });
+
   it('should retry failed losing cleanup without blocking the winner', async () => {
     await race();
     const winnerId = parseAssignmentClaim(comments[0]!)!.instanceId;
@@ -534,6 +632,63 @@ describe('agent/assignment-claim', () => {
     assert.match(comments[0]!.body, /^Assignment accepted on `office-laptop`/u);
     assert.equal(parseAssignmentClaim(comments[0]!)!.instanceId, original.instanceId);
     assert.throws(() => stores[0]!.rename('bad<!--name'), /instance-name-invalid/u);
+  });
+
+  it('allows another claim while an acceptance edit is pending but fences its chat and identity', async () => {
+    await pass(0, 'first');
+    await pass(0, 'second');
+    const peer = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    const identity = await peer.identity();
+    const update = client.update.bind(client);
+    let edits = 0;
+    client.update = async (...args) => {
+      edits++;
+      await assert.rejects(
+        acceptAssignmentClaim({
+          store: peer,
+          client,
+          source,
+          nativeReceipt: 'other-chat',
+        }),
+        /claim-native-receipt-conflict/,
+      );
+      await assert.rejects(
+        acceptAssignmentClaim({
+          store: peer,
+          client,
+          source,
+          nativeReceipt: 'same-chat',
+        }),
+        /claim-acceptance-unconfirmed/,
+      );
+      await assert.rejects(peer.rotate(identity.instanceId), /claim-acceptance-unconfirmed/);
+      const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
+      await claimManualAssignment({ store: peer, client, source: other, requestId: 'independent' });
+      assert.ok((await peer.read())!.claims[assignmentClaimKey(other)]?.commentId);
+      await update(...args);
+    };
+    await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'same-chat' });
+    assert.equal(edits, 1);
+    await peer.rotate(identity.instanceId);
+  });
+
+  it('reconciles a lost acceptance reply only for the original chat without a second edit', async () => {
+    await pass(0, 'first');
+    await pass(0, 'second');
+    const update = client.update.bind(client);
+    let edits = 0;
+    client.update = async (...args) => {
+      edits++;
+      await update(...args);
+      throw new Error('acceptance-reply-lost');
+    };
+    const accept = (nativeReceipt: string) =>
+      acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt });
+    await assert.rejects(accept('review-chat'), /acceptance-reply-lost/);
+    stores[0] = bindInstanceStore(codexStoragePaths(join(root, 'a')));
+    await assert.rejects(accept('different-chat'), /claim-native-receipt-conflict/);
+    await accept('review-chat');
+    assert.equal(edits, 1);
   });
 
   it('should detach copied work on explicit rotation and reject a stale rotation', async () => {

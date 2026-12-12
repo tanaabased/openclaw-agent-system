@@ -1,11 +1,11 @@
-import type { ReplyDraft as Draft } from '../tasks/feedback/reply-store.ts';
+import type { ReplyDraft as Draft, ReplyInput } from '../tasks/feedback/reply-store.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
-import type { DirectEntry } from './local-operation-rows.ts';
+import type { DirectEntry, DirectEntrySelection } from './local-operation-rows.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import type { GitHubIdentity } from '../../channels/github/provider/work-item.ts';
 import type { AgentLockFamily } from './workflow-lock.ts';
 import type { RegistrationLedger } from './automation-backend.ts';
-import type { DispatchEnvelope } from './dispatch-backend.ts';
+import type { DiscoveryCheckpoint, DispatchEnvelope } from './dispatch-backend.ts';
 import type { SidebarChange, SidebarState } from '../codex-sidebar-journal.ts';
 import type { AgentRows, InstallationRows, WorkflowRecords } from './workflow-records.ts';
 import {
@@ -63,20 +63,33 @@ type DirectRow = AgentRows['directEntries'];
 export interface SessionStorage {
   workflowLockPath(family: AgentLockFamily, scope: string): string;
   hasReplyPublication(draft: Pick<Draft, 'authorNodeId' | 'publication'>): Promise<boolean>;
-  readReplies(scope: string): Promise<Draft[]>;
+  readReplies(scope: string, input?: ReplyInput): Promise<Draft[]>;
   saveReplies(
     scope: string,
     expected: ReadonlyMap<string, string>,
     changed: Draft[],
     removed: string[],
     checkSelection: boolean,
+    input?: ReplyInput,
   ): Promise<void>;
-  readDirectEntries(scope: string, kind: DirectRow['kind']): Promise<DirectEntry[]>;
+  readDirectEntries(
+    scope: string,
+    kind: DirectRow['kind'],
+    selection?: { id: string } | { target: string },
+  ): Promise<DirectEntry[]>;
+  removeImplementationEntries(
+    scope: string,
+    repositoryId: string,
+    subjectId: string,
+    expected: DirectEntry[],
+    receipts: ReadonlyMap<string | undefined, string>,
+  ): Promise<void>;
   saveDirectEntries(
     scope: string,
     kind: DirectRow['kind'],
     entries: DirectEntry[],
     expected: DirectEntry[],
+    selection?: DirectEntrySelection,
   ): Promise<void>;
 }
 
@@ -94,12 +107,13 @@ interface ScheduleLedgerStorage {
     }[]
   >;
 
-  readAutomationLedger(scope: string, nativeId?: string): Promise<unknown>;
+  readAutomationLedger(scope: string, selector?: string | { id: string }): Promise<unknown>;
   saveAutomationLedger(
     runtime: 'codex' | 'openclaw',
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
     owner?: InstallationRows['codexScheduleOwners'],
+    checkpoint?: 'review-baseline',
   ): Promise<void>;
 }
 
@@ -113,6 +127,7 @@ export interface BoundStorage {
         key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
         change: (current?: PickupEnrollment) => PickupEnrollment,
         validateCapacity?: (records: PickupEnrollment[]) => void,
+        preparation?: { storageScope: string; resetGeneration?: string },
       ): Promise<PickupEnrollment>;
       changeReport(
         id: string,
@@ -125,18 +140,77 @@ export interface BoundStorage {
         row: { scope: string; id: string; value: GitHubIdentity },
         validate: (entries: Record<string, GitHubIdentity>) => void,
       ): Promise<void>;
+      saveAutomationThread(
+        row: AgentRows['automationThreads'],
+        maximumBytes: number,
+      ): Promise<void>;
       replacePathProjection(value: AgentRows['pathProjections']['data']): Promise<void>;
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },
       ): Promise<string[]>;
+      readIssueOwners(scope: string, id: string): Promise<DispatchEnvelope | undefined>;
+      readDispatchHeader(scope: string): Promise<Omit<DispatchEnvelope, 'records'> | undefined>;
+      changeObservation(
+        scope: string,
+        journalScope: string,
+        change: (state: DispatchEnvelope) => DispatchEnvelope | undefined,
+      ): Promise<void>;
+      saveDiscovery(
+        scope: string,
+        checkpoint: DiscoveryCheckpoint,
+      ): Promise<DispatchEnvelope['discoveryProgress']>;
       listIntakeScopes(): Promise<string[]>;
-      readIntake(scope: string): Promise<IntakeState | undefined>;
+      readIntake(scope: string, ids?: string[]): Promise<IntakeState | undefined>;
+      readOwnerSnapshot(
+        scope: string,
+        selector:
+          | { threadId: string; pending?: boolean; alternate?: 'requestKey' | 'receiptThreadId' }
+          | { id: string }
+          | { reviews: true },
+      ): Promise<DispatchEnvelope | undefined>;
       readDispatchThread(scope: string, threadId: string): Promise<DispatchEnvelope['records']>;
-      readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
+      settleCheckoutRemoval(
+        scope: string,
+        generation: string | undefined,
+        id: string,
+        path: string,
+        attemptedAt: number,
+        failure?: string,
+      ): Promise<'reset' | 'settled' | 'changed'>;
+      claimCheckoutPreparation(path: string, owner: string): Promise<void>;
+      releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove'): Promise<void>;
+      readDispatch(scope: string, lifecycleId?: string): Promise<DispatchEnvelope | undefined>;
+      updateTasks(
+        scope: string,
+        journalScope: string,
+        ids: string[],
+        change: (id: string, record: DispatchEnvelope['records'][number] | undefined) => void,
+        expected?: { generation?: string; threadId?: string },
+      ): Promise<void>;
+      changeDispatchRecord(
+        scope: string,
+        journalScope: string,
+        id: string,
+        caller: string | undefined,
+        change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
+      ): Promise<void>;
+      registerDispatchOccurrence(
+        scope: string,
+        expected: Pick<DispatchEnvelope, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+        occurrence: NonNullable<DispatchEnvelope['openclawOccurrence']>,
+      ): Promise<void>;
+      changeDispatch<T>(
+        scope: string,
+        journalScope: string,
+        resetOwner: boolean,
+        change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+        lifecycleId?: string,
+      ): Promise<T>;
       saveDispatch(
         scope: string,
         state: DispatchEnvelope,
         expected: DispatchEnvelope,
+        resetOwner?: boolean,
       ): Promise<void>;
       changeIntake<T>(
         scope: string,
@@ -146,12 +220,16 @@ export interface BoundStorage {
       saveNotificationReset(record: NotificationResetRecord): Promise<void>;
       beginNotificationReset(
         record: NotificationResetRecord,
-        expected: IntakeState | undefined,
+        expected: { intake: IntakeState | undefined; records: DispatchEnvelope['records'] },
       ): Promise<void>;
       clearIntake(scope: string): Promise<void>;
     };
   installation: StorageDatabase &
     WorkflowRecords<InstallationRows> & {
+      activateGoogle(
+        row: InstallationRows['googleActivations'],
+        previousGeneration?: string,
+      ): Promise<boolean>;
       readScheduleOwner(
         scope: string,
       ): Promise<InstallationRows['codexScheduleOwners'] | undefined>;

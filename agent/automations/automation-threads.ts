@@ -6,6 +6,7 @@ import {
   type AutomationThreadSelection,
 } from './automation-thread-selection.ts';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
@@ -96,6 +97,7 @@ export interface AutomationThread {
   id: string;
   name?: string;
   archived?: boolean;
+  busy?: boolean;
   incarnation?: string;
   model?: string;
   effort?: string;
@@ -182,7 +184,10 @@ export default class AutomationThreads {
   resolve(jobs: ResolvedAutomation[], apply = false) {
     return this.reconcile(jobs, apply, false);
   }
-  /** inspect verified Codex destinations without making pending model changes a schedule gate. */
+  syncSchedules(jobs: ResolvedAutomation[]) {
+    return this.reconcile(jobs, true, false, true);
+  }
+  /** inspect verified destinations without making pending model changes a schedule gate. */
   inspectSchedules(
     jobs: ResolvedAutomation[],
     reportPlacement?: (automationId: string, matches: boolean) => void,
@@ -197,10 +202,12 @@ export default class AutomationThreads {
     jobs: ResolvedAutomation[],
     apply: boolean,
     execution: boolean,
-    inspectSchedules = false,
+    schedules = false,
     reportPlacement?: (automationId: string, matches: boolean) => void,
   ) {
-    const manageSettings = this.options.runtime === 'codex' || execution;
+    const codex = this.options.runtime === 'codex';
+    const manageSettings = codex || execution || schedules;
+    const openclawSchedule = !codex && schedules;
     let automationId: string | undefined;
     const selected = jobs
       .filter((job) => job.runtimes.includes(this.options.runtime))
@@ -208,28 +215,24 @@ export default class AutomationThreads {
         const selection = automationThreadSelection(job, this.options.runtime);
         return selection ? [{ job, selection }] : [];
       });
+    const perBinding =
+      openclawSchedule && apply && new Set(selected.map(({ selection }) => selection.key)).size > 1;
     const run = async () => {
       const ledger = await this.read();
       const save = async (record: ThreadRecord) => {
         const { key, nativeId, generation, retiredId, phase, ...value } = record;
-        const contents = JSON.stringify(ledger);
-        if (Buffer.byteLength(contents) > maximumBytes)
-          throw new Error('automation thread ownership exceeds its size limit');
-        await this.agentStorage.write([
+        await this.agentStorage.saveAutomationThread(
           {
-            table: 'automationThreads',
-            action: 'save',
-            row: {
-              scope: ledger.scope,
-              id: key,
-              nativeId: nativeId ?? null,
-              generation: generation ?? null,
-              retiredId: retiredId ?? null,
-              phase,
-              data: value,
-            },
+            scope: ledger.scope,
+            id: key,
+            nativeId: nativeId ?? null,
+            generation: generation ?? null,
+            retiredId: retiredId ?? null,
+            phase,
+            data: value,
           },
-        ]);
+          maximumBytes,
+        );
       };
       const names = automationThreadNames(jobs, this.options.runtime);
       const prepared = new Map<
@@ -339,7 +342,7 @@ export default class AutomationThreads {
         });
       }
       // Reject unavailable selections before journaling a potentially ambiguous native create.
-      if (manageSettings && this.adapter.validateSettings) {
+      if (codex && this.adapter.validateSettings) {
         for (const { settings, native, record, replace, automationId: id } of prepared.values()) {
           automationId = id;
           if (!settings || (!settings.model && !settings.effort) || record?.settingsUpdate)
@@ -377,11 +380,32 @@ export default class AutomationThreads {
           name?: string;
           settings?: AutomationThreadModelObservation;
           settingsCode?: string;
+          settingsChanged?: boolean;
         }
       >();
       const reconciledNative = new Map<string, AutomationThread>();
-      for (const [key, entry] of prepared) {
+      const applyBinding = async (
+        key: string,
+        entry: NonNullable<ReturnType<typeof prepared.get>>,
+      ) => {
         automationId = entry.automationId;
+        if (perBinding) {
+          const [live] = (
+            await this.agentStorage.read({ automationThreads: { scope: ledger.scope, id: key } })
+          ).automationThreads;
+          if (!isDeepStrictEqual(live && threadRecordFromRow(live), entry.record))
+            throw new AutomationError('automation-thread-ownership-invalid');
+          const id = entry.record?.nativeId ?? entry.selection.exact;
+          if (id) {
+            const observed = this.adapter.lookupFresh
+              ? await this.adapter.lookupFresh(id)
+              : await this.adapter.lookup(id);
+            const expected =
+              entry.native && (reconciledNative.get(entry.native.id) ?? entry.native);
+            if (!isDeepStrictEqual(observed, expected))
+              throw new AutomationError('automation-thread-ownership-invalid');
+          }
+        }
         const { selection, settings } = entry;
         let { record, native } = entry;
         if (native) native = reconciledNative.get(native.id) ?? native;
@@ -411,7 +435,7 @@ export default class AutomationThreads {
                 await save(pending);
               },
               fresh,
-              manageSettings ? settings : undefined,
+              codex ? settings : undefined,
             )
             .catch((error: unknown) => {
               if (
@@ -491,6 +515,7 @@ export default class AutomationThreads {
           await save(record);
           throw new AutomationThreadSettingsHandoff(native.id, { model, effort });
         };
+        let settingsChanged = false;
         let pendingSettings: AutomationThreadSettingsError | undefined;
         try {
           if (manageSettings && record?.settingsUpdate) {
@@ -530,6 +555,8 @@ export default class AutomationThreads {
             if (!this.adapter.updateSettings)
               throw settingsError('automation-thread-settings-unsupported');
             if (!apply) throw settingsError('automation-thread-model-drift');
+            if (openclawSchedule && native.busy)
+              throw settingsError('automation-thread-settings-busy');
             if (!record) {
               record = { key, phase: 'ready', nativeId: native.id };
               ledger.records.push(record);
@@ -562,6 +589,7 @@ export default class AutomationThreads {
               delete record.settingsUpdate;
               await save(record);
               native = observed;
+              settingsChanged = true;
             } else {
               if (failure instanceof AutomationError) {
                 if (
@@ -589,19 +617,29 @@ export default class AutomationThreads {
           }
         } catch (error) {
           const pending = record?.settingsUpdate;
+          if (!(error instanceof AutomationThreadSettingsError)) throw error;
+          const deferred =
+            openclawSchedule &&
+            (apply
+              ? ['automation-model-unavailable', 'automation-thread-settings-busy'].includes(
+                  error.code,
+                )
+              : ['automation-thread-model-drift', 'automation-thread-settings-busy'].includes(
+                  error.code,
+                ));
           if (
-            !inspectSchedules ||
-            this.options.runtime !== 'codex' ||
-            record?.phase !== 'ready' ||
-            !native.model ||
-            !native.effort ||
-            !(error instanceof AutomationThreadSettingsError) ||
-            !['automation-thread-model-drift', 'automation-thread-settings-busy'].includes(
-              error.code,
-            ) ||
-            (pending &&
-              (native.model !== pending.baseline.model ||
-                native.effort !== pending.baseline.effort))
+            !deferred &&
+            (!schedules ||
+              !codex ||
+              record?.phase !== 'ready' ||
+              !native.model ||
+              !native.effort ||
+              !['automation-thread-model-drift', 'automation-thread-settings-busy'].includes(
+                error.code,
+              ) ||
+              (pending &&
+                (native.model !== pending.baseline.model ||
+                  native.effort !== pending.baseline.effort)))
           )
             throw error;
           pendingSettings = error;
@@ -619,12 +657,26 @@ export default class AutomationThreads {
         resolved.set(key, {
           id: native.id,
           outcome,
-          ...(selection.managed && manageSettings
+          ...(selection.managed &&
+          manageSettings &&
+          (codex || execution || settings?.model || settings?.effort)
             ? { settings: pendingSettings?.settings ?? observation() }
             : {}),
+          ...(openclawSchedule && settingsChanged ? { settingsChanged: true } : {}),
           ...(pendingSettings ? { settingsCode: pendingSettings.code } : {}),
           ...(native.name ? { name: native.name } : {}),
         });
+      };
+      for (const [key, entry] of prepared) {
+        if (!perBinding) await applyBinding(key, entry);
+        else {
+          const aliases = [...prepared]
+            .filter(([, other]) => entry.native && other.native?.id === entry.native.id)
+            .map(([alias]) => alias);
+          await withAutomationThreadLock(this.agentStorage, ledger.scope, [key, ...aliases], () =>
+            applyBinding(key, entry),
+          );
+        }
       }
       return new Map(selected.map(({ job, selection }) => [job.id, resolved.get(selection.key)!]));
     };
@@ -642,8 +694,12 @@ export default class AutomationThreads {
         throw error;
       }
     };
-    if (!apply || !selected.length) return resolve();
-    const path = this.agentStorage.workflowLockPath('automation-threads', this.options.scope);
-    return withAutomationThreadLock(path, resolve);
+    if (!apply || !selected.length || perBinding) return resolve();
+    return withAutomationThreadLock(
+      this.agentStorage,
+      this.options.scope,
+      selected.map(({ selection }) => selection.key),
+      resolve,
+    );
   }
 }

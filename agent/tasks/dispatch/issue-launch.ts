@@ -17,8 +17,11 @@ import { automationHash } from '../../automation-hash.ts';
 import { githubOrigin } from './codex-dispatch-project.ts';
 import dispatchContext from './dispatch-context.ts';
 import { issueKey } from './dispatch-pending.ts';
-import type DispatchStore from './dispatch-state.ts';
-import type { SharedDispatchRecord } from './dispatch-state.ts';
+import {
+  dispatchOwner,
+  type default as DispatchStore,
+  type SharedDispatchRecord,
+} from './dispatch-state.ts';
 import { assertDispatchStorage } from './dispatch-storage.ts';
 import initialModelRouting from '../../models/initial-model-routing.ts';
 import { issueChatTitleGuidance } from './issue-chat-title.ts';
@@ -159,230 +162,252 @@ export default async function issueLaunch<
     for (const branch of [adopted.branch, adopted.base])
       await context.git(context.binding.workspace, ['check-ref-format', `refs/heads/${branch}`]);
   await context.assertCurrent();
-  return journal.exclusive(async (state, save) => {
-    const manual: OperatorIssue = {
-      version: 1,
-      id: automationHash([
-        input.scope,
-        client.identity.nodeId,
-        repo.nodeId,
-        item.nodeId,
+  const admitted = await journal.scoped(
+    { resource: 'launch:' + item.nodeId },
+    async (state, save) => {
+      const manual: OperatorIssue = {
+        version: 1,
+        id: automationHash([
+          input.scope,
+          client.identity.nodeId,
+          repo.nodeId,
+          item.nodeId,
+          context.binding.session,
+          context.inputId,
+        ]),
+        scope: input.scope,
+        receiving: { login: client.identity.login, nodeId: client.identity.nodeId },
+        workspaceDir: context.binding.workspace,
+        agentId: context.binding.agentId,
+        host: 'github.com',
+        repository: {
+          nodeId: repo.nodeId,
+          databaseId: repo.databaseId,
+          owner: { login: repo.owner.login, nodeId: repo.owner.nodeId },
+          name: repo.name,
+        },
+        issue: { nodeId: item.nodeId, databaseId: item.databaseId, number: item.number },
+        ...(pullRequest ? { pullRequest } : {}),
+        initiation: {
+          kind: 'operator',
+          session: context.binding.session,
+          incarnation: context.binding.incarnation,
+          turn: context.turnId,
+          input: context.inputId,
+        },
+        fresh: true,
+        selections: {
+          ...(action.mode ? { mode: action.mode } : {}),
+          ...action.stages,
+          ...(action.routing ? { routing: action.routing } : {}),
+        },
+        evidence: {
+          policyDigest: automationHash(context.manifest),
+          mode:
+            action.mode ?? context.manifest.github?.notifications?.issueAssignment?.mode ?? 'auto',
+          open: true,
+          repositoryReadable: true,
+        },
+        observedAt: context.now,
+        admittedAt: context.now,
+        status: 'admitted',
+        requiresRevalidation: true,
+      };
+      const key = issueKey(manual);
+      const ownership = managedOwner(
+        state.records,
         context.binding.session,
-        context.inputId,
-      ]),
-      scope: input.scope,
-      receiving: { login: client.identity.login, nodeId: client.identity.nodeId },
-      workspaceDir: context.binding.workspace,
-      agentId: context.binding.agentId,
-      host: 'github.com',
-      repository: {
-        nodeId: repo.nodeId,
-        databaseId: repo.databaseId,
-        owner: { login: repo.owner.login, nodeId: repo.owner.nodeId },
-        name: repo.name,
-      },
-      issue: { nodeId: item.nodeId, databaseId: item.databaseId, number: item.number },
-      ...(pullRequest ? { pullRequest } : {}),
-      initiation: {
-        kind: 'operator',
-        session: context.binding.session,
-        incarnation: context.binding.incarnation,
-        turn: context.turnId,
-        input: context.inputId,
-      },
-      fresh: true,
-      selections: {
-        ...(action.mode ? { mode: action.mode } : {}),
-        ...action.stages,
-        ...(action.routing ? { routing: action.routing } : {}),
-      },
-      evidence: {
-        policyDigest: automationHash(context.manifest),
-        mode:
-          action.mode ?? context.manifest.github?.notifications?.issueAssignment?.mode ?? 'auto',
-        open: true,
-        repositoryReadable: true,
-      },
-      observedAt: context.now,
-      admittedAt: context.now,
-      status: 'admitted',
-      requiresRevalidation: true,
-    };
-    const key = issueKey(manual);
-    const ownership = managedOwner(
-      state.records,
-      context.binding.session,
-      (record) =>
-        record.issueKey === key ||
-        Boolean(pullRequest && record.delivery?.pullRequest?.pullRequestNodeId === item.nodeId),
-    );
-    const exact =
-      state.records.find((entry) => entry.id === manual.id) ??
-      state.records.find(
+        (record) =>
+          record.issueKey === key ||
+          Boolean(pullRequest && record.delivery?.pullRequest?.pullRequestNodeId === item.nodeId),
+      );
+      const exact =
+        state.records.find((entry) => entry.id === manual.id) ??
+        state.records.find(
+          (entry) =>
+            entry.issueKey === key &&
+            entry.manualIssue?.initiation.session === context.binding.session &&
+            entry.manualIssue.initiation.incarnation === context.binding.incarnation &&
+            entry.manualIssue.initiation.input === context.inputId,
+        );
+      const pending = state.records.filter(
         (entry) =>
           entry.issueKey === key &&
-          entry.manualIssue?.initiation.session === context.binding.session &&
-          entry.manualIssue.initiation.incarnation === context.binding.incarnation &&
-          entry.manualIssue.initiation.input === context.inputId,
+          entry.sourceThreadId === context.binding.session &&
+          entry.manualIssue?.initiation.incarnation === context.binding.incarnation &&
+          !entry.reset &&
+          !entry.supersededBy &&
+          launchPending(entry),
       );
-    const pending = state.records.filter(
-      (entry) =>
-        entry.issueKey === key &&
-        entry.sourceThreadId === context.binding.session &&
-        entry.manualIssue?.initiation.incarnation === context.binding.incarnation &&
-        !entry.reset &&
-        !entry.supersededBy &&
-        launchPending(entry),
-    );
-    // a new issue request is independent; follow-ups may recover one unfinished request.
-    if (pullRequest && !exact && ownership.status === 'ambiguous')
-      throw new Error('launch-owner-ambiguous');
-    let record =
-      exact ??
-      (pullRequest ? ownership.owner : undefined) ??
-      (action.operation !== 'context' && pending.length === 1 ? pending[0] : undefined);
-    if (!record && action.operation !== 'context')
-      throw new Error(pending.length > 1 ? 'launch-owner-ambiguous' : 'launch-owner-unavailable');
-    if (record?.retirement || record?.reset || record?.supersededBy)
-      throw new Error('launch-owner-inactive');
-    if (record?.manualIssue?.pullRequest && pullRequest)
-      manualPullRequest(repo, item, record.manualIssue.pullRequest);
-    if (
-      record?.manualIssue &&
-      !record.request &&
-      !record.threadId &&
-      pullRequest &&
-      record.manualIssue.pullRequest?.headSha !== pullRequest.headSha
-    ) {
-      record.manualIssue.pullRequest = pullRequest;
-      record.context = JSON.stringify(evidence);
-      await save();
-    }
-    if (
-      adopted &&
-      record &&
-      automationHash(record.adoptedPullRequest) !== automationHash(adopted)
-    ) {
-      if (record.request || !record.adoptedPullRequest)
-        throw new Error('launch-pr-binding-changed');
-      record.adoptedPullRequest = adopted;
-      if ('project' in record) delete record.project;
-    }
-    if (record?.threadId) {
-      await input.verifyExisting(record);
-      await context.assertCurrent();
-      return {
-        status: 'existing' as const,
-        id: record.id,
-        destination: record.threadId,
-        sameConversation: record.threadId === context.binding.session,
-        phase: dispatchCreationStatus(record),
-        pending: launchPending(record),
-        instruction:
-          'Reuse this managed issue destination and its current stage. Do not create another session or repeat completed setup. If creation or assessment dispatch is pending, call launch reconcile with this target from the original launching conversation.',
-      };
-    }
-    if (
-      !pullRequest &&
-      issuePullRequestRecipients(context.manifest.github?.notifications, true)?.some(
-        (entry) => 'source' in entry,
+      // a new issue request is independent; follow-ups may recover one unfinished request.
+      if (pullRequest && !exact && ownership.status === 'ambiguous')
+        throw new Error('launch-owner-ambiguous');
+      let record =
+        exact ??
+        (pullRequest ? ownership.owner : undefined) ??
+        (action.operation !== 'context' && pending.length === 1 ? pending[0] : undefined);
+      if (!record && action.operation !== 'context')
+        throw new Error(pending.length > 1 ? 'launch-owner-ambiguous' : 'launch-owner-unavailable');
+      if (record?.retirement || record?.reset || record?.supersededBy)
+        throw new Error('launch-owner-inactive');
+      if (record?.manualIssue?.pullRequest && pullRequest)
+        manualPullRequest(repo, item, record.manualIssue.pullRequest);
+      if (
+        record?.manualIssue &&
+        !record.request &&
+        !record.threadId &&
+        pullRequest &&
+        record.manualIssue.pullRequest?.headSha !== pullRequest.headSha
+      ) {
+        record.manualIssue.pullRequest = pullRequest;
+        record.context = JSON.stringify(evidence);
+        await save();
+      }
+      if (
+        adopted &&
+        record &&
+        automationHash(record.adoptedPullRequest) !== automationHash(adopted)
+      ) {
+        if (record.request || !record.adoptedPullRequest)
+          throw new Error('launch-pr-binding-changed');
+        record.adoptedPullRequest = adopted;
+        if ('project' in record) delete record.project;
+      }
+      if (record?.threadId) {
+        const retained = record;
+        const related = (records: R[]) =>
+          records.filter(
+            (entry) =>
+              entry.issueKey === key ||
+              entry.threadId === context.binding.session ||
+              (pullRequest && entry.delivery?.pullRequest?.pullRequestNodeId === item.nodeId),
+          );
+        const expected = automationHash(related(state.records).map(dispatchOwner));
+        const existing = {
+          status: 'existing' as const,
+          id: record.id,
+          destination: record.threadId,
+          sameConversation: record.threadId === context.binding.session,
+          phase: dispatchCreationStatus(record),
+          pending: launchPending(record),
+          instruction:
+            'Reuse this managed issue destination and its current stage. Do not create another session or repeat completed setup. If creation or assessment dispatch is pending, call launch reconcile with this target from the original launching conversation.',
+        };
+        return async () => {
+          await input.verifyExisting(retained);
+          await context.assertCurrent();
+          const fresh = await journal.read();
+          if (
+            fresh.resetGeneration !== state.resetGeneration ||
+            automationHash(related(fresh.records).map(dispatchOwner)) !== expected
+          )
+            throw new Error('launch-owner-changed');
+          return existing;
+        };
+      }
+      if (
+        !pullRequest &&
+        issuePullRequestRecipients(context.manifest.github?.notifications, true)?.some(
+          (entry) => 'source' in entry,
+        )
       )
-    )
-      throw new Error('launch-assignment-actor-recipient-unavailable');
-    if (
-      record?.manualIssue &&
-      ((action.mode !== undefined && action.mode !== record.manualIssue.selections?.mode) ||
-        (action.stages !== undefined &&
-          automationHash(action.stages) !==
-            automationHash({
-              assessment: record.manualIssue.selections?.assessment,
-              implementation: record.manualIssue.selections?.implementation,
-            })) ||
-        (action.routing !== undefined &&
-          automationHash(action.routing) !==
-            automationHash(record.manualIssue.selections?.routing ?? null)))
-    )
-      throw new Error('launch-selections-conflict');
-    if (record && (!record.manualIssue || record.sourceThreadId !== context.binding.session))
-      throw new Error('launch-preparation-owner-required');
-    if (!record?.request) assertDispatchStorage(state, true);
-    if (!record) {
-      record = input.create({
-        id: manual.id,
-        manualIssue: manual,
-        issueKey: key,
-        sourceThreadId: context.binding.session,
+        throw new Error('launch-assignment-actor-recipient-unavailable');
+      if (
+        record?.manualIssue &&
+        ((action.mode !== undefined && action.mode !== record.manualIssue.selections?.mode) ||
+          (action.stages !== undefined &&
+            automationHash(action.stages) !==
+              automationHash({
+                assessment: record.manualIssue.selections?.assessment,
+                implementation: record.manualIssue.selections?.implementation,
+              })) ||
+          (action.routing !== undefined &&
+            automationHash(action.routing) !==
+              automationHash(record.manualIssue.selections?.routing ?? null)))
+      )
+        throw new Error('launch-selections-conflict');
+      if (record && (!record.manualIssue || record.sourceThreadId !== context.binding.session))
+        throw new Error('launch-preparation-owner-required');
+      if (!record?.request) assertDispatchStorage(state, true);
+      if (!record) {
+        record = input.create({
+          id: manual.id,
+          manualIssue: manual,
+          issueKey: key,
+          sourceThreadId: context.binding.session,
 
-        createdAt: context.now,
-        manifestDigest: automationHash(context.manifest),
-        context: JSON.stringify(evidence),
-      });
-      if (adopted) record.adoptedPullRequest = adopted;
-      state.records.push(record);
-    }
-    await save();
-    const policy = context.manifest.github?.notifications;
-    const route = policy && repositoryScope(policy, manual.repository, 'issue-assignment');
-    await launchAssignment({
-      manual: record.manualIssue!,
-      taskId: record.id,
-      records: state.records,
-      store: input.intakeStore,
-      client,
-      context,
-      save,
-      ...(route?.decision === 'swarm'
-        ? {
-            claim: async (event) => {
-              if (!input.claim) throw new Error('claim-runtime-unavailable');
-              return input.claim(event, record!.id);
-            },
-          }
-        : {}),
-    });
-    const routing = record.request
-      ? JSON.parse(record.routing!)
-      : await initialModelRouting({
-          models: context.manifest.models,
+          createdAt: context.now,
           manifestDigest: automationHash(context.manifest),
-          request: { action: 'inspect' },
-          runtime: context.binding.runtime,
-          workspace: context.binding.workspace,
-          observedAt: context.now,
-          resolveSkill: context.resolveSkill,
+          context: JSON.stringify(evidence),
         });
-    if (!record.request && 'instructions' in routing)
-      record.routingInstructions = routing.instructions;
-    await context.assertCurrent();
-    await save();
-    return {
-      status: 'routing-required' as const,
-      ...(record.manualIssue?.assignmentAttempt?.code
-        ? {
-            notice: {
-              code: record.manualIssue.assignmentAttempt.code,
-              message: 'Manual launch continues; assignment or shared claim was not confirmed.',
-            },
-          }
-        : {}),
-      id: record.id,
-      context: JSON.parse(record.context!),
-      digest: automationHash({
-        context: record.context,
-        ...(record.adoptedPullRequest ? { adoptedPullRequest: record.adoptedPullRequest } : {}),
-        manifest: record.manifestDigest,
-        instructions:
-          record.routingInstructions && routingInstructionsDigest(record.routingInstructions),
-      }),
-      issue: canonical,
-      routing: {
-        ...routing,
-        instructions: routingInstructionsReference(record.routingInstructions),
-      },
-      origin: record.manualIssue!.initiation,
-      instruction:
-        'Use the current model-routing profiles to read context.source and assess the issue using the verified routing metadata, then call launch prepare with the same target, assessment, and title. Preserve the original attempt on retry. ' +
-        issueChatTitleGuidance,
-    };
-  }, true);
+        if (adopted) record.adoptedPullRequest = adopted;
+        state.records.push(record);
+      }
+      await save();
+      const policy = context.manifest.github?.notifications;
+      const route = policy && repositoryScope(policy, manual.repository, 'issue-assignment');
+      await launchAssignment({
+        manual: record.manualIssue!,
+        taskId: record.id,
+        records: state.records,
+        store: input.intakeStore,
+        client,
+        context,
+        save,
+        ...(route?.decision === 'swarm'
+          ? {
+              claim: async (event) => {
+                if (!input.claim) throw new Error('claim-runtime-unavailable');
+                return input.claim(event, record!.id);
+              },
+            }
+          : {}),
+      });
+      const routing = record.request
+        ? JSON.parse(record.routing!)
+        : await initialModelRouting({
+            models: context.manifest.models,
+            manifestDigest: automationHash(context.manifest),
+            request: { action: 'inspect' },
+            runtime: context.binding.runtime,
+            workspace: context.binding.workspace,
+            observedAt: context.now,
+            resolveSkill: context.resolveSkill,
+          });
+      if (!record.request && 'instructions' in routing)
+        record.routingInstructions = routing.instructions;
+      await context.assertCurrent();
+      await save();
+      return {
+        status: 'routing-required' as const,
+        ...(record.manualIssue?.assignmentAttempt?.code
+          ? {
+              notice: {
+                code: record.manualIssue.assignmentAttempt.code,
+                message: 'Manual launch continues; assignment or shared claim was not confirmed.',
+              },
+            }
+          : {}),
+        id: record.id,
+        context: JSON.parse(record.context!),
+        digest: automationHash({
+          context: record.context,
+          ...(record.adoptedPullRequest ? { adoptedPullRequest: record.adoptedPullRequest } : {}),
+          manifest: record.manifestDigest,
+          instructions:
+            record.routingInstructions && routingInstructionsDigest(record.routingInstructions),
+        }),
+        issue: canonical,
+        routing: {
+          ...routing,
+          instructions: routingInstructionsReference(record.routingInstructions),
+        },
+        origin: record.manualIssue!.initiation,
+        instruction:
+          'Use the current model-routing profiles to read context.source and assess the issue using the verified routing metadata, then call launch prepare with the same target, assessment, and title. Preserve the original attempt on retry. ' +
+          issueChatTitleGuidance,
+      };
+    },
+  );
+  return typeof admitted === 'function' ? admitted() : admitted;
 }

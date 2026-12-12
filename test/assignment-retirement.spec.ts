@@ -232,7 +232,7 @@ describe('assignment retirement', () => {
       h.fixture.item.state = 'closed';
       await h.run();
       assert.equal(h.cleanups(), 0);
-      assert.equal(workflowStatus(h.record), 'retired');
+      assert.equal(workflowStatus(h.record), 'retirement-pending');
       assert.equal(h.record.retirement?.at, baseline + 120 * 60_000);
       h.advance(60);
       await h.run();
@@ -1032,13 +1032,12 @@ describe('assignment retirement', () => {
     h.fixture.item.state = 'closed';
     h.setBusy(true);
     await h.run();
-    const retiredAt = h.record.retirement?.retiredAt;
-    assert.equal(retiredAt, baseline);
-    assert.equal(workflowStatus(h.record), 'retired');
-    assert.equal(h.record.retirement?.code, 'retirement-native-work-unresolved');
+    assert.equal(h.record.retirement?.retiredAt, undefined);
+    assert.equal(workflowStatus(h.record), 'retirement-pending');
     h.advance(60);
     await h.run();
-    assert.equal(h.record.retirement?.retiredAt, retiredAt);
+    assert.equal(h.record.retirement?.retiredAt, baseline + 60 * 60_000);
+    assert.equal(h.record.retirement?.code, 'retirement-native-work-unresolved');
     assert.equal(h.cleanups(), 0);
     h.setBusy(false);
     h.advance(1);

@@ -324,6 +324,87 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
+  it('should keep inspections local and refresh feedback at each publication effect', async () => {
+    let local: boolean | undefined;
+    input.assertLocal = async () => {
+      local = true;
+    };
+    input.assertCurrent = async () => {
+      local = false;
+    };
+    const connect = input.connect;
+    input.connect = async () => {
+      const connection = await connect();
+      return {
+        ...connection,
+        async git(argv) {
+          if (['remote', 'rev-list'].includes(argv[0]!)) assert.equal(local, true);
+          if (argv[0] === 'push') assert.equal(local, false);
+          local = undefined;
+          return connection.git(argv);
+        },
+        account: {
+          ...connection.account,
+          async execute(...args) {
+            const [argv] = args;
+            const write = argv.includes('POST') || argv.includes('graphql');
+            assert.equal(local, !write);
+            local = undefined;
+            return connection.account.execute(...args);
+          },
+        },
+      };
+    };
+    await request('publish', { title: 'Fix issue', body: 'Closes #3' });
+    assert.equal(creates, 1);
+    assert.equal(linkWrites, 1);
+  });
+  it('keeps checkout reads local and rechecks feedback before publication', async () => {
+    let local = false;
+    let inspected = false;
+    input.assertLocal = async () => {
+      local = true;
+    };
+    input.assertCurrent = async () => {
+      local = false;
+      if (inspected) throw new Error('feedback-revoked');
+    };
+    const connect = input.connect;
+    input.connect = async () => {
+      const connection = await connect();
+      return {
+        ...connection,
+        async git(argv) {
+          if (argv[0] === 'status') {
+            assert.ok(local);
+            inspected = true;
+          }
+          return connection.git(argv);
+        },
+      };
+    };
+    await assert.rejects(
+      request('publish', { title: 'Fix issue', body: 'Closes #3' }),
+      /feedback-revoked/,
+    );
+    assert.ok(inspected);
+    assert.equal(creates, 0);
+    assert.equal(remote, '');
+  });
+
+  it('should trace publication stages without a failing diagnostic sink interrupting the write', async () => {
+    const events: string[] = [];
+    input.trace = ({ stage, status }) => {
+      events.push(stage + ':' + status);
+      throw new Error('diagnostic-sink-unavailable');
+    };
+    await publish();
+    for (const stage of ['git-push', 'git-readback', 'github-request', 'receipt-save']) {
+      assert.ok(events.indexOf(stage + ':start') >= 0);
+      assert.ok(events.indexOf(stage + ':done') > events.indexOf(stage + ':start'));
+    }
+    assert.equal(creates, 1);
+  });
   it('should deliver through a third branch without changing settled receipts or duplicating an uncertain pr', async () => {
     input.operator = true;
     const first = await publish();

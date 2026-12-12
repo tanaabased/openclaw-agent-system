@@ -92,6 +92,46 @@ describe('agent/codex task-handoff', () => {
     assert.equal(retire.status, 'retire-available');
   });
 
+  it('should let another issue write during handoff preview and reject apply after reset', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: 'issue-thread' },
+    });
+    fixtureState.native!.followUpUserTurn = true;
+    fixtureState.native!.turnId = 'follow-up';
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const child = { threadId: 'issue-thread' };
+    const find = fixtureState.deps.native!.find;
+    fixtureState.deps.native!.find = async (...args) => {
+      await journal.exclusive(async (state, save) => {
+        state.records.push({
+          id: 'b'.repeat(64),
+          issueKey: 'c'.repeat(64),
+          intakeId: 'd'.repeat(64),
+          createdAt: fixtureState.now,
+          sourceThreadId: 'intake-thread',
+          manifestDigest: state.records[0]!.manifestDigest,
+        });
+        await save();
+      }, false);
+      assert.equal((await journal.read()).records.length, 2);
+      await journal.reset('during-preview');
+      return find(...args);
+    };
+    const preview = await fixtureState.request('handoff', { id: prepared.id }, child);
+    assert.equal(preview.status, 'handoff-available');
+    fixtureState.deps.native!.find = find;
+    fixtureState.gitCalls.length = 0;
+    await assert.rejects(
+      fixtureState.request('handoff', { id: prepared.id, digest: preview.digest }, child),
+      /dispatch-handoff-unavailable/,
+    );
+    assert.deepEqual(fixtureState.gitCalls, []);
+    assert.deepEqual((await journal.read()).records, []);
+  });
+
   it('should preserve issue state when native access needs host approval', async () => {
     const prepared = await fixtureState.prepare();
     const before = await fixtureState.readDispatchState();
@@ -125,6 +165,23 @@ describe('agent/codex task-handoff', () => {
     assert.equal((await fixtureState.report()).status, 'continue');
     assert.equal((await fixtureState.next()).status, 'routing-required');
     assert.equal((await fixtureState.report()).status, 'continue');
+  });
+
+  it('allows dispatch to proceed during the report occurrence lookup without reviving a reset run', async () => {
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const native = fixtureState.deps.native!;
+    const occurrence = native.occurrence;
+    native.occurrence = async (...args) => {
+      const observed = await occurrence(...args);
+      await journal.exclusive(async (state, save) => {
+        state.checked = { at: 1, digest: 'a'.repeat(64) };
+        await save();
+      }, false);
+      await journal.reset('during-report');
+      return observed;
+    };
+    await assert.rejects(fixtureState.report(), /notification-reset-stale-operation/);
+    assert.equal((await journal.read()).run, undefined);
   });
 
   it('should retain cards and require continuation after an early report', async () => {

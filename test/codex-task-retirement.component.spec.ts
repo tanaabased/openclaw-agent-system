@@ -10,6 +10,35 @@ import codexDispatchFixture from './codex-dispatch-fixture.ts';
 
 describe('agent/codex task-retirement', () => {
   const fixtureState = codexDispatchFixture();
+  it('allows dispatch during routine membership checks and discards a reset observation', async () => {
+    const prepared = await fixtureState.prepare();
+    fixtureState.created();
+    await fixtureState.request('reconcile', {
+      id: prepared.id,
+      receipt: { threadId: fixtureState.native!.id },
+    });
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const find = fixtureState.deps.native!.find;
+    let entered = false;
+    fixtureState.deps.native!.find = async (input) => {
+      const observed = await find(input);
+      await journal.exclusive(async (state, save) => {
+        state.checked = { at: 1, digest: 'a'.repeat(64) };
+        await save();
+      }, false);
+      entered = true;
+      await journal.reset('during-membership');
+      return observed;
+    };
+    fixtureState.now += 60_001;
+    await assert.rejects(
+      reconcileCodexLifecycle(fixtureState.pluginData, fixtureState.deps),
+      /notification-reset-stale-operation/,
+    );
+    assert.ok(entered);
+    assert.deepEqual((await journal.read()).records, []);
+  });
+
   it('should retire old coordinator tasks through the current coordinator and retain native provenance', async () => {
     await fixtureState.writeCleanup(0);
     const prepared = await fixtureState.prepare();
@@ -49,6 +78,10 @@ describe('agent/codex task-retirement', () => {
     const operator = { threadId: 'operator' };
     const preview = await fixtureState.request('retire', { id: prepared.id }, operator);
     assert.equal(preview.status, 'retire-available');
+    await journal.transaction(async (state, save) => {
+      state.records[0]!.lifecycleCheckedAt = fixtureState.now + 1;
+      await save();
+    });
     const applied = await fixtureState.request(
       'retire',
       { id: prepared.id, digest: preview.digest },

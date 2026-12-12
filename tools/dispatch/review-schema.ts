@@ -2,7 +2,12 @@ import { Type, type Static } from 'typebox';
 import { Value } from 'typebox/value';
 
 import { assessmentSchema, selectedProfileSchema } from '../../agent/models/model-routing.ts';
-import { reviewDraftSchema } from '../../channels/github/provider/review-draft.ts';
+import WorkflowRequestError from '../../agent/tasks/workflow-request-error.ts';
+import {
+  assertReviewDraft,
+  ReviewDraftValidationError,
+  reviewDraftSchema,
+} from '../../channels/github/provider/review-draft.ts';
 
 /** authored choices only; native invocation selects ownership, credentials and retained effects. */
 export const reviewRequestSchema = Type.Object(
@@ -28,9 +33,22 @@ export const reviewRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export function assertReviewRequestDraft(authored: object) {
+  if (!('draft' in authored) || authored.draft === undefined) return;
+  try {
+    assertReviewDraft(authored.draft);
+  } catch (error) {
+    if (!(error instanceof ReviewDraftValidationError)) throw error;
+    throw new WorkflowRequestError(error.code, error.instruction);
+  }
+}
+
 export function parseReviewRequest(authored: Record<string, unknown>) {
   type ReviewRequest = Static<typeof reviewRequestSchema>;
-  if (!Value.Check(reviewRequestSchema, authored)) throw new Error('review-request-invalid');
+  if (!Value.Check(reviewRequestSchema, authored)) {
+    assertReviewRequestDraft(authored);
+    throw new Error('review-request-invalid');
+  }
   const input: ReviewRequest = authored;
   const allowed: Record<ReviewRequest['operation'], string[]> = {
     check: [],

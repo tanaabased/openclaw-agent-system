@@ -2,9 +2,23 @@ import assert from 'node:assert/strict';
 
 import codexReply from '../agent/tasks/feedback/codex-reply.ts';
 import openClawReply from '../agent/tasks/feedback/openclaw-reply.ts';
+import { assertDispatchModelRequest } from '../tools/dispatch/tool-schema.ts';
 import { parseReplyRequest } from '../tools/dispatch/reply-schema.ts';
 
 describe('tools/dispatch/reply-schema', () => {
+  it('rejects ambiguous composition before binding and accepts an explicit reply', () => {
+    const input = { operation: 'compose', privateText: 'not for diagnostics' };
+    assert.throws(
+      () => assertDispatchModelRequest(input),
+      (error: Error) => {
+        assert.match(error.message, /action.*reply.*delivery/);
+        assert.doesNotMatch(error.message, /not for diagnostics/);
+        return true;
+      },
+    );
+    assertDispatchModelRequest({ ...input, action: 'reply' });
+  });
+
   it('should accept authored content without model-supplied runtime metadata', () => {
     const request = { action: 'reply', operation: 'compose', privateText: 'The change is ready.' };
     assert.deepEqual(parseReplyRequest(request), request);

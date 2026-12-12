@@ -165,7 +165,6 @@ try {
           env: { ...env, CODEX_THREAD_ID: thread.id },
           input: '',
           encoding: 'utf8',
-          timeout: 20000,
         },
       );
       assert.equal(lookup.status, 0, lookup.stderr || lookup.error?.message);

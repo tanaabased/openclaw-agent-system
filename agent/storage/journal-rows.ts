@@ -1,6 +1,7 @@
 import type { IntakeRecord, IntakeState } from '../../channels/github/intake/record-store.ts';
 import type { DispatchEnvelope } from './dispatch-backend.ts';
 
+import { rememberWriters, writersFor } from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
 type JsonObject = Record<string, unknown>;
 type Field = readonly [column: string, path: string, kind: 'string' | 'number'];
 function object(value: unknown): value is JsonObject {
@@ -75,8 +76,11 @@ export function intakeStateValue(row: ReturnType<typeof intakeStateRow>) {
   return restore(row, intakeStateFields) as Omit<IntakeState, 'records'>;
 }
 
-const dispatchRecordFields = [
+export const dispatchRecordFields = [
   ['issueKey', 'issueKey', 'string'],
+  ['worktree', 'worktree', 'string'],
+  ['requestKey', 'request.key', 'string'],
+  ['receiptThreadId', 'receiptThreadId', 'string'],
   ['intakeId', 'intakeId', 'string'],
   ['sourceThreadId', 'sourceThreadId', 'string'],
   ['threadId', 'threadId', 'string'],
@@ -88,11 +92,17 @@ const dispatchRecordFields = [
   ['retirementAt', 'retirement.at', 'number'],
   ['retirementEligibleAt', 'retirement.eligibleAt', 'number'],
 ] as const;
-export function dispatchRecordRow(value: DispatchEnvelope['records'][number]) {
-  return split(value, dispatchRecordFields);
+export function dispatchRecordRow(
+  value: DispatchEnvelope['records'][number],
+  previous?: DispatchEnvelope['records'][number],
+) {
+  return { ...split(value, dispatchRecordFields), writers: writersFor(value, previous) };
 }
 export function dispatchRecordValue(row: ReturnType<typeof dispatchRecordRow>) {
-  return restore(row, dispatchRecordFields) as DispatchEnvelope['records'][number];
+  return rememberWriters(
+    restore(row, dispatchRecordFields) as DispatchEnvelope['records'][number],
+    row.writers,
+  );
 }
 
 const dispatchStateFields = [
@@ -101,8 +111,11 @@ const dispatchStateFields = [
   ['discoveryCheckedAt', 'discoveryCheckedAt', 'number'],
   ['intakeHealth', 'intakeHealth', 'string'],
 ] as const;
-export function dispatchStateRow(value: Omit<DispatchEnvelope, 'records'>) {
-  return split(value, dispatchStateFields);
+export function dispatchStateRow(
+  value: Omit<DispatchEnvelope, 'records'>,
+  previous?: Omit<DispatchEnvelope, 'records'>,
+) {
+  return { ...split(value, dispatchStateFields), writers: writersFor(value, previous, true) };
 }
 export function dispatchStateValue(row: ReturnType<typeof dispatchStateRow>) {
   return restore(row, dispatchStateFields) as Omit<DispatchEnvelope, 'records'>;

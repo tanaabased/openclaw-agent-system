@@ -179,6 +179,67 @@ describe('agent/notification reset recovery', () => {
     assert.equal((await peer.read())!.baselineAt, 100);
   });
 
+  it('rejects an already prepared dispatch write while the reset owns its inventory', async () => {
+    const persistence = sqliteDispatchPersistence(
+      bindSqliteStorage(sqlite.sqliteInstallation, 'tester').agent,
+      scope,
+    );
+    const journal = new CodexDispatchStore(scope, persistence);
+    const before = await journal.read();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    adapter.pause = async () => {
+      entered.resolve();
+      await release.promise;
+      return { status: 'done' };
+    };
+    const reset = run();
+    try {
+      await entered.promise;
+      await assert.rejects(
+        persistence.save({ ...before, intakeHealth: 'stale' }, before),
+        /notification-reset-in-progress/,
+      );
+    } finally {
+      release.resolve();
+      await reset;
+    }
+    assert.equal((await journal.read()).intakeHealth, undefined);
+  });
+
+  it('rejects a reset inventory if a dispatch claim commits before reset admission', async () => {
+    const peer = new CodexDispatchStore(
+      scope,
+      sqliteDispatchPersistence(
+        bindSqliteStorage(sqlite.sqliteInstallation, 'tester').agent,
+        scope,
+      ),
+    );
+    const preview = await previewNotificationReset(store, adapter, false);
+    adapter.snapshot = async () => {
+      await peer.transaction(async (state, save) => {
+        const id = 'b'.repeat(64);
+        state.records.push({
+          id,
+          intakeId: id,
+          issueKey: id,
+          sourceThreadId: 'coordinator',
+          createdAt: 1,
+          manifestDigest: 'manifest',
+        });
+        await save();
+      });
+      return structuredClone(snapshot);
+    };
+    await assert.rejects(
+      resetNotifications({ store, adapter, preview }),
+      /notification-reset-preview-changed/,
+    );
+    assert.equal(await store.read(), undefined);
+    assert.deepEqual(events, []);
+    assert.equal((await peer.read()).records.length, 1);
+  });
+
   it('should preserve independent pickup receipts across a lost pause and partial coordinator replacement', async () => {
     let paused = false;
     let pauses = 0;
@@ -249,6 +310,17 @@ describe('agent/notification reset recovery', () => {
     assert.equal(retry.status, 'incomplete');
     assert.ok('pendingJob' in retry && retry.pendingJob === 'pickup');
     assert.ok(!('request' in retry));
+  });
+
+  it('should reset while a prior dispatch writer holds the lock and reject its stale save', async () => {
+    const journal = new CodexDispatchStore(scope, sqliteDispatchPersistence(sqlite.agent, scope));
+    const resetter = new CodexDispatchStore(scope, sqliteDispatchPersistence(sqlite.agent, scope));
+    await journal.exclusive(async (state, save) => {
+      await resetter.reset('replacement');
+      state.resetGeneration = 'stale';
+      await assert.rejects(save(), { message: 'notification-reset-stale-operation' });
+    });
+    assert.equal((await journal.read()).resetGeneration, 'replacement');
   });
 
   it('should atomically keep the latest pickup evidence and retain it when clear is replayed', async () => {

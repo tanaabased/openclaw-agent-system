@@ -1,3 +1,4 @@
+import type { LockDiagnostic, PrivateStateContention } from '../core/private-state-file-lock.ts';
 import { intakeRemediation } from '../channels/github/intake/record-store.ts';
 import debugCard from '../channels/github/presentation/debug.ts';
 import retirementNotice from './tasks/retirement/retirement-notice.ts';
@@ -169,7 +170,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic, scan?: string): 
       severity: 'warning',
       title: 'Tracking files are temporarily busy',
       summary:
-        'Another operation is updating the tracking files. This attempt could not finish within its bounded wait.',
+        'This attempt could not acquire the tracking file lock within its acquisition policy.',
       next: 'The next scheduled check will retry. Keep existing work and receipts. Do not delete the lock or reset the chat; if this persists, inspect the operation holding the journal.',
     };
   if (code === 'dispatch-recovery-stale')
@@ -261,8 +262,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic, scan?: string): 
     return {
       severity: 'warning',
       title: 'Tracking state changed during the update',
-      summary:
-        'Another update changed the saved private-state snapshot before this change could be retained.',
+      summary: 'The proposed change failed a private-state consistency check and was not saved.',
       next: 'Preserve the existing records and work. Read the latest snapshot, reconcile the intended update against it, and retry only after checking for concurrent changes.',
     };
 
@@ -390,9 +390,12 @@ export default function workflowNotice(input: {
   changed: boolean;
   emoji?: string;
   code?: string;
+  origin?: LockDiagnostic;
+  contention?: PrivateStateContention;
   providerDiagnostic?: ProviderDiagnostic;
   issue?: { label: string; url: string };
   actionMarkdown?: string;
+  conflictReason?: string;
   facts?: { label: string; value: string }[];
 }) {
   const diagnostic = input.providerDiagnostic
@@ -408,9 +411,10 @@ export default function workflowNotice(input: {
     input.event === 'failure'
       ? failure(code ?? 'unknown', diagnostic, input.scan)
       : events[input.event];
-  const copy: NoticeCopy = input.scan
-    ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
-    : reason;
+  const copy: NoticeCopy =
+    input.scan && !storageMigrationNotice(code)
+      ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
+      : reason;
   const facts = [
     ...(input.scan ? [{ label: 'Workflow', value: text(input.scan) }] : []),
     ...(input.issue
@@ -421,7 +425,26 @@ export default function workflowNotice(input: {
       label: code === 'delivery-linkage-retried' ? 'Outcome' : 'Next step',
       value: input.actionMarkdown ?? copy.next,
     },
+    ...(code === 'private-state-snapshot-conflict' && input.conflictReason
+      ? [{ label: 'Conflict check', value: text(input.conflictReason) }]
+      : []),
     ...(input.facts ?? []),
+    ...(input.origin
+      ? [
+          {
+            label: 'Lock diagnostic',
+            value: [
+              input.contention?.operation,
+              input.origin.reason,
+              `${input.origin.elapsedMs} ms elapsed`,
+              input.origin.budgetMs !== undefined && `${input.origin.budgetMs} ms budget`,
+              `holder: ${input.contention?.holderOperation ?? 'unknown'}`,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          },
+        ]
+      : []),
     ...(diagnostic?.httpStatus
       ? [{ label: 'HTTP status', value: String(diagnostic.httpStatus) }]
       : []),

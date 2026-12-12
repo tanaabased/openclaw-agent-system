@@ -396,9 +396,11 @@ export default async function planCodexAutomations(options: {
     version: 1,
     scope,
     workspace,
-    manifestDigest: options.manifestDigest,
+    manifestDigest: applicable.some((job) => job.origin === 'builtin')
+      ? options.manifestDigest
+      : undefined,
     desired: applicable.map((job) => automationContent(job, 'codex', options.defaults).content),
-    saved,
+    saved: [...owned.values()],
     records,
     // first activation is chosen during preparation, not a stale-plan input.
     // desired content, saved state and records still bind every authored choice.

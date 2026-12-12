@@ -28,8 +28,114 @@ export interface RetirementCleanupResult {
   unavailableSession?: NonNullable<Retirement['sessionUnavailableObserved']>['session'];
   code?: string;
 }
+type MembershipReason = 'issue-closed' | 'assignment-removed' | undefined;
+
+export function lifecycleCandidates<R extends SharedDispatchRecord>(input: {
+  records: R[];
+  workflow?: 'issue-assignment' | 'review-request';
+  targetId?: string;
+  now: number;
+}) {
+  return input.records
+    .filter((record) => Boolean(record.reviewAdmission) === (input.workflow === 'review-request'))
+    .filter((record) => !record.supersededBy && !record.reset)
+    .filter((record) => !input.targetId || record.id === input.targetId)
+    .filter(
+      (record) =>
+        input.targetId === record.id ||
+        (record.lifecycleCheckedAt ?? -Infinity) + 60000 <= input.now ||
+        record.retirement?.code === 'retirement-native-inventory-required' ||
+        record.retirement?.archiveAttempt,
+    )
+    .sort(
+      (a, b) =>
+        (a.lifecycleCheckedAt ?? 0) - (b.lifecycleCheckedAt ?? 0) ||
+        Number(Boolean(b.lifecyclePending)) - Number(Boolean(a.lifecyclePending)),
+    )
+    .slice(0, 12);
+}
+
+export async function observeMembership(
+  input: {
+    client: GitHubNotificationIntakeClient;
+    policy: NonNullable<ReturnType<typeof assignmentIntakePolicy>>;
+    budget?: DiscoveryBudget;
+    now: number;
+  },
+  admission: TaskAdmission,
+  target: SharedDispatchRecord,
+): Promise<MembershipReason> {
+  return (await readMembership(input, admission, target)).reason;
+}
+
+async function readMembership(
+  input: Parameters<typeof observeMembership>[0],
+  admission: TaskAdmission,
+  target: SharedDispatchRecord,
+) {
+  const { client, policy, now } = input;
+  const read = <T>(operation: string, run: () => Promise<T>) =>
+    input.budget ? input.budget.read(operation, run) : run();
+  input.budget?.check();
+  if (
+    !githubIdentityMatches(client.identity, admission.receiving) ||
+    client.identity.login.toLowerCase() !== policy.username.toLowerCase()
+  )
+    throw new Error('dispatch-receiver-account-changed');
+  const repo = await read('lifecycle-repository', () =>
+    client.getRepository(admission.repository.owner.login, admission.repository.name),
+  );
+  input.budget?.check();
+  if (
+    repo.nodeId !== admission.repository.nodeId ||
+    repo.databaseId !== admission.repository.databaseId
+  )
+    throw new Error('dispatch-repository-identity-changed');
+  const item = await read('lifecycle-issue', () =>
+    client.getItem(
+      admission.repository.owner.login,
+      admission.repository.name,
+      admission.issue.number,
+    ),
+  );
+  input.budget?.check();
+  if (
+    item.nodeId !== admission.issue.nodeId ||
+    item.databaseId !== admission.issue.databaseId ||
+    item.number !== admission.issue.number ||
+    item.itemType !==
+      ('origin' in admission || managedPullRequest(admission) ? 'pull-request' : 'issue')
+  )
+    throw new Error('dispatch-issue-identity-changed');
+  if (item.state !== 'open') {
+    delete target.assignmentObservation;
+    return { repo, reason: 'issue-closed' as const };
+  }
+  // Review submission removes GitHub membership normally; only closure/archive retires it.
+  if ('origin' in admission) return { repo, reason: undefined };
+  const observation = await read('lifecycle-assignment', () =>
+    inspectAssignmentRemoval(
+      admission,
+      client,
+      item,
+      policy.policy.issueAssignment?.allowed ?? [],
+      now,
+    ),
+  );
+  input.budget?.check();
+  if (observation) target.assignmentObservation = observation;
+  else delete target.assignmentObservation;
+  return {
+    repo,
+    reason:
+      observation?.code === 'assignment-removal-approved'
+        ? ('assignment-removed' as const)
+        : undefined,
+  };
+}
 /** one bounded pass owns membership; native adapters own preservation and resource effects. */
 export default async function reconcileAssignmentLifecycle<R extends SharedDispatchRecord>(input: {
+  observed?: { record: R; apply(record: R): MembershipReason };
   records: R[];
   admitted: IntakeRecord[];
   workflow?: 'issue-assignment' | 'review-request';
@@ -50,6 +156,7 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
     shared: readonly R[],
     native: RetirementNativeObservation | undefined,
     issueClosed: boolean,
+    repository: Awaited<ReturnType<GitHubNotificationIntakeClient['getRepository']>>,
   ): Promise<RetirementCleanupResult>;
   reactivate?(record: R, intake: TaskAdmission): Promise<boolean>;
   prepare?(record: R, intake: TaskAdmission): Promise<void>;
@@ -57,92 +164,23 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
   fresh(): Promise<void>;
   save(): Promise<void>;
 }) {
-  const { now, client, policy, configurationDiagnostic = cleanupConfigurationDiagnostic() } = input;
+  const { now, client, configurationDiagnostic = cleanupConfigurationDiagnostic() } = input;
   const read = <T>(operation: string, run: () => Promise<T>) =>
     input.budget ? input.budget.read(operation, run) : run();
   const configuration = input.configuration;
   const graceMinutes = configuration.status === 'ready' ? configuration.graceMinutes : undefined;
   const latest = new Map(input.admitted.map((item) => [issueKey(item), item]));
-  const selected = input.records
-    .filter((record) => Boolean(record.reviewAdmission) === (input.workflow === 'review-request'))
-    .filter((record) => !record.supersededBy && !record.reset)
-    .filter((record) => !input.targetId || record.id === input.targetId)
-    .filter(
-      (record) =>
-        input.targetId === record.id ||
-        (record.lifecycleCheckedAt ?? -Infinity) + 60000 <= now ||
-        record.retirement?.code === 'retirement-native-inventory-required' ||
-        record.retirement?.archiveAttempt,
-    )
-    .sort(
-      (a, b) =>
-        (a.lifecycleCheckedAt ?? 0) - (b.lifecycleCheckedAt ?? 0) ||
-        Number(Boolean(b.lifecyclePending)) - Number(Boolean(a.lifecyclePending)),
-    )
-    .slice(0, 12);
+  const selected = input.observed ? [input.observed.record] : lifecycleCandidates(input);
   for (const record of selected) {
-    if (input.budget?.exhausted) break;
+    if (!input.observed && input.budget?.exhausted) break;
     record.lifecycleCheckedAt = now;
     delete record.lifecyclePending;
     const admitted = taskAdmission(record, input.admitted);
     if (!admitted) continue;
     try {
       const wasMissing = Boolean(record.assignmentObservation);
-      const provider = async (admission = admitted, target: R = record) => {
-        input.budget?.check();
-        if (
-          !githubIdentityMatches(client.identity, admission.receiving) ||
-          client.identity.login.toLowerCase() !== policy.username.toLowerCase()
-        )
-          throw new Error('dispatch-receiver-account-changed');
-        const repo = await read('lifecycle-repository', () =>
-          client.getRepository(admission.repository.owner.login, admission.repository.name),
-        );
-        input.budget?.check();
-        if (
-          repo.nodeId !== admission.repository.nodeId ||
-          repo.databaseId !== admission.repository.databaseId
-        )
-          throw new Error('dispatch-repository-identity-changed');
-        const item = await read('lifecycle-issue', () =>
-          client.getItem(
-            admission.repository.owner.login,
-            admission.repository.name,
-            admission.issue.number,
-          ),
-        );
-        input.budget?.check();
-        if (
-          item.nodeId !== admission.issue.nodeId ||
-          item.databaseId !== admission.issue.databaseId ||
-          item.number !== admission.issue.number ||
-          item.itemType !==
-            ('origin' in admission || managedPullRequest(admission) ? 'pull-request' : 'issue')
-        )
-          throw new Error('dispatch-issue-identity-changed');
-        if (item.state !== 'open') {
-          delete target.assignmentObservation;
-          return 'issue-closed' as const;
-        }
-        // Review submission removes GitHub membership normally; only closure/archive retires it.
-        if ('origin' in admission) return undefined;
-        const observation = await read('lifecycle-assignment', () =>
-          inspectAssignmentRemoval(
-            admission,
-            client,
-            item,
-            policy.policy.issueAssignment?.allowed ?? [],
-            now,
-          ),
-        );
-        input.budget?.check();
-        if (observation) target.assignmentObservation = observation;
-        else delete target.assignmentObservation;
-        return observation?.code === 'assignment-removal-approved'
-          ? ('assignment-removed' as const)
-          : undefined;
-      };
-      const reason = await provider();
+      const provider = () => observeMembership(input, admitted, record);
+      const reason = input.observed ? input.observed.apply(record) : await provider();
       // reopening within grace cancels cleanup without inventing another assignment event.
       if (
         reason !== 'issue-closed' &&
@@ -198,6 +236,8 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
         reason === 'issue-closed' &&
         !('origin' in admitted) &&
         !managedPullRequest(admitted) &&
+        configuration.status === 'ready' &&
+        now >= record.retirement!.eligibleAt &&
         record.retirement!.retiredAt === undefined
       ) {
         record.retirement!.retiredAt = now;
@@ -387,7 +427,7 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
           throw new Error('retirement-configuration-changed');
         if (await reactivate()) throw new Error('retirement-reactivated');
         const eventId = record.retirement?.removalEventId;
-        const currentReason = await provider();
+        const { reason: currentReason, repo } = await readMembership(input, admitted, record);
         const currentNative = await input.observe(record, currentReason === 'issue-closed');
         if (
           (reason === 'issue-closed' && currentReason !== 'issue-closed') ||
@@ -400,15 +440,19 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
           (currentReason !== 'issue-closed' && currentNative?.activityId !== native?.activityId)
         )
           throw new Error('retirement-observation-changed');
+        return repo;
       };
-      await fresh();
+      const repository = await fresh();
       const result = await input.cleanup(
         record,
         admitted,
-        fresh,
+        async () => {
+          await fresh();
+        },
         shared,
         native,
         reason === 'issue-closed',
+        repository,
       );
       if (result.archived) record.retirement.archivedAt ??= now;
       if (result.worktreeRemoved) record.retirement.worktreeRemovedAt ??= now;

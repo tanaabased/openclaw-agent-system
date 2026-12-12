@@ -24,7 +24,7 @@ export async function observeRetiringSession(
   request: DispatchRequest,
   record: OpenClawDispatchRecord,
   agentId: string,
-  issueClosed = false,
+  mode: boolean | 'operator' = false,
 ) {
   const intent = retirementSessionIdentity(record);
   if (!intent) return undefined;
@@ -38,7 +38,7 @@ export async function observeRetiringSession(
   return observeRetiringResource(
     request,
     { key: intent.key, sessionId: intent.sessionId, agentId, cwd: intent.cwd },
-    issueClosed,
+    mode,
   );
 }
 
@@ -51,7 +51,7 @@ export async function observeRetiringResource(
     agentId: string;
     cwd: string;
   },
-  issueClosed = false,
+  mode: boolean | 'operator' = false,
 ) {
   const { key, agentId } = intent;
   const row = retirementObject(
@@ -66,7 +66,7 @@ export async function observeRetiringResource(
   )
     throw new Error('retirement-session-identity-changed');
   const archived = row.archived === true || Boolean(row.archivedAt);
-  if (issueClosed) {
+  if (mode === true) {
     // verified closure authorizes native retirement without requiring complete queue history.
     const busy = row.hasActiveRun === true || row.status === 'running' || row.status === 'queued';
     return { row, archived, idle: !busy };
@@ -82,7 +82,11 @@ export async function observeRetiringResource(
   let total: number | undefined;
   let before: number | undefined;
   const seen = new Set<string>();
-  let idle = info.hasActiveRun === false;
+  let idle =
+    info.hasActiveRun === false &&
+    row.hasActiveRun !== true &&
+    row.status !== 'running' &&
+    row.status !== 'queued';
   for (;;) {
     if (page.sessionId !== row.sessionId) throw new Error('retirement-session-history-unavailable');
     const execution = retirementObject(page.sessionInfo, 'chat-history-session-info');
@@ -113,7 +117,27 @@ export async function observeRetiringResource(
       if (entry.state === 'queued' || entry.queued === true) idle = false;
     }
     if (pending.nextBefore === undefined) {
-      if (seen.size !== total) throw new Error('retirement-pending-inputs-unresolved');
+      if (seen.size !== total) {
+        const active = execution.hasActiveRun;
+        const run = active === true ? 'yes' : active === false ? 'no' : 'unknown';
+        // For explicit disposal of an already archived session, missing display
+        // history alone is not a veto. Keep all observed live-work checks.
+        if (!(
+          mode === 'operator' &&
+          archived &&
+          seen.size < total &&
+          typeof active === 'boolean' &&
+          pending.queuedCount !== undefined
+        ))
+          throw new Error('retirement-pending-inputs-unresolved', {
+            cause: {
+              total,
+              visible: seen.size,
+              queued: pending.queuedCount ?? null,
+              activeRun: run,
+            },
+          });
+      }
       break;
     }
     if (
@@ -153,10 +177,10 @@ export default async function observeRetirementSession(
   record: OpenClawDispatchRecord,
   agentId: string,
   owner: string,
-  issueClosed = false,
+  mode: boolean | 'operator' = false,
 ) {
   try {
-    const observed = await observeRetiringSession(request, record, agentId, issueClosed);
+    const observed = await observeRetiringSession(request, record, agentId, mode);
     return observed && { ...observed, unavailableSession: undefined };
   } catch (error) {
     const unavailableSession = await observeUnavailableRetirementSession({

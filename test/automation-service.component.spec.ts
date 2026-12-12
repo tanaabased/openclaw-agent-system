@@ -1,4 +1,5 @@
 import { registrationRow } from '../agent/storage/automation-rows.ts';
+import { automationThreadSelection } from '../agent/automations/automation-thread-selection.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { bindPickupStore } from '../agent/storage/pickup-backend.ts';
@@ -93,6 +94,22 @@ describe('agent/automation-service', () => {
       at: first,
     });
     assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'another-account'), now);
+    const current = await store.read();
+    current.records.push({
+      ...current.records[0]!,
+      id: 'other',
+      marker: store.marker('other'),
+      nativeId: 'other-schedule',
+    });
+    await store.write(current);
+    using db = new DatabaseSync(
+      join(service.dependencies.sqliteInstallation!.agentRoot, manifest.agent.id + '.sqlite'),
+    );
+    db.exec("UPDATE automation_registrations SET data='broken' WHERE id='other'");
+    assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'another-account'), now);
+    now += 1000;
+    assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'replacement'), now);
+    assert.equal((await store.record(id))?.reviewBaseline?.login, 'replacement');
   });
   it('should inject the installed prompt and reject stale, changed and cross-session bindings', async () => {
     manifest.automations = jobs([
@@ -172,10 +189,7 @@ describe('agent/automation-service', () => {
     await store.write(missing);
     await assert.rejects(resolveAutomationPrompt(service, scheduler, manifest, run), /unverified/);
   });
-  it('should isolate invalid pickup preparation and reconcile unrelated automation work', async () => {
-    const f = selectionFixture('openclaw');
-    manifest.models = { default: { model: 'openai/gpt-6-luna', effort: 'medium' } };
-    manifest.github = { username: 'receiver', notifications: f.policy };
+  function mockConversations() {
     const sessions = new Map<string, Record<string, unknown>>();
     const request = service.dependencies.request!;
     service.dependencies.request = async (method, params) => {
@@ -195,15 +209,21 @@ describe('agent/automation-service', () => {
         return { ok: true };
       }
       if (method === 'sessions.patch') {
-        Object.assign(sessions.get(key)!, {
-          category: params.category,
-          autoLabel: params.autoLabel,
-          displayName: params.autoLabel,
-        });
+        const row = sessions.get(key)!;
+        if (params.category) row.category = params.category;
+        if (params.autoLabel) row.displayName = params.autoLabel;
+        if (params.model) row.model = params.model;
+        if (params.thinkingLevel) row.thinkingLevel = params.thinkingLevel;
         return { ok: true };
       }
       throw Error('unexpected session operation');
     };
+  }
+  it('should isolate invalid pickup preparation and reconcile unrelated automation work', async () => {
+    const f = selectionFixture('openclaw');
+    manifest.models = { default: { model: 'openai/gpt-6-luna', effort: 'medium' } };
+    manifest.github = { username: 'receiver', notifications: f.policy };
+    mockConversations();
     const pickupRoot = join(root, 'pickup');
     const storage = await sqliteAgentFixture(pickupRoot, manifest.agent.id);
     const enrollments = await bindPickupStore(storage.sqliteInstallation, manifest.agent.id);
@@ -1323,6 +1343,8 @@ describe('agent/automation-service', () => {
         if (params.autoLabel)
           Object.assign(row, { autoLabel: params.autoLabel, displayName: params.autoLabel });
         if (params.category && saveCategory) row.category = params.category;
+        if (params.model) row.model = params.model;
+        if (params.thinkingLevel) row.thinkingLevel = params.thinkingLevel;
         return { ok: true };
       }
       throw Error('unexpected session operation');
@@ -1533,7 +1555,12 @@ describe('agent/automation-service', () => {
       root,
       'github-issue-assignment',
     );
-    await service.notificationResetToggle(manifest, root, expected, false);
+    // An unrelated registration holds the scope lease: toggling this exact
+    // schedule revision must still finish without selecting another binding.
+    const { store: registration } = await service.scope(manifest, root);
+    await registration.withLock(['unrelated'], () =>
+      service.notificationResetToggle(manifest, root, expected, false),
+    );
     sessions.get(installedKey)!.archived = true;
     let attempted = false;
     saveCategory = false;
@@ -1733,7 +1760,7 @@ describe('agent/automation-service', () => {
     assert.deepEqual((await enrollments.read()).records, [enrollment]);
   });
 
-  it('should register without selecting settings and select reports through the enrolled credential', async () => {
+  it('should reconcile shared chat settings after registration and retain enrolled report selection', async () => {
     const sessions = new Map<string, Record<string, unknown>>();
     const original = service.dependencies.request!;
     let disconnected = false;
@@ -1775,7 +1802,7 @@ describe('agent/automation-service', () => {
               expectedSessionId: 'same-chat',
               expectedLifecycleRevision: 'revision-1',
               model: 'openai/gpt-6-luna',
-              thinkingLevel: 'high',
+              thinkingLevel: manifest.models!.default!.effort,
             },
           );
         }
@@ -1808,8 +1835,8 @@ describe('agent/automation-service', () => {
     assert.equal(disconnected, true);
     assert.equal(calls.filter(({ method }) => method === 'sessions.create').length, 1);
     const [chat] = [...sessions.values()];
-    assert.equal(chat?.model, undefined);
-    assert.equal(chat?.thinkingLevel, undefined);
+    assert.equal(chat?.model, 'openai/gpt-6-luna');
+    assert.equal(chat?.thinkingLevel, 'medium');
     assert.ok(
       calls
         .filter(({ method }) => method === 'sessions.create')
@@ -1819,8 +1846,12 @@ describe('agent/automation-service', () => {
     chat!.thinkingLevel = 'low';
     calls = [];
     const healthy = await service.inspect(manifest, root);
-    assert.ok(healthy.every(({ status }) => status === 'healthy'));
-    assert.ok(healthy.every(({ settings }) => settings === undefined));
+    assert.ok(
+      healthy.every(
+        ({ status, code }) => status === 'drift' && code === 'automation-thread-model-drift',
+      ),
+    );
+    assert.ok(healthy.every(({ settings }) => settings?.observed.model === 'openai/other'));
     assert.deepEqual(
       healthy.map(({ stepId, automationName }) => ({ stepId, automationName })),
       [
@@ -1852,8 +1883,13 @@ describe('agent/automation-service', () => {
       native.map(({ id }) => id),
       identities,
     );
-    assert.equal(chat?.model, 'openai/other');
-    assert.equal(chat?.thinkingLevel, 'low');
+    assert.equal(chat?.model, 'openai/gpt-6-luna');
+    assert.equal(chat?.thinkingLevel, 'high');
+    assert.equal(
+      calls.filter(({ method, params }) => method === 'sessions.patch' && params.model).length,
+      1,
+    );
+    assert.ok((await service.inspect(manifest, root)).every(({ status }) => status === 'healthy'));
     assert.equal(
       native.find(({ payload }) => payload.kind === 'agentTurn')!.payload.thinking,
       'high',
@@ -1936,6 +1972,7 @@ describe('agent/automation-service', () => {
       /automation-report-declaration-changed/u,
     );
     changed.payload = installedPayload;
+    chat!.model = 'openai/other';
     const enrolled = service.dependencies.request!;
     service.dependencies.request = async () => {
       throw new Error('operator transport must not be used');
@@ -2428,6 +2465,224 @@ describe('agent/automation-service', () => {
     await reopened.reconcile(manifest, root);
     assert.equal(native.length, 1);
     assert.equal(calls.filter((c) => c.method === 'cron.add').length, 1);
+  });
+
+  it('checks only the selected declaration before a legacy run', async () => {
+    await service.reconcile(manifest, root);
+    const { store } = await service.scope(manifest, root);
+    const ledger = await store.read();
+    delete ledger.records[0]!.installedCommand;
+    await store.write(ledger);
+    const original = structuredClone(manifest);
+    manifest.automations!.push(
+      ...jobs([{ id: 'other', schedule: 'every 2 hours', run: ['true'] }]),
+    );
+    assert.equal((await service.run(original, root, 'check')).status, 'queued');
+    manifest.automations![0]!.enabled = false;
+    await assert.rejects(service.run(original, root, 'check'), /automation-manifest-changed/);
+    assert.equal(calls.filter((call) => call.method === 'cron.run').length, 1);
+  });
+
+  for (const competing of [false, true]) {
+    it(`isolates conversation creation with competing binding: ${competing}`, async () => {
+      manifest.automations = jobs(
+        ['first', 'second'].map((id) => ({
+          id,
+          schedule: 'every 2 hours',
+          prompt: 'report',
+          thread: { name: id },
+        })),
+      );
+      mockConversations();
+      const { store } = await service.scope(manifest, root);
+      const second = automationThreadSelection(manifest.automations![1]!, 'openclaw')!;
+      let creates = 0;
+      const peer = new AutomationService({
+        ...service.dependencies,
+        request: async (method, params) => {
+          if (method === 'sessions.create' && ++creates === 1)
+            await store.withLock([second.key], async () => {
+              if (!competing) return;
+              using db = new DatabaseSync(
+                join(
+                  service.dependencies.sqliteInstallation!.agentRoot,
+                  manifest.agent.id + '.sqlite',
+                ),
+              );
+              db.prepare(
+                "INSERT INTO automation_threads(scope,id,phase,native_id,data) VALUES (?,?,'ready','peer','{}')",
+              ).run(store.scope, second.key);
+            });
+          return service.dependencies.request!(method, params);
+        },
+      });
+      if (competing) {
+        await assert.rejects(peer.reconcile(manifest, root), /automation-thread-ownership-invalid/);
+        assert.equal(creates, 1);
+        assert.equal(native.length, 0);
+      } else {
+        await peer.reconcile(manifest, root);
+        assert.equal(creates, 2);
+        await peer.reconcile(manifest, root);
+        assert.equal(creates, 2);
+      }
+    });
+  }
+
+  for (const replaced of [false, true]) {
+    it(`keeps unrelated conversations available during schedule creation with replacement: ${replaced}`, async () => {
+      manifest.automations!.push(
+        ...jobs([
+          { id: 'other', schedule: 'every 2 hours', prompt: 'report', thread: { name: 'OTHER' } },
+        ]),
+      );
+      const { store } = await service.scope(manifest, root);
+      mockConversations();
+      const other = automationThreadSelection(manifest.automations![1]!, 'openclaw')!;
+      let checked = false;
+      const peer = new AutomationService({
+        ...service.dependencies,
+        request: async (method, params) => {
+          if (method === 'cron.add' && params.declarationKey === store.marker('check')) {
+            await store.withLock([other.key], async () => {
+              checked = true;
+              if (replaced) {
+                using db = new DatabaseSync(
+                  join(
+                    service.dependencies.sqliteInstallation!.agentRoot,
+                    manifest.agent.id + '.sqlite',
+                  ),
+                );
+                assert.equal(
+                  db
+                    .prepare(
+                      "UPDATE automation_threads SET native_id='replacement' WHERE scope=? AND id=?",
+                    )
+                    .run(store.scope, other.key).changes,
+                  1,
+                );
+              }
+            });
+          }
+          return service.dependencies.request!(method, params);
+        },
+      });
+      if (replaced)
+        await assert.rejects(peer.reconcile(manifest, root), /automation-thread-ownership-invalid/);
+      else await peer.reconcile(manifest, root);
+      assert.equal(checked, true);
+      assert.equal(native.length, replaced ? 1 : 2);
+    });
+  }
+
+  it('ignores changes to codex-only declarations when synchronizing openclaw jobs', async () => {
+    const original = structuredClone(manifest);
+    manifest.automations!.push(
+      ...jobs([{ id: 'other', schedule: 'every 1 hour', prompt: 'inspect', runtimes: ['codex'] }]),
+    );
+    await service.reconcile(original, root);
+    assert.equal(native.length, 1);
+  });
+
+  it('preserves a concurrent cutoff checkpoint during scheduler inventory', async () => {
+    manifest.automations!.push(
+      ...jobs([
+        { id: 'other', schedule: 'every 2 hours', prompt: 'report', thread: { name: 'OTHER' } },
+      ]),
+    );
+    mockConversations();
+    await service.reconcile(manifest, root);
+    const { store } = await service.scope(manifest, root);
+    const baseline = { login: 'receiver', at: now, source: 'upgrade' as const };
+    const peer = new AutomationService({
+      ...service.dependencies,
+      request: async (method, params) => {
+        if (method === 'cron.list')
+          await store.updateReviewBaseline((await store.record('check'))!, baseline);
+        return service.dependencies.request!(method, params);
+      },
+    });
+    await peer.reconcile(manifest, root);
+    assert.deepEqual((await store.record('check'))?.reviewBaseline, baseline);
+    assert.equal(native.length, 2);
+  });
+
+  it('leaves conversation leases available during scheduler inventory', async () => {
+    manifest.automations = jobs([
+      {
+        id: 'paused',
+        enabled: false,
+        schedule: 'every 5 minutes',
+        prompt: 'inspect',
+        model: 'openai/test',
+        thread: { name: 'PAUSED' },
+      },
+    ]);
+    const { store } = await service.scope(manifest, root);
+    modelRows = [
+      { provider: 'openai', id: 'test', available: false, unavailableReason: 'missing-auth' },
+    ];
+    preparedModelRows = [{ provider: 'openai', id: 'test', agentRuntime: { id: 'codex' } }];
+    let invalidate = false;
+    const checked = new Set<string>();
+    const peer = new AutomationService({
+      ...service.dependencies,
+      request: async (method, params) => {
+        if (method === 'cron.list' || method === 'models.list') {
+          const selection = automationThreadSelection(manifest.automations![0]!, 'openclaw')!;
+          await store.withLock([selection.key], async () => {
+            checked.add(method);
+            if (invalidate && method === 'models.list') {
+              invalidate = false;
+              const stale = await store.read();
+              stale.records.push({
+                id: 'other',
+                marker: store.marker('other'),
+                nativeId: 'peer',
+                hash: 'a'.repeat(64),
+                triggerHash: 'b'.repeat(64),
+                generation: 1,
+                anchorMs: now,
+                removed: false,
+              });
+              await store.write(stale);
+            }
+          });
+        }
+        return service.dependencies.request!(method, params);
+      },
+    });
+    await peer.reconcile(manifest, root);
+    assert.deepEqual(checked, new Set(['cron.list', 'models.list']));
+    invalidate = true;
+    await assert.rejects(peer.reconcile(manifest, root), /automation-journal-busy/);
+    assert.equal((await store.record('other'))?.nativeId, 'peer');
+    assert.equal(native.length, 0);
+  });
+
+  it('isolates a job from unreadable sibling registrations without accepting its own damage', async () => {
+    manifest.automations!.push(
+      ...jobs([{ id: 'other', schedule: 'every 2 hours', run: ['true'] }]),
+    );
+    await service.reconcile(manifest, root);
+    using db = new DatabaseSync(
+      join(service.dependencies.sqliteInstallation!.agentRoot, manifest.agent.id + '.sqlite'),
+    );
+    const damage = db.prepare("UPDATE automation_registrations SET data='broken' WHERE id=?");
+    const { store } = await service.scope(manifest, root);
+    const plan = await store.read();
+    const competing = await store.read();
+    assert.equal(damage.run('other').changes, 1);
+    plan.records.find(({ id }) => id === 'check')!.generation++;
+    await store.write(plan);
+    competing.records.find(({ id }) => id === 'check')!.generation += 2;
+    await assert.rejects(store.write(competing), /automation-journal-busy/);
+    assert.equal((await store.record('check'))?.generation, 2);
+    await assert.rejects(store.read(), /automation-ownership-invalid/);
+    assert.equal((await service.run(manifest, root, 'check')).status, 'queued');
+    assert.equal(damage.run('check').changes, 1);
+    await assert.rejects(service.run(manifest, root, 'check'), /automation-ownership-invalid/);
+    assert.equal(calls.filter((call) => call.method === 'cron.run').length, 1);
   });
 
   it('should reserve one sqlite create while other connections commit independent registrations', async () => {

@@ -58,7 +58,9 @@ For standalone Codex, use `$agent-system-install` in the app, then
 
 Install creates the native `github-issue-assignment` automation and its intake chat;
 subsequent installs reuse them. You do not need a separate entry under `automations`.
-OpenClaw intake uses `models.default`; Codex uses `models.low`. The initial intake
+Both runtimes use `models.low` for coordination when configured, otherwise `models.default`.
+The coordinator assesses complexity before the new chat starts. Each task uses its own
+[model routing](../../MANIFEST.md#models), independent of the coordinator’s model. The initial intake
 baseline excludes existing assignments; assign new work after verifying the first run.
 
 | Runtime  | Schedule                                                                                                           | Intake chat                                |

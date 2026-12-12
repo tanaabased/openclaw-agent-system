@@ -30,7 +30,17 @@ export const assignmentClaims = sqliteTable(
     cleanupPending: integer('cleanup_pending', { mode: 'boolean' }),
     cleaned: integer({ mode: 'boolean' }),
     data: text({ mode: 'json' })
-      .$type<Pick<AssignmentClaimRecord, 'nativeReceipt' | 'recovery'>>()
+      .$type<
+        Pick<
+          AssignmentClaimRecord,
+          | 'nativeReceipt'
+          | 'recovery'
+          | 'acceptanceEditPending'
+          | 'manualPostPending'
+          | 'automaticPostPending'
+          | 'cleanupRunning'
+        >
+      >()
       .notNull(),
   },
   (table) => [primaryKey({ columns: [table.id] })],
@@ -56,6 +66,14 @@ export const managedRepositories = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.root, t.id] })],
 );
+
+// A checkout path can be shared by several agents in one installation.
+export const checkoutCustody = sqliteTable('checkout_custody', {
+  path: text().primaryKey(),
+  agent: text().notNull(),
+  owner: text().notNull(),
+  kind: text().notNull(),
+});
 
 export const codexLaunchers = sqliteTable('codex_launchers', {
   id: text().primaryKey(),

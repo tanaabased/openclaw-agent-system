@@ -108,9 +108,21 @@ export default class AutomationStore {
   async recordsForNativeId(id: string) {
     return (await this.readSelected(id)).records;
   }
-  private async readSelected(nativeId?: string): Promise<AutomationLedger> {
+  async updateReviewBaseline(
+    expected: AutomationRecord,
+    baseline: NonNullable<AutomationRecord['reviewBaseline']>,
+  ) {
+    const before: AutomationLedger = { version: 1, scope: this.scope, records: [expected] };
+    const next = { ...before, records: [{ ...expected, reviewBaseline: baseline }] };
+    if (!Value.Check(ledgerSchema, next)) throw new AutomationError('automation-ownership-invalid');
+    await this.storage.write(next, before);
+  }
+  async record(id: string) {
+    return (await this.readSelected({ id })).records[0];
+  }
+  private async readSelected(selector?: string | { id: string }): Promise<AutomationLedger> {
     try {
-      const stored = await this.storage.read(nativeId);
+      const stored = await this.storage.read(selector);
       const parsed = stored === undefined ? { version: 1, scope: this.scope, records: [] } : stored;
       if (
         !Value.Check(ledgerSchema, parsed) ||
@@ -143,7 +155,7 @@ export default class AutomationStore {
     await this.storage.write(ledger, expected);
     this.snapshots.set(ledger, JSON.parse(JSON.stringify(ledger)));
   }
-  async withLock<T>(bindsThread: boolean, run: () => Promise<T>): Promise<T> {
-    return bindsThread ? withRegistrationThread(this.agentStorage, this.scope, run) : run();
+  async withLock<T>(keys: string[], run: () => Promise<T>): Promise<T> {
+    return keys.length ? withRegistrationThread(this.agentStorage, this.scope, run, keys) : run();
   }
 }

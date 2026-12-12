@@ -24,7 +24,11 @@ export async function inspectCodexPickupActivation(
   dependencies: CodexAutomationDependencies = {},
   acceptedOccurrence = false,
 ) {
-  const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
+  const selected = await readCodexAutomationSnapshot(
+    pluginData,
+    dependencies,
+    issuePickupAutomationId,
+  );
   return inspectSelectedCodexPickupActivation(selected, acceptedOccurrence);
 }
 
@@ -87,7 +91,7 @@ export async function inspectCodexReviewActivation(
   dependencies: CodexAutomationDependencies = {},
   acceptedOccurrence = false,
 ) {
-  const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
+  const selected = await readCodexAutomationSnapshot(pluginData, dependencies, reviewAutomationId);
   const activation = await inspectSelectedCodexPickupActivation(
     selected,
     acceptedOccurrence,
@@ -105,8 +109,21 @@ export async function inspectCodexReviewActivation(
         activationAt === undefined ? 'upgrade' : 'activation',
       );
       if (baseline !== record.reviewBaseline) {
+        const fresh = await readCodexAutomationSnapshot(
+          pluginData,
+          dependencies,
+          reviewAutomationId,
+        );
+        const live = fresh.ledger.records.find((entry) => entry.id === reviewAutomationId);
+        if (
+          fresh.scope !== selected.scope ||
+          !live ||
+          fresh.ledger.pending?.action.manifestId === reviewAutomationId ||
+          automationHash(live) !== automationHash(record)
+        )
+          throw new CodexAutomationError('automation-journal-busy');
+        await fresh.updateReviewBaseline(baseline);
         record.reviewBaseline = baseline;
-        await selected.writeLedger(selected.ledger);
       }
       return baseline.at;
     },
@@ -119,7 +136,7 @@ export async function inspectCodexFeedbackActivation(
   dependencies: CodexAutomationDependencies,
   caller: string,
 ) {
-  const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
+  const selected = await readCodexAutomationSnapshot(pluginData, dependencies, reviewAutomationId);
   const review = selected.ledger.records.find((entry) => entry.id === reviewAutomationId);
   return inspectCodexDispatchActivation(
     pluginData,
@@ -148,8 +165,8 @@ export async function inspectCodexDispatchActivation(
     | 'feedback' = 'assessment',
   workflow: 'issue-assignment' | 'review-request' = 'issue-assignment',
 ) {
-  const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
   const jobId = workflow === 'review-request' ? reviewAutomationId : intakeAutomationId;
+  const selected = await readCodexAutomationSnapshot(pluginData, dependencies, jobId);
   const job = selected.jobs.find((entry) => entry.id === jobId);
   const record = selected.ledger.records.find((entry) => entry.id === jobId);
   const activationCode =

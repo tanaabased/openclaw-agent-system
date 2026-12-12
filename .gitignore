@@ -18,6 +18,7 @@ reports/
 .npm/
 .eslintcache
 .cache/
+/.openclaw/tmp/
 .temp/
 .tmp/
 temp/

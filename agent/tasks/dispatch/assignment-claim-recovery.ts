@@ -26,12 +26,14 @@ export default async function recoverAssignmentClaim(input: {
       throw new Error('claim-recovery-owner-unresolved');
     return undefined;
   }
-  return input.store.exclusive(async (state, save) => {
+  return input.store.checkpoint(async (state, save) => {
     await input.client.verify(input.source);
     const claims = (await readAssignmentClaims(input.client, input.source)).map(
       ({ comment }) => comment,
     );
     const record = state.claims[assignmentClaimKey(input.source)];
+    if (record?.acceptanceEditPending) throw new Error('claim-acceptance-unconfirmed');
+    await input.store.assertClaimCurrent(state, assignmentClaimKey(input.source));
     if (!record && !claims.length) return undefined;
     const winner = claims[0];
     if (
@@ -83,5 +85,5 @@ export default async function recoverAssignmentClaim(input: {
       predecessorReceipt: input.predecessorReceipt,
       body: winner.body,
     };
-  }, false);
+  });
 }

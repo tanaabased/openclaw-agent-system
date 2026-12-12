@@ -1,15 +1,22 @@
+import NotificationResetStore from '../agent/notification-reset-state.ts';
+import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
+import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import { seedDispatchRows, readDispatchRows } from './dispatch-record-fixture.ts';
+import { reconcileStoredRetirementEffects } from '../agent/tasks/retirement/reconcile-retirement-effects.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import {
   sqliteDispatchPersistence,
   pickupDispatchScope,
 } from '../agent/storage/dispatch-backend.ts';
+import { checkpointOpenClawDispatchFailure } from '../agent/tasks/dispatch/openclaw-dispatch.ts';
 import codexCapacity from '../agent/tasks/dispatch/codex-capacity.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
+import { withDispatchInvocation } from '../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
 import { withDispatchTask } from '../agent/tasks/dispatch/dispatch-task-scope.ts';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -81,6 +88,153 @@ describe('agent/shared dispatch state', () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it('registers, observes and checkpoints discovery without decoding task payloads', async () => {
+    const journal = openclawStore(scope);
+    const before = await journal.read();
+    await seedState(journal, { ...before, records: [pending()] });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.exec("UPDATE dispatch_records SET data='broken'");
+    const occurrence = { sessionKey: 'coordinator', sessionId: 'session', runId: 'one' };
+    await journal.registerOccurrence(before, occurrence);
+    await journal.observeIntake(async (state, save) => {
+      state.checked = { at: 1, digest: 'a'.repeat(64) };
+      await save();
+    });
+    await journal.saveDiscovery({
+      scope,
+      resetGeneration: 'initial',
+      pending: true,
+      cycleAt: 1,
+      sources: 1,
+      timings: { assignmentMs: 1, lifecycleMs: 1, feedbackMs: 1 },
+    });
+    const { dispatchState } = await openclawDb.read({ dispatchState: { scope } });
+    assert.deepEqual(dispatchState[0]?.data.openclawOccurrence, occurrence);
+    assert.equal(dispatchState[0]?.data.discoveryRevision, 1);
+    assert.ok(dispatchState[0]?.data.checked);
+  });
+
+  it('checkpoints feedback without decoding sibling tasks', async () => {
+    const journal = openclawStore(scope);
+    const record = pending();
+    await seedState(journal, {
+      ...(await journal.read()),
+      records: [record, pending('c'.repeat(64))],
+    });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id <> ?").run(record.id);
+    const feedback = { baseline: {}, events: [] };
+    await discoveryCheckpoint(journal, {
+      id: record.id,
+      resetGeneration: 'initial',
+      before: feedbackDiscoveryOwner(record),
+      feedback,
+    });
+    assert.deepEqual(
+      (await journal.readOwnerSnapshot({ id: record.id })).records[0]?.feedback,
+      feedback,
+    );
+  });
+
+  it('keeps lifecycle observations through unrelated retry notes but rejects a changed owner', async () => {
+    const store = openclawStore(scope);
+    const record = pending();
+    await seedState(store, { ...(await store.read()), records: [record] });
+    for (const ownerChanged of [false, true]) {
+      const before = await store.read();
+      await store.checkpointObservedRecords(
+        before,
+        async () => {
+          await store.transaction(async (state, save) => {
+            if (ownerChanged) state.records[0]!.sourceThreadId = 'replacement';
+            else state.records[0]!.blocker = 'transient';
+            await save();
+          });
+          return [{ record: before.records[0]!, value: ownerChanged ? 20 : 10 }];
+        },
+        (live, unchanged, value) => {
+          if (live && unchanged) live.lifecycleCheckedAt = value;
+        },
+      );
+      assert.equal((await store.read()).records[0]?.lifecycleCheckedAt, 10);
+    }
+  });
+
+  it('updates a task without writing the dispatch header', async () => {
+    const journal = openclawStore(scope);
+    await seedState(journal, { ...(await journal.read()), records: [pending()] });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.exec(
+      "CREATE TRIGGER protect_header BEFORE UPDATE ON dispatch_state BEGIN SELECT RAISE(ABORT,'unexpected header mutation'); END",
+    );
+    await journal.transaction(async (state, save) => {
+      state.records[0]!.blocker = 'retry';
+      await save();
+    });
+    assert.equal((await journal.read()).records[0]?.blocker, 'retry');
+  });
+
+  it('commits local task progress while an unrelated record is unreadable', async () => {
+    const journal = openclawStore(scope);
+    await seedState(journal, {
+      ...(await journal.read()),
+      records: [pending(), pending('c'.repeat(64))],
+    });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id=?").run('c'.repeat(64));
+    await journal.transaction(
+      async (state, save) => {
+        state.records[0]!.blocker = 'owner-only';
+        await save();
+      },
+      { taskId: pending().id },
+    );
+    assert.equal(
+      (await journal.readOwnerSnapshot({ id: pending().id })).records[0]?.blocker,
+      'owner-only',
+    );
+  });
+
+  it('records a failure without decoding a damaged sibling task', async () => {
+    const journal = openclawStore(scope);
+    await seedState(journal, {
+      version: 4,
+      scope,
+      resetGeneration: 'initial',
+      records: [pending(), pending('c'.repeat(64))],
+    } as Parameters<typeof seedState>[1]);
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id=?").run('c'.repeat(64));
+    await journal.checkpointFailure(pending().id, (r) => {
+      r.lifecycleCheckedAt = 17;
+    });
+    assert.equal((await journal.readIssueOwners(pending().id)).records.length, 1);
+    assert.equal(
+      (await journal.readOwnerSnapshot({ id: pending().id })).records[0]?.lifecycleCheckedAt,
+      17,
+    );
+    assert.equal(
+      db
+        .prepare('SELECT lifecycle_checked_at AS at FROM dispatch_records WHERE id=?')
+        .get(pending().id)?.at,
+      17,
+    );
+  });
+
+  it('commits local dispatch and failure checkpoints during an installation write', async () => {
+    using writer = new DatabaseSync(join(root, 'instance', 'agent-system.sqlite'));
+    writer.exec('BEGIN IMMEDIATE');
+    const journal = openclawStore(scope);
+    await journal.transaction(async (state, save) => {
+      state.records.push(pending());
+      await save();
+    });
+    await journal.checkpointFailure(pending().id, (record) => {
+      record.lifecycleCheckedAt = 42;
+    });
+    assert.equal((await journal.read()).records[0]?.lifecycleCheckedAt, 42);
+  });
+
   it('should share journal semantics across isolated runtime databases', async () => {
     const codex = codexStore(scope);
     const openclaw = openclawStore(scope);
@@ -119,6 +273,458 @@ describe('agent/shared dispatch state', () => {
     });
     assert.equal((await peer.read()).resetGeneration, 'issue');
     assert.equal((await pickup.read()).resetGeneration, 'pickup');
+  });
+
+  it('keeps review lifecycle moving across independent assignment feedback and discovery writes', async () => {
+    const lifecycle = openclawStore(scope);
+    const assignment = openclawStore(scope);
+    const other = pending('c'.repeat(64));
+    await lifecycle.transaction(async (state, save) => {
+      state.records.push(pending(), other);
+      await save();
+    });
+    const update = (changeOwner: boolean) =>
+      lifecycle.exclusive(
+        async (state, save) => {
+          await assignment.transaction(async (latest, commit) => {
+            latest.discoveryRevision = (latest.discoveryRevision ?? 0) + 1;
+            latest.records[1]!.feedback = { baseline: {}, events: [] };
+            if (changeOwner) latest.records[0]!.context = 'changed';
+            await commit();
+          });
+          state.records[0]!.lifecycleCheckedAt = changeOwner ? 2 : 1;
+          await save();
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        pending().id,
+      );
+    await update(false);
+    await assert.rejects(update(true), /private-state-snapshot-conflict/);
+    const latest = await lifecycle.read();
+    assert.equal(latest.discoveryRevision, 2);
+    assert.deepEqual(latest.records[1]!.feedback, { baseline: {}, events: [] });
+    assert.equal(latest.records[0]!.lifecycleCheckedAt, 1);
+    assert.equal(latest.records[0]!.context, 'changed');
+  });
+
+  for (const runtime of ['openclaw', 'codex'] as const)
+    it(`isolates ${runtime} lifecycle leases while fencing reset and competing retirement`, async () => {
+      const store = runtime === 'codex' ? codexStore(scope) : openclawStore(scope);
+      const first = pending();
+      const second = pending('c'.repeat(64));
+      await seedState(store, { ...(await store.read()), records: [first, second] });
+      await store.exclusive(
+        async (state, save) => {
+          await store.exclusive(
+            async (other, commit) => {
+              assert.deepEqual(
+                other.records.map((r) => r.id),
+                [second.id],
+              );
+              other.records[0]!.lifecycleCheckedAt = 20;
+              await commit();
+            },
+            false,
+            'assignment-lifecycle',
+            undefined,
+            second.id,
+          );
+          await assert.rejects(
+            store.exclusive(async () => {}, false, 'assignment-lifecycle', undefined, first.id),
+            { code: 'private-state-file-lock-busy' },
+          );
+          await assert.rejects(
+            store.exclusive(async () => {}, false, 'notification-reset-fence'),
+            { code: 'private-state-file-lock-busy' },
+          );
+          state.records[0]!.lifecycleCheckedAt = 10;
+          await save();
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        first.id,
+      );
+      assert.deepEqual(
+        (await store.read()).records.map((r) => r.lifecycleCheckedAt),
+        [10, 20],
+      );
+      const reset = new NotificationResetStore(scope, store.contract.persistence.agentStorage);
+      await reset.exclusive(async () => {
+        await assert.rejects(
+          store.exclusive(async () => {}, false, 'assignment-lifecycle', undefined, second.id),
+          { code: 'private-state-file-lock-busy' },
+        );
+      });
+    });
+
+  for (const operation of ['review', 'dispatch'] as const)
+    it(`accepts matching idle observations when ${operation} commits last`, async () => {
+      const store = codexStore(scope);
+      const task = { ...pending(), nativeInactive: false };
+      await seedState(store, { ...(await store.read()), records: [task] });
+      await store.transaction(
+        async (state, save) => {
+          state.records[0]!.nativeInactive = true;
+          await store.transaction(
+            async (other, commit) => {
+              other.records[0]!.nativeInactive = true;
+              await commit();
+            },
+            codexCommit(undefined, undefined, operation === 'review' ? 'dispatch' : 'review'),
+          );
+          await save();
+          assert.equal(state.records[0]!.nativeInactive, true);
+        },
+        codexCommit(undefined, undefined, operation),
+      );
+      assert.equal((await store.read()).records[0]!.nativeInactive, true);
+    });
+
+  it('retires a task without decoding unrelated task payloads', async () => {
+    const store = openclawStore(scope);
+    const task = prepared();
+    await seedState(store, { ...(await store.read()), records: [task, pending('c'.repeat(64))] });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id <> ?").run(task.id);
+    assert.deepEqual(
+      (await store.read(task.id)).records.map((record) => record.id),
+      [task.id],
+    );
+    await store.exclusive(
+      async (state, save) => {
+        await store.dispose(state, state.records[0]!);
+        await save();
+      },
+      true,
+      'assignment-lifecycle',
+      undefined,
+      task.id,
+    );
+    assert.deepEqual(
+      db
+        .prepare('SELECT data FROM dispatch_records')
+        .all()
+        .map((r) => r.data),
+      ['broken'],
+    );
+  });
+
+  it('preserves unrelated admissions during lifecycle saves but guards shared checkouts', async () => {
+    const store = openclawStore(scope);
+    const target = prepared();
+    await store.transaction(async (state, save) => {
+      state.records.push(target);
+      await save();
+    });
+    const observe = (shared: boolean) =>
+      store.exclusive(
+        async (state, save) => {
+          await store.transaction(async (latest, commit) => {
+            latest.records.push({
+              ...pending((shared ? 'd' : 'c').repeat(64)),
+              ...(shared ? { worktree: target.worktree } : {}),
+            });
+            latest.discoveryCheckedAt = shared ? 2 : 1;
+            await commit();
+          });
+          state.records[0]!.lifecycleCheckedAt = shared ? 2 : 1;
+          await save();
+        },
+        true,
+        'assignment-lifecycle',
+        undefined,
+        target.id,
+      );
+    await observe(false);
+    await assert.rejects(observe(true), /private-state-snapshot-conflict/);
+    const latest = await store.read();
+    assert.equal(latest.records.length, 3);
+    assert.equal(latest.records[0]!.lifecycleCheckedAt, 1);
+    assert.equal(latest.discoveryCheckedAt, 2);
+  });
+
+  for (const runtime of ['openclaw', 'codex'] as const)
+    it(`keeps unrelated ${runtime} observations when a fenced effect commits`, async () => {
+      const store = runtime === 'codex' ? codexStore(scope) : openclawStore(scope);
+      await store.transaction(async (state, save) => {
+        state.records.push(pending(), pending('c'.repeat(64)));
+        await save();
+      });
+      await store.exclusive(
+        async (state, save) => {
+          await store.transaction(async (latest, commit) => {
+            latest.records[1]!.lifecycleCheckedAt = 42;
+            await commit();
+          });
+          state.records[0]!.context = 'selected';
+          await save();
+        },
+        true,
+        'issue-launch',
+      );
+      const { records } = await store.read();
+      assert.equal(records[0]!.context, 'selected');
+      assert.equal(records[1]!.lifecycleCheckedAt, 42);
+    });
+
+  it('should preserve discovery progress during locked review publication but reject competing record changes', async () => {
+    const store = openclawStore(scope);
+    await store.transaction(async (state, save) => {
+      state.records.push(pending());
+      await save();
+    });
+    const publish = (race: boolean) =>
+      store.exclusive(
+        async (state, save) => {
+          await store.transaction(async (latest, commit) => {
+            latest.discoveryRevision = (latest.discoveryRevision ?? 0) + 1;
+            if (race) latest.records[0]!.context = 'new owner context';
+            await commit();
+          });
+          state.records[0]!.lifecycleCheckedAt = race ? 2 : 1;
+          await save();
+        },
+        true,
+        'review-dispatch',
+      );
+    await publish(false);
+    await assert.rejects(publish(true), /private-state-snapshot-conflict/);
+    const result = await store.read();
+    assert.equal(result.discoveryRevision, 2);
+    assert.equal(result.records[0]!.context, 'new owner context');
+    assert.equal(result.records[0]!.lifecycleCheckedAt, 1);
+  });
+
+  it('lets assignment proceed during retirement observation and does not resurrect a settled receipt', async () => {
+    const store = openclawStore(scope);
+    const receipt = {
+      id: 'c'.repeat(64),
+      kind: 'delivery' as const,
+      accountId: 'account',
+      publication: '{}',
+    };
+    const seed = () =>
+      store.transaction(async (state, save) => {
+        state.retirementEffects = [receipt];
+        await save();
+      });
+    const observe = (read: () => Promise<boolean>) =>
+      reconcileStoredRetirementEffects(
+        store,
+        {
+          comments: async () => {
+            throw new Error('unexpected-comment');
+          },
+          delivery: async () =>
+            ({
+              client: {
+                identity: { nodeId: 'account', login: 'receiver' },
+                execute: async () => {
+                  throw new Error('unexpected-write');
+                },
+              },
+              retirementOutcome: read,
+            }) as Awaited<
+              ReturnType<Parameters<typeof reconcileStoredRetirementEffects>[1]['delivery']>
+            >,
+        },
+        new AbortController().signal,
+      );
+    await seed();
+    let peerFinished = false;
+    await observe(async () => {
+      await store.exclusive(
+        async (state, save) => {
+          state.records.push(pending());
+          await save();
+        },
+        false,
+        'assignment-next',
+      );
+      await observe(async () => true);
+      peerFinished = true;
+      return false;
+    });
+    assert.ok(peerFinished);
+    assert.deepEqual((await store.read()).records, [pending()]);
+    assert.equal((await store.read()).retirementEffects?.length ?? 0, 0);
+    await seed();
+    await assert.rejects(
+      observe(async () => {
+        await store.exclusive(async (state, save) => {
+          state.resetGeneration = 'new';
+          await save();
+        });
+        return true;
+      }),
+      /notification-reset-stale-operation/,
+    );
+    assert.deepEqual((await store.read()).retirementEffects, [receipt]);
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.exec("UPDATE dispatch_records SET data='broken'");
+    await observe(async () => true);
+    assert.equal((await store.readHeader()).retirementEffects, undefined);
+  });
+
+  it('should register a scan without the journal lock and preserve an overlapping record checkpoint', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const persistence = () =>
+      sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope);
+    const store = new OpenClawDispatchStore(scope, persistence());
+    const peer = new OpenClawDispatchStore(scope, persistence());
+    const before = await store.read();
+    const occurrence = { sessionKey: 'coordinator', sessionId: 'session', runId: 'one' };
+    await store.exclusive(async (state, save) => {
+      await peer.registerOccurrence(before, occurrence);
+      await peer.registerOccurrence(before, occurrence);
+      await assert.rejects(
+        peer.registerOccurrence(before, { ...occurrence, runId: 'two' }),
+        /dispatch-occurrence-mismatch/,
+      );
+      state.records.push(pending());
+      await save();
+    });
+    assert.deepEqual((await store.read()).records, [pending()]);
+    assert.deepEqual((await store.read()).openclawOccurrence, occurrence);
+    await store.exclusive(async (state, save) => {
+      state.resetGeneration = 'new';
+      await save();
+    });
+    await assert.rejects(
+      peer.registerOccurrence(before, occurrence),
+      /notification-reset-stale-operation/,
+    );
+  });
+
+  it('commits pending progress before observing and skips only the stale member of a batch', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const open = () =>
+      new OpenClawDispatchStore(
+        scope,
+        sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope),
+      );
+    const worker = open();
+    const peer = open();
+    await seedState(worker, {
+      ...(await worker.read()),
+      records: [pending(), pending('b'.repeat(64))],
+    });
+    await worker.transaction(async (state, save) => {
+      state.records[0]!.intakeReportedAt = 1;
+      await worker.checkpointObservedRecords(
+        state,
+        async () => {
+          assert.equal((await peer.read()).records[0]!.intakeReportedAt, 1);
+          await peer.transaction(async (latest, commit) => {
+            latest.records[1]!.sourceThreadId = 'replacement-owner';
+            await commit();
+          });
+          return state.records.map((record) => ({ record, value: 2 }));
+        },
+        (live, unchanged, value) => {
+          if (live && unchanged) live.lifecycleCheckedAt = value;
+        },
+        undefined,
+        save,
+      );
+      assert.deepEqual(
+        state.records.map((r) => r.lifecycleCheckedAt),
+        [2, undefined],
+      );
+      assert.equal(state.records[1]!.sourceThreadId, 'replacement-owner');
+    });
+  });
+
+  it('rejects a stale task checkpoint after a peer records retirement', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const open = () =>
+      new OpenClawDispatchStore(
+        scope,
+        sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope),
+      );
+    const worker = open();
+    const peer = open();
+    const task = pending();
+    await seedState(worker, { ...(await worker.read()), records: [task] });
+    await worker.transaction(async (state, save) => {
+      state.records[0]!.blocker = 'stale checkpoint';
+      await withDispatchInvocation('dispatch:retire', 'run-a', 'call-a', () =>
+        peer.exclusive(async (latest, commit) => {
+          latest.records[0]!.retirement = {
+            reason: 'issue-closed',
+            at: 1,
+            intakeId: task.intakeId,
+            checkedAt: 1,
+            eligibleAt: 1,
+          };
+          await commit();
+        }),
+      );
+      // A later writer of an unrelated field must not be blamed for the retirement.
+      await withDispatchInvocation('dispatch:report', 'run-b', 'call-b', () =>
+        open().transaction(async (s, commit) => {
+          s.records[0]!.intakeReportedAt = 42;
+          await commit();
+        }),
+      );
+      await assert.rejects(save(), {
+        code: 'private-state-snapshot-conflict',
+        conflictReason: 'dispatch-snapshot-changed',
+        committedChanges: [
+          'task:' + task.id.slice(0, 12) + ':retirement ← dispatch:retire run=run-a call=call-a',
+        ],
+      });
+    });
+    const [record] = (await peer.read()).records;
+    assert.equal(record?.retirement?.reason, 'issue-closed');
+    assert.equal(record?.blocker, undefined);
+  });
+
+  it('preserves an unrelated SQLite checkpoint when recording retirement', async () => {
+    const { sqliteInstallation } = await sqliteAgentFixture(root, 'receiver');
+    const persistence = () =>
+      sqliteDispatchPersistence(bindSqliteStorage(sqliteInstallation, 'receiver').agent, scope);
+    const owner = new OpenClawDispatchStore(scope, persistence());
+    const peer = new OpenClawDispatchStore(scope, persistence());
+    const task = pending();
+    await seedState(owner, { ...(await owner.read()), records: [task, pending('c'.repeat(64))] });
+    await owner.exclusive(async (state) => {
+      const retirement = {
+        reason: 'issue-closed' as const,
+        at: 1,
+        intakeId: task.intakeId,
+        checkedAt: 1,
+        eligibleAt: 1,
+      };
+      const block = (id: string) =>
+        checkpointOpenClawDispatchFailure(
+          peer,
+          id,
+          new Error('dispatch-project-inventory-unavailable'),
+          () => 1,
+        );
+      await peer.transaction(async (latest, save) => {
+        latest.records[0]!.intakeReportedAt = 42;
+        latest.records[1]!.context = 'independent checkpoint';
+        await save();
+      });
+      await block('c'.repeat(64));
+      await owner.recordRetirement(state, { ...task, retirement }, 'operator');
+      await assert.rejects(block(task.id), /private-state-snapshot-conflict/);
+      await assert.rejects(
+        owner.recordRetirement(state, { ...task, retirement }, 'operator'),
+        /private-state-snapshot-conflict/,
+      );
+    });
+    const { records } = await owner.read();
+    assert.equal(records[0]?.intakeReportedAt, 42);
+    assert.equal(records[1]?.context, 'independent checkpoint');
+    assert.equal(records[1]?.blocker, 'dispatch-project-inventory-unavailable');
+    assert.equal(records[0]?.blocker, undefined);
+    assert.equal(records[0]?.retirement?.reason, 'issue-closed');
   });
 
   it('should retain valid native turn receipts across restart', async () => {
@@ -410,6 +1016,34 @@ describe('agent/shared dispatch state', () => {
       assert.equal((await store.inspectIntake()).storage.level, 'normal');
       await write(store, [{ ...record, reset: { at: 'not-a-time', by: 'operator' } }]);
       assert.equal((await store.read()).isolatedRecords?.length, 1);
+    });
+
+    it(`should checkpoint ${runtime} intake without blocking independent dispatch writes`, async () => {
+      const store = makeStore();
+      await write(store, [healthy()]);
+      const checked = { at: 1, digest: 'a'.repeat(64) };
+      await store.observeIntake(async (state, save) => {
+        await store.exclusive(async (current, commit) => {
+          current.records[0]!.context = 'independent work';
+          await commit();
+        }, false);
+        state.checked = checked;
+        await save();
+      });
+      assert.equal((await store.read()).records[0]!.context, 'independent work');
+      await store.observeIntake(async (state, save) => {
+        await store.observeIntake(async (winner, commit) => {
+          winner.checked = { ...checked, at: 2 };
+          await commit();
+        });
+        delete state.checked;
+        await assert.rejects(save(), /private-state-snapshot-conflict/);
+      });
+      assert.equal((await store.read()).checked?.at, 2);
+      await store.observeIntake(async (_state, save) => {
+        await store.reset('new-generation');
+        await assert.rejects(save(), /notification-reset-stale-operation/);
+      });
     });
 
     it(`should inspect ${runtime} intake without interpreting another task's damaged effects`, async () => {
@@ -893,7 +1527,43 @@ describe('agent/shared dispatch state', () => {
     assert.equal((await store.read()).records[0]!.context, 'outer observation');
   });
 
-  it('should cancel transaction acquisition while an independent writer still holds its lease', async () => {
+  it('reads committed state under a held lease and rejects a claim after reset', async () => {
+    const writer = openclawStore(scope);
+    const reader = new OpenClawDispatchStore(
+      scope,
+      sqliteDispatchPersistence((await sqliteAgentFixture(root, 'openclaw')).agent, scope),
+    );
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const writing = writer.exclusive(async (state) => {
+      state.records.push(pending());
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    let effects = 0;
+    try {
+      await assert.rejects(
+        reader.transaction(async (state, save) => {
+          assert.equal(state.records.length, 0);
+          release.resolve();
+          await writing;
+          await writer.reset('after-read');
+          state.records.push(pending());
+          await save();
+          effects++;
+        }),
+        /notification-reset-stale-operation/,
+      );
+    } finally {
+      release.resolve();
+      await writing;
+    }
+    assert.equal(effects, 0);
+    assert.deepEqual((await writer.read()).records, []);
+  });
+
+  it('should honor cancellation before entering the transaction callback', async () => {
     const store = codexStore(scope);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

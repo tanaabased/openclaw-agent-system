@@ -177,7 +177,7 @@ async function readScopedTaskOwner(pluginData: string, turn: Turn) {
     { resolvePolicy: false, inspectionOnly: true },
   );
   const journal = current.journal;
-  const records = (await journal.read()).records;
+  const { records } = await journal.readOwnerSnapshot({ threadId: turn.threadId, pending: true });
   if (
     !records.some(
       (record) => record.threadId === turn.threadId || (!record.threadId && record.request),
@@ -199,7 +199,7 @@ async function readScopedTaskOwner(pluginData: string, turn: Turn) {
         manifest: current.manifest,
         workspace: current.workspace,
         codexHome: current.codexHome,
-        admission: taskAdmission(record, (await current.store.read())?.records ?? []),
+        admission: taskAdmission(record, await current.store.admissions([record])),
         git: { protocol: resolveGitProtocol(current.manifest) },
       }
     );

@@ -1,7 +1,3 @@
-import {
-  PrivateStateFileLockBusyError,
-  type PrivateStateContention,
-} from '../../../core/private-state-file-lock.ts';
 import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
@@ -17,7 +13,6 @@ import { assignmentClaimRoute } from './assignment-claim-source.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { announcementRecoveryAction } from '../delivery/delivery-announcement-recovery.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
-import discoveryCheckpoint from '../../discovery-checkpoint.ts';
 import dispatchContext from './dispatch-context.ts';
 import pendingAssignments, { issueKey } from './dispatch-pending.ts';
 import { dispatchRetryDue, scheduleDispatchRetry } from './dispatch-retry.ts';
@@ -46,13 +41,17 @@ import {
 import type OpenClawDispatchIssue from './openclaw-dispatch-issue.ts';
 import { type OpenClawDispatchRecord } from './openclaw-dispatch-state.ts';
 import {
+  saveFeedbackCheckpoint,
   applyOpenClawFeedbackScans,
   openClawFeedbackRecords,
   type OpenClawFeedbackScan,
   scanOpenClawFeedback,
 } from '../feedback/openclaw-feedback-scan.ts';
 import { sameIntakeRun } from '../../openclaw-intake-pass.ts';
-import openclawIntakeReport, { type IntakeObservation } from '../../openclaw-intake-report.ts';
+import openclawIntakeReport, {
+  closedIssueCode,
+  type IntakeObservation,
+} from '../../openclaw-intake-report.ts';
 import openClawNativeTurns, { nativeTurnFor } from '../../openclaw-native-turns.ts';
 import openClawRoutingInstructions from '../../models/openclaw-routing-instructions.ts';
 import observeIssueActivity from '../../openclaw-session-activity.ts';
@@ -66,16 +65,6 @@ import taskPullRequest from '../delivery/task-pull-request.ts';
 import workflowFailure from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
-// Only these zero-wait discovery writes can be retried from durable state on the next poll.
-function discoveryContention(error: unknown, operation: 'delivery-checkpoint' | 'dispatch-commit') {
-  if (
-    error instanceof PrivateStateFileLockBusyError &&
-    error.contention?.category === 'dispatch' &&
-    error.contention.operation === operation
-  )
-    return error.contention;
-  throw error;
-}
 function source(intake: IntakeRecord) {
   return managedTargetUrl(intake);
 }
@@ -122,18 +111,26 @@ export default class OpenClawDispatchCoordinator {
         manifest,
         reporting.context,
         signal,
-        // reserve time for existing work only when there is work to inspect or recover.
-        reporting.dispatchState.records.length || reporting.dispatchState.retirementEffects?.length
-          ? budget.fork(7000)
-          : budget,
+        budget.discovery(
+          !!reporting.dispatchState.retirementEffects?.length ||
+            openClawFeedbackRecords(reporting.dispatchState).length > 0 ||
+            reporting.dispatchState.records.some(
+              (record) =>
+                !record.reset &&
+                (!!selector ||
+                  (record.lifecycleCheckedAt ?? -Infinity) + 60_000 <=
+                    (this.context.dependencies.now ?? Date.now)()),
+            ),
+        ),
       ));
     const assignmentAt = budget.clock();
     let lifecycleFailure: string | undefined;
+    let lifecycleEvidence: ReturnType<typeof workflowFailure> | undefined;
     let diagnostic = intake.diagnostic;
     if (intake.status === 'ready') {
       if (selector) {
         const admitted = (await reporting.store.read())?.records ?? [];
-        await reporting.journal.exclusive(
+        await reporting.journal.transaction(
           async (state, save) => {
             let changed = false;
             for (const record of state.records) {
@@ -160,9 +157,7 @@ export default class OpenClawDispatchCoordinator {
             }
             if (changed) await save();
           },
-          true,
-          'dispatch-commit',
-          budget.signal,
+          { signal: budget.signal },
         );
       }
       // share the remaining time with feedback rather than letting lifecycle consume it all.
@@ -177,8 +172,10 @@ export default class OpenClawDispatchCoordinator {
         });
       } catch (error) {
         signal?.throwIfAborted();
-        if (!lifecycleBudget.exhausted)
-          lifecycleFailure = workflowFailure(error, 'dispatch-lifecycle-observation-failed').code;
+        if (!lifecycleBudget.exhausted) {
+          lifecycleEvidence = workflowFailure(error, 'dispatch-lifecycle-observation-failed');
+          lifecycleFailure = lifecycleEvidence.code;
+        }
         diagnostic = {
           phase: lifecycleBudget.operation,
           elapsedMs: Math.max(0, budget.clock() - startedAt),
@@ -213,8 +210,6 @@ export default class OpenClawDispatchCoordinator {
     );
     const issues = state.records.filter(hasIssueTarget(current.admitted.records));
     const issueState = { ...state, records: issues };
-    let contention: PrivateStateContention | undefined;
-    const deferred = new Error('discovery-checkpoint-deferred');
     let scans: OpenClawFeedbackScan[] = [];
     if (openClawFeedbackRecords(issueState).length) {
       const sourceThreadId = await budget.read('coordinator-binding', () =>
@@ -233,17 +228,8 @@ export default class OpenClawDispatchCoordinator {
         authority: { signal: budget.signal },
         budget,
         now: (this.context.dependencies.now ?? Date.now)(),
-        checkpoint: async (scan) => {
-          try {
-            await discoveryCheckpoint(current.journal, scan, undefined, false);
-          } catch (error) {
-            contention = discoveryContention(error, 'delivery-checkpoint');
-            throw deferred;
-          }
-        },
-      }).catch((error: unknown) => {
-        if (error !== deferred) throw error;
-        return [];
+        // Persist bounded scan progress even after the provider read deadline expires.
+        checkpoint: (scan) => saveFeedbackCheckpoint(current.journal, scan),
       });
     }
     applyOpenClawFeedbackScans(state.records, scans);
@@ -260,37 +246,20 @@ export default class OpenClawDispatchCoordinator {
           Object.keys(r.feedback?.discovery ?? {}).length > 0,
       ),
     );
-    if (!contention)
-      await current.journal
-        .exclusive(
-          async (fresh, save) => {
-            fresh.discoveryCheckedAt = Date.now();
-            fresh.discoveryTimings = {
-              assignmentMs: Math.max(0, assignmentAt - startedAt),
-              lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
-              feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
-            };
-            if (incomplete) fresh.discoveryCycleAt = cycleAt;
-            else delete fresh.discoveryCycleAt;
-            if (incomplete || fresh.discoveryProgress)
-              fresh.discoveryProgress = {
-                pending: incomplete,
-                sources: owners.length,
-                ...(fresh.discoveryProgress?.pending === incomplete
-                  ? { reported: fresh.discoveryProgress.reported }
-                  : {}),
-              };
-            state.discoveryProgress = fresh.discoveryProgress;
-            await save();
-          },
-          false,
-          'dispatch-commit',
-        )
-        .catch((error: unknown) => {
-          contention = discoveryContention(error, 'dispatch-commit');
-        });
-    if (contention) signal?.throwIfAborted();
-    const more = incomplete || !!contention;
+    state.discoveryProgress = await current.journal.saveDiscovery({
+      scope: reporting.dispatchState.scope,
+      resetGeneration: reporting.dispatchState.resetGeneration,
+      revision: reporting.dispatchState.discoveryRevision,
+      pending: incomplete,
+      cycleAt,
+      sources: owners.length,
+      timings: {
+        assignmentMs: Math.max(0, assignmentAt - startedAt),
+        lifecycleMs: Math.max(0, lifecycleAt - assignmentAt),
+        feedbackMs: Math.max(0, feedbackAt - lifecycleAt),
+      },
+    });
+    const more = !!state.discoveryProgress?.pending;
     const feedbackPending = issues.some(
       (record) =>
         !record.reset &&
@@ -343,28 +312,30 @@ export default class OpenClawDispatchCoordinator {
     const actionable =
       announcementPending || feedbackPending || recoverable || workPending || pending;
     const code =
-      issues.find((record) => !record.retirement && !record.reset && record.feedback?.code)
-        ?.feedback?.code ??
+      issues.find(
+        (record) =>
+          !record.retirement &&
+          !record.reset &&
+          record.feedback?.code &&
+          record.feedback.code !== closedIssueCode,
+      )?.feedback?.code ??
       lifecycleFailure ??
       intakeFailure;
     return {
       status: 'ready' as const,
       ...(diagnostic || code || more
         ? {
-            diagnostic: {
-              ...(diagnostic ?? {
-                phase: budget.operation,
-                elapsedMs: Math.max(0, budget.clock() - startedAt),
-                reason:
-                  code ?? (contention ? 'discovery-checkpoint-deferred' : 'discovery-incomplete'),
-              }),
-              ...(contention && { contention, waitLimitMs: 0 }),
+            diagnostic: diagnostic ?? {
+              phase: budget.operation,
+              elapsedMs: Math.max(0, budget.clock() - startedAt),
+              reason: code ?? 'discovery-incomplete',
             },
           }
         : {}),
       more,
       ...(intakeFailure && 'notice' in intake && { notice: intake.notice }),
       outcome: actionable ? 'actionable' : code ? 'failed' : more ? 'paused' : 'unchanged',
+      ...(code === lifecycleFailure && lifecycleEvidence?.conflictReason ? lifecycleEvidence : {}),
       ...(code ? { code } : {}),
       changed:
         report.changed ||
@@ -409,44 +380,47 @@ export default class OpenClawDispatchCoordinator {
       pendingAssignments(current.dispatchState, intake).length
         ? await this.context.dependencies.claimStore?.read()
         : undefined;
-    return current.journal.exclusive(async (state, save) => {
-      if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
-      const report = openclawIntakeReport({
-        state,
-        intake,
-        observation,
-        claims,
-        slots: current.selected.policy.maxConcurrentItems,
-      });
-      const response = report.changed ? report.response : '';
-      state.intakeReport = {
-        fingerprint: report.fingerprint,
-        problems: report.problems,
-        runId: caller.runId,
-        response,
-      };
-      for (const record of state.records)
-        if (record.retirement && report.cleanupReported.includes(record.id))
-          record.retirement.cleanupReportedAt = (this.context.dependencies.now ?? Date.now)();
-      for (const record of state.records)
-        if (report.started.includes(record.id))
-          record.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
-      for (const record of state.records)
-        for (const event of record.feedback?.events ?? [])
-          if (
-            report.delivered.some((entry) => entry.id === record.id && entry.eventId === event.id)
-          )
-            event.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
-      authority.signal?.throwIfAborted();
-      await authority.assertCurrent?.();
-      await save();
-      return {
-        status: 'reported' as const,
-        response,
-        instructions:
-          'Reproduce response unchanged. An empty response means no card. This receipt records report preparation, not verified visible delivery.',
-      };
-    });
+    await authority.assertCurrent?.();
+    return current.journal.checkpoint(
+      current.dispatchState.resetGeneration,
+      (state) => {
+        if (state.intakeReport?.runId === caller.runId) return replay(state.intakeReport.response);
+        const report = openclawIntakeReport({
+          state,
+          intake,
+          observation,
+          debug: manifest.debug,
+          claims,
+          slots: current.selected.policy.maxConcurrentItems,
+        });
+        const response = report.changed ? report.response : '';
+        state.intakeReport = {
+          fingerprint: report.fingerprint,
+          problems: report.problems,
+          runId: caller.runId,
+          response,
+        };
+        for (const record of state.records)
+          if (record.retirement && report.cleanupReported.includes(record.id))
+            record.retirement.cleanupReportedAt = (this.context.dependencies.now ?? Date.now)();
+        for (const record of state.records)
+          if (report.started.includes(record.id))
+            record.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
+        for (const record of state.records)
+          for (const event of record.feedback?.events ?? [])
+            if (
+              report.delivered.some((entry) => entry.id === record.id && entry.eventId === event.id)
+            )
+              event.intakeReportedAt = (this.context.dependencies.now ?? Date.now)();
+        return {
+          status: 'reported' as const,
+          response,
+          instructions:
+            'Reproduce response unchanged. An empty response means no card. This receipt records report preparation, not verified visible delivery.',
+        };
+      },
+      authority.signal,
+    );
   }
   async next(tx: OpenClawDispatchTransaction) {
     const {
@@ -613,28 +587,45 @@ export default class OpenClawDispatchCoordinator {
         caller,
       });
     }
-    // Both workflows share the slot limit. Observing activity does not advance a task.
-    for (const record of state.records.filter(
-      (entry) =>
-        entry.sessionCreation?.verified &&
-        entry.threadId &&
-        !entry.reset &&
-        !entry.supersededBy &&
-        !entry.cleanupPending,
-    )) {
-      try {
-        const activity = await this.context.dependencies.credential.use(
-          { ...authority, signal },
-          (request) => observeIssueActivity(request, record, this.context.dependencies.config()),
-        );
-        record.nativeInactive = !activity.busy;
-      } catch {
-        signal.throwIfAborted();
-        // Unknown native custody conservatively retains its existing admission slot.
-        record.nativeInactive = false;
-      }
-    }
-    await save();
+    await current.journal.checkpointObservedRecords(
+      state,
+      async () => {
+        const observations: { record: OpenClawDispatchRecord; value: boolean }[] = [];
+        for (const record of state.records.filter(
+          (entry) =>
+            entry.sessionCreation?.verified &&
+            entry.threadId &&
+            !entry.reset &&
+            !entry.supersededBy &&
+            !entry.cleanupPending,
+        )) {
+          let inactive = false;
+          try {
+            const activity = await this.context.dependencies.credential.use(
+              { ...authority, signal },
+              (request) =>
+                observeIssueActivity(
+                  request,
+                  record,
+                  this.context.dependencies.config(),
+                  'capacity',
+                ),
+            );
+            inactive = !activity.busy;
+          } catch {
+            signal.throwIfAborted();
+          }
+          observations.push({ record, value: inactive });
+        }
+        if (observations.length) await authority.assertCurrent?.();
+        return observations;
+      },
+      (live, unchanged, inactive) => {
+        if (live) live.nativeInactive = unchanged && inactive;
+      },
+      signal,
+      save,
+    );
     const capacity = dispatchCapacity(
       state,
       current.policy.policy.maxConcurrentItems,

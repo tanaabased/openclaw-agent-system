@@ -1,3 +1,6 @@
+import { dispatchOwner } from '../dispatch/dispatch-state.ts';
+import codexCommit from '../../codex-commit.ts';
+import { isDeepStrictEqual } from 'node:util';
 import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import {
   reviewIntake,
@@ -60,7 +63,7 @@ import { resolve } from 'node:path';
 import codexContinuationNative from '../implementation/codex-continuation-native.ts';
 import deliverTaskInput from '../context/task-input-delivery.ts';
 import assignmentRetirement from '../retirement/assignment-retirement.ts';
-import reconcileRetirementEffects from '../retirement/reconcile-retirement-effects.ts';
+import { reconcileRetirementSnapshot } from '../retirement/reconcile-retirement-effects.ts';
 import { codexHeartbeatEnvelope } from '../../codex-heartbeat.ts';
 import codexSessionSettings from '../../models/codex-session-settings.ts';
 
@@ -114,7 +117,10 @@ export default async function codexReview(
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
   const native = deps.native ?? codexDispatchNative(connection!.request);
-  const registerOccurrence = async (state: DispatchState, save: () => Promise<void>) => {
+  const registerOccurrence = async (
+    state: Pick<DispatchState, 'run' | 'checked'>,
+    save: () => Promise<void>,
+  ) => {
     const inspect = (turnId: string) =>
       (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, state.run?.id === turnId);
     let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
@@ -160,11 +166,9 @@ export default async function codexReview(
     )
       throw new Error('review-policy-changed');
   };
-  const retain = async (
+  const retain = (
     admission: ReturnType<typeof admitReview>,
     state: DispatchState,
-    save: () => Promise<void>,
-    signal: AbortSignal,
     scanOwners?: Map<string, string>,
   ) => {
     if (state.records.some((entry) => entry.id === admission.id)) return false;
@@ -174,7 +178,6 @@ export default async function codexReview(
     );
     if (existing?.request) return false;
     if (scanOwners && existing?.id !== scanOwners.get(key)) throw new Error('review-owner-changed');
-    await fresh(signal);
     if (existing) existing.supersededBy = admission.id;
     state.records.push({
       id: admission.id,
@@ -184,23 +187,65 @@ export default async function codexReview(
       createdAt: admission.admittedAt,
       manifestDigest: current.digest,
     });
-    await save();
-    scanOwners?.set(key, admission.id);
     return true;
   };
+  const ownerPath = (owner: NonNullable<Awaited<ReturnType<typeof selectCodexTaskOwner>>>) => {
+    const { record, native } = owner;
+    return record.project
+      ? verifyDispatchWorktree(
+          record.project,
+          native.cwd,
+          `${record.reviewAdmission!.repository.owner.login}/${record.reviewAdmission!.repository.name}`,
+          deps.git,
+        )
+      : undefined;
+  };
   try {
+    if (input.operation === 'context') {
+      const signal = new AbortController().signal;
+      const select = () => journal.readOwnerSnapshot({ threadId: caller, pending: true });
+      const state = await select();
+      const possibleOwners = (snapshot: DispatchState) => {
+        const active = snapshot.records.filter((r) => !r.reset && !r.supersededBy);
+        const bound = active.filter((r) => r.threadId === caller);
+        return bound.length ? bound : active.filter((r) => !r.threadId && r.request);
+      };
+      const candidates = possibleOwners(state);
+      const owner = await selectCodexTaskOwner(candidates, caller, native.find);
+      if (!owner?.record.reviewAdmission) throw new Error('review-native-owner-required');
+      await connect(signal);
+      const path = await ownerPath(owner);
+      const context = await reviewContext({
+        record: { ...owner.record, worktree: path },
+        manifest: current.manifest,
+        workspace: current.workspace,
+        resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
+      });
+      await fresh(signal);
+      const latest = await select();
+      if (
+        latest.resetGeneration !== state.resetGeneration ||
+        !isDeepStrictEqual(candidates.map(dispatchOwner), possibleOwners(latest).map(dispatchOwner))
+      )
+        throw new Error('review-owner-changed');
+      return context;
+    }
     if (input.operation === 'scan') {
       const now = Date.now();
-      const { occurrence, activation, resetGeneration, owners } = await journal.exclusive(
-        async (state, save) => ({
-          ...(await registerOccurrence(state, save)),
-          resetGeneration: state.resetGeneration,
-          owners: new Map(
-            state.records
-              .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
-              .map((r) => [r.issueKey, r.id]),
-          ),
-        }),
+      const { occurrence, activation, resetGeneration, owners } = await journal.observeIntake(
+        async (state, save, readOwners) => {
+          const { records, resetGeneration } = readOwners();
+          return {
+            ...(await registerOccurrence(state, save)),
+            resetGeneration,
+            owners: new Map(
+              records
+                .filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy)
+                .map((r) => [r.issueKey, r.id]),
+            ),
+          };
+        },
+        true,
       );
       const signal = new AbortController().signal;
       const client = await connect(signal);
@@ -217,11 +262,17 @@ export default async function codexReview(
         await activation.baseline(client.identity.login),
         signal,
         async (admission) => {
-          await journal.exclusive(async (state, save, commitSignal) => {
-            if (state.resetGeneration !== resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            if (await retain(admission, state, save, commitSignal, owners)) admitted++;
-          });
+          await fresh(signal);
+          if (
+            await journal.checkpoint(
+              resetGeneration,
+              (state) => retain(admission, state, owners),
+              signal,
+            )
+          ) {
+            owners.set(reviewKey(admission), admission.id);
+            admitted++;
+          }
         },
       );
       if (scan.status === 'failed') {
@@ -246,7 +297,16 @@ export default async function codexReview(
           'Continue review next to observe retained CI and eligible work; no waiting announcement is needed.',
       };
     }
-    return await journal.exclusive(async (state, save, signal) => {
+    let observeRetiredReviews: (() => Promise<void>) | undefined;
+    const checks = codexCommit(policy.maxConcurrentItems, undefined, 'review');
+    const ownership = !input.target && ['publish', 'reconcile'].includes(input.operation);
+    const execute = <T>(
+      run: (state: DispatchState, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+    ) =>
+      ownership
+        ? journal.ownedReview(caller, run, undefined, () => journal.transaction(run, checks))
+        : journal.transaction(run, checks);
+    const result = await execute(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
         ? state.records.filter(
@@ -259,7 +319,7 @@ export default async function codexReview(
         : [];
       if (selected.length > 1) throw new Error('review-target-ambiguous');
       const currentOwner =
-        ['context', 'publish', 'reconcile'].includes(input.operation) && !input.target
+        ['publish', 'reconcile'].includes(input.operation) && !input.target
           ? await selectCodexTaskOwner(state.records, caller, native.find)
           : undefined;
       if (currentOwner && !currentOwner.record.reviewAdmission)
@@ -315,8 +375,10 @@ export default async function codexReview(
           now,
         });
         if (input.overrides) admission.selections = input.overrides;
-        if (!selected[0]) await retain(admission, state, save, signal);
-        else if (
+        if (!selected[0]) {
+          await fresh(signal);
+          if (retain(admission, state)) await save();
+        } else if (
           input.overrides &&
           automationHash(selected[0].reviewAdmission!.selections) !==
             automationHash(input.overrides)
@@ -333,25 +395,29 @@ export default async function codexReview(
           throw new Error('review-owner-selectors-forbidden');
         const owned = currentOwner.record;
         if (!owned.request) throw new Error('review-native-creation-unverified');
-        const path = owned.project
-          ? await verifyDispatchWorktree(
-              owned.project,
-              currentOwner.native.cwd,
-              `${owned.reviewAdmission!.repository.owner.login}/${owned.reviewAdmission!.repository.name}`,
-              deps.git,
-            )
-          : undefined;
-        if (input.operation === 'context')
-          return reviewContext({
-            record: { ...owned, worktree: path },
-            manifest: current.manifest,
-            workspace: current.workspace,
-            resolveSkill: (id) => native.assessmentSkill(path ?? current.workspace, id),
-          });
-        return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
+        await ownerPath(currentOwner);
+        return publishOwnedReview(
+          owned,
+          input,
+          turnId,
+          client,
+          policy,
+          () => fresh(signal),
+          save,
+          (reserve, submit) =>
+            journal.submitReview(
+              owned.id,
+              signal,
+              async (held) => {
+                await fresh(held);
+                held.throwIfAborted();
+                await reserve();
+              },
+              submit,
+            ),
+        );
       }
-      if (input.operation === 'context' || input.operation === 'publish')
-        throw new Error('review-native-owner-required');
+      if (input.operation === 'publish') throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
         if (!record || !operatorInput) throw new Error('review-operator-target-required');
         record.retirement = assignmentRetirement({
@@ -371,27 +437,29 @@ export default async function codexReview(
         await save();
       }
       if (input.operation === 'next' || input.operation === 'retire') {
-        const effects = (state.retirementEffects ?? []).filter(
+        const receipts = (state.retirementEffects ?? []).filter(
           (effect) => effect.kind === 'review',
         );
-        if (effects.length)
-          await reconcileRetirementEffects({
-            effects,
-            comments: async () => {
-              throw new Error('review-retirement-wrong-effect');
-            },
-            delivery: async () => {
-              throw new Error('review-retirement-wrong-effect');
-            },
-            review: async () => client,
-            save: async () => {
-              state.retirementEffects = [
-                ...(state.retirementEffects ?? []).filter((effect) => effect.kind !== 'review'),
-                ...effects,
-              ];
-              await save();
-            },
-          });
+        if (receipts.length) {
+          const generation = state.resetGeneration;
+          const snapshot = structuredClone(receipts);
+          observeRetiredReviews = () =>
+            reconcileRetirementSnapshot(
+              journal,
+              generation,
+              snapshot,
+              {
+                comments: async () => {
+                  throw new Error('review-retirement-wrong-effect');
+                },
+                delivery: async () => {
+                  throw new Error('review-retirement-wrong-effect');
+                },
+                review: async () => client,
+              },
+              AbortSignal.timeout(20_000),
+            );
+        }
         const retirement = await retireCodexReviews({
           current,
           journal,
@@ -805,6 +873,7 @@ export default async function codexReview(
             state.records,
             policy.maxConcurrentItems,
             codexCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+            await codexInstanceStore(pluginData).read(),
           ),
         },
       );
@@ -817,6 +886,18 @@ export default async function codexReview(
         ...(obstacles.length ? { obstacles } : {}),
       };
     });
+    // Receipt housekeeping must not hide a handoff the action already prepared.
+    if (observeRetiredReviews) {
+      try {
+        await observeRetiredReviews();
+      } catch (error) {
+        return {
+          ...result,
+          retirementReceiptWarning: workflowFailure(error, 'retirement-effect-checkpoint').code,
+        };
+      }
+    }
+    return result;
   } finally {
     await connection?.close();
   }

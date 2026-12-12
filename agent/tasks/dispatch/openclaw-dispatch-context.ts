@@ -153,6 +153,11 @@ export interface OpenClawTaskDependencies {
   }): Promise<OpenClawDeliveryConnection>;
 }
 export interface OpenClawDispatchDependencies extends OpenClawTaskDependencies {
+  deliveryTrace?(
+    call: string,
+    operation: string,
+    event: { stage: string; status: string; elapsedMs: number },
+  ): void;
   intake: Pick<OpenClawIntake, 'run' | 'check' | 'inspect' | 'readiness'>;
 }
 export function openClawDispatchFailureCode(error: unknown): string {
@@ -188,13 +193,22 @@ export function openClawDispatchFailureCode(error: unknown): string {
 }
 export default class OpenClawDispatchContext {
   constructor(readonly dependencies: OpenClawDispatchDependencies) {}
-  async scope(manifest: AgentManifest, workspace: string, selection?: OpenClawTaskContext) {
+  async scope(
+    manifest: AgentManifest,
+    workspace: string,
+    selection?: OpenClawTaskContext,
+    taskId?: string,
+  ) {
     const current =
       selection ??
       (await selectOpenClawTaskContext(this.dependencies.taskContext, manifest, workspace));
     await assertNotificationManagement(current.store.location.scope, current.store.agentStorage);
     const journal = current.dispatch(this.dependencies.root);
-    const admitted = managedIssueState(await current.store.read(), (await journal.read()).records);
+    const tasks = taskId ? await journal.readOwnerSnapshot({ id: taskId }) : await journal.read();
+    const ids = taskId
+      ? tasks.records.flatMap((record) => (record.intakeId ? [record.intakeId] : []))
+      : undefined;
+    const admitted = managedIssueState(await current.store.read(ids), tasks.records);
     if (!admitted) throw new Error('dispatch-intake-activation-required');
     const selected = current.selected ?? retainedIntakePolicy(manifest, admitted, 'openclaw');
     return {
@@ -213,7 +227,7 @@ export default class OpenClawDispatchContext {
     work = false,
     feedback: boolean | 'native' = false,
   ) {
-    const current = await this.scope(manifest, workspace);
+    const current = await this.scope(manifest, workspace, undefined, record.id);
     const fresh = await this.dependencies.taskContext.manifestService.loadForAgentId(
       manifest.agent.id,
       'service',
@@ -226,7 +240,7 @@ export default class OpenClawDispatchContext {
       throw new Error('dispatch-workspace-binding-changed');
     if (
       record.supersededBy ||
-      (await current.journal.read()).records.find((r) => r.id === record.id)?.supersededBy
+      (await current.journal.readOwnerSnapshot({ id: record.id })).records[0]?.supersededBy
     )
       throw new Error('dispatch-task-superseded');
     if (
@@ -403,14 +417,14 @@ export default class OpenClawDispatchContext {
       },
     );
     const journal = current.dispatch(this.dependencies.root);
-    const records = (await journal.read()).records.filter(
-      (entry) =>
-        entry.threadId === binding.sessionKey ||
-        (entry.request && 'key' in entry.request && entry.request.key === binding.sessionKey),
-    );
+    if (!binding.sessionKey) return;
+    const { records } = await journal.readOwnerSnapshot({
+      threadId: binding.sessionKey,
+      alternate: 'requestKey',
+    });
     if (records.length > 1) throw new Error('native-context-owner-ambiguous');
     const record = records[0];
-    const admission = record && taskAdmission(record, (await current.store.read())?.records ?? []);
+    const admission = record && taskAdmission(record, await current.store.admissions([record]));
     if (!record) {
       // generated issue keys establish expected ownership, never execution authority.
       if (/^agent:[^:]+:dashboard:agent-system-(?:issue|review)-/.test(binding.sessionKey ?? ''))
@@ -422,7 +436,7 @@ export default class OpenClawDispatchContext {
     const assertCurrent = async () => {
       authority.signal?.throwIfAborted();
       await authority.assertCurrent?.();
-      const next = (await journal.read()).records.find((entry) => entry.id === record.id);
+      const next = (await journal.readOwnerSnapshot({ id: record.id })).records[0];
       if (!next || !openclawTurnContext(next, binding))
         throw new Error('turn-context-native-caller-changed');
     };

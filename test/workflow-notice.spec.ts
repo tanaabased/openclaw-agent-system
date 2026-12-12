@@ -105,7 +105,8 @@ describe('agent/workflow-notice', () => {
       changed: true,
     });
     assert.equal(notice.severity, 'warning');
-    assert.match(notice.summary, /another operation|another update/i);
+    assert.match(notice.summary, /lock/i);
+    assert.doesNotMatch(notice.summary, /another operation|another update/i);
     assert.match(notice.next, /retry|scheduled check/i);
     assert.match(notice.next, /Do not delete the lock/);
     assert.doesNotMatch(notice.summary, /identity|did not match|corrupt/i);
@@ -115,14 +116,15 @@ describe('agent/workflow-notice', () => {
     );
   });
 
-  it('should describe a private-state snapshot conflict as contention, not identity mismatch', () => {
+  it('should describe a failed snapshot guard without assuming another writer', () => {
     const notice = workflowNotice({
       event: 'failure',
       code: 'private-state-snapshot-conflict',
       changed: true,
     });
     assert.equal(notice.severity, 'warning');
-    assert.match(notice.summary, /another update changed the saved private-state snapshot/i);
+    assert.match(notice.summary, /consistency check/i);
+    assert.doesNotMatch(notice.summary, /another update/i);
     assert.match(notice.next, /preserve the existing records/i);
     assert.match(notice.next, /read the latest snapshot.*reconcile/i);
     assert.doesNotMatch(
@@ -172,6 +174,22 @@ describe('agent/workflow-notice', () => {
     });
     assert.match(unresolved.message, /## ⚠️/);
     assert.match(unresolved.message, /\*\*Next step:/);
+  });
+
+  it('should preserve the database update card and workflow on scans awaiting migration', () => {
+    for (const scan of ['Issue assignments', 'Review requests', 'Issue pickup'] as const) {
+      for (const [code, scope] of [
+        ['agent-storage-migrations-pending', 'Agent database'],
+        ['agent-system-storage-migrations-pending', 'Installation database'],
+      ] as const) {
+        const notice = workflowNotice({ event: 'failure', scan, code, changed: true });
+        assert.equal(notice.severity, 'warning');
+        assert.ok(notice.message.startsWith('> ## ✨ UPDATE REQUIRED'));
+        assert.ok(notice.message.includes(scan));
+        assert.ok(notice.summary.startsWith(scope));
+        assert.match(notice.next, /Run Agent System Install/);
+      }
+    }
   });
 
   it('should retain the specific operator action on a blocked scan', () => {

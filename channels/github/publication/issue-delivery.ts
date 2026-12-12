@@ -48,7 +48,15 @@ export type IssueAnnouncementInput = Pick<IssueDeliveryInput, 'signal' | 'adopte
   expectedPullRequest: GitHubNotificationIssueDeliveryReceipt;
 };
 
+function creationMarker(id: string) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id))
+    throw new Error('delivery-creation-marker-invalid');
+  return `<!-- agent-system:pr-create:${id} -->`;
+}
+
 export interface IssueDeliveryInput {
+  creationAttemptId?: string;
+  recoverCreation?: boolean;
   item: {
     number: number;
     itemDatabaseId: number;
@@ -397,11 +405,58 @@ export default class IssueDeliveryProvider {
         ),
         'branch',
       );
-      if (ref.sha !== pending.pendingPush.head) return false;
+      if (ref.sha !== pending.pendingPush.head) {
+        if (
+          typeof ref.sha !== 'string' ||
+          !/^[a-f0-9]{40,64}$/u.test(ref.sha) ||
+          !/^[a-f0-9]{40,64}$/u.test(pending.pendingPush.head)
+        )
+          return false;
+        const comparison = record(
+          await this.#github(
+            this.client,
+            [
+              'api',
+              `repos/${repository}/compare/${pending.pendingPush.head}...${ref.sha}`,
+              '--jq',
+              '{status}',
+            ],
+            input.signal,
+          ),
+          'branch ancestry',
+        );
+        if (comparison.status !== 'ahead') return false;
+      }
     }
     if (!pending.creationAttempted && !input.contentUpdate) return true;
     const pullRequest = await this.#find(input);
     if (!pullRequest) return false;
+    if (
+      pending.creationAttempted &&
+      !input.expectedPullRequest &&
+      !(input.recoverCreation && input.creationAttemptId)
+    ) {
+      // A reused branch can still list a different PR by the same account.
+      const candidate = record(
+        await this.#github(
+          this.client,
+          [
+            'api',
+            `repos/${repository}/pulls/${pullRequest.number}`,
+            '--jq',
+            '{nodeId:.node_id,headSha:.head.sha}',
+          ],
+          input.signal,
+        ),
+        'pull request creation readback',
+      );
+      if (
+        !input.headSha ||
+        candidate.nodeId !== pullRequest.itemNodeId ||
+        candidate.headSha !== input.headSha
+      )
+        return false;
+    }
     await this.#verify({ ...input, headSha: undefined }, pullRequest, false, true);
     return (
       (!input.contentUpdate?.title || input.contentUpdate.title === pullRequest.title) &&
@@ -506,7 +561,7 @@ export default class IssueDeliveryProvider {
         throw new Error('delivery-adopted-pull-request-identity-changed');
       return found;
     }
-    const pullRequests = await this.#github(
+    let pullRequests = await this.#github(
       github,
       [
         'api',
@@ -522,6 +577,18 @@ export default class IssueDeliveryProvider {
       ],
       input.signal,
     );
+    if (
+      input.recoverCreation &&
+      input.creationAttemptId &&
+      !input.expectedPullRequest &&
+      Array.isArray(pullRequests)
+    ) {
+      const marker = creationMarker(input.creationAttemptId);
+      pullRequests = pullRequests.filter((row) =>
+        parsePullRequest(row).body.split('\n').includes(marker),
+      );
+      if (!(pullRequests as unknown[]).length) throw new Error('delivery-creation-uncertain');
+    }
     if (!Array.isArray(pullRequests) || pullRequests.length > 1) {
       throw new Error('GitHub returned an ambiguous pull request for the managed branch.');
     }
@@ -700,7 +767,8 @@ export default class IssueDeliveryProvider {
               base: input.item.repositoryDefaultBranch,
               body: normalize
                 ? `Closes #${input.item.number}`
-                : (input.body ?? `Closes #${input.item.number}`),
+                : (input.body ?? `Closes #${input.item.number}`) +
+                  (input.creationAttemptId ? '\n\n' + creationMarker(input.creationAttemptId) : ''),
               head: branch,
               title: normalize ? issue.title : (input.title ?? issue.title),
             }),
@@ -879,14 +947,17 @@ export default class IssueDeliveryProvider {
     }
     const issueEndpoint = `repos/${repository}/issues/${number}`;
     const pullEndpoint = `repos/${repository}/pulls/${number}`;
-    const current = identities(
-      await this.#github(
-        github,
-        ['api', issueEndpoint, '--jq', '[.assignees[]|{login,nodeId:.node_id}]'],
-        input.signal,
-      ),
-      'pull request assignees',
-    );
+    const current =
+      recipients.length === 0
+        ? []
+        : identities(
+            await this.#github(
+              github,
+              ['api', issueEndpoint, '--jq', '[.assignees[]|{login,nodeId:.node_id}]'],
+              input.signal,
+            ),
+            'pull request assignees',
+          );
     const currentLogins = new Set(current.map(({ login }) => login.toLowerCase()));
     const missingAssignees = recipients.filter(
       ({ login }) => !currentLogins.has(login.toLowerCase()),
@@ -957,7 +1028,9 @@ export default class IssueDeliveryProvider {
         ),
         'requested reviewers',
       );
-      const reviewed = await this.#completedReviewers(github, pullEndpoint, input.signal);
+      const reviewed = missingReviewers.every(({ login }) => requested.has(login.toLowerCase()))
+        ? new Set<string>()
+        : await this.#completedReviewers(github, pullEndpoint, input.signal);
       for (const { login } of missingReviewers) {
         if (!requested.has(login.toLowerCase()) && !reviewed.has(login.toLowerCase()))
           throw new Error(`GitHub did not request review from ${login} on pull request ${number}.`);

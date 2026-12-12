@@ -15,17 +15,17 @@ case "$1" in
   *) exit 2 ;;
 esac
 
+printf '%s\n' authority > "$phase.stage"
 test -n "$AGENT_SYSTEM_EXEC_AUTHORITY"
+printf '%s\n' isolation > "$phase.stage"
 test -z "${GH_TOKEN_TANAABOT:-}"
 test -z "${GH_TOKEN:-}"
+# Keep the three cold launcher checks separate so a failure identifies its owner.
+printf '%s\n' author > "$phase.stage"
 "$git_command" var GIT_AUTHOR_IDENT > "$phase.git"
-if ! node ../../scripts/assert-open-git-stdin.mjs "$git_command" agent.yaml; then
-  printf '%s: bound git open-stdin check failed\n' "$phase" >&2
-  exit 1
-fi
-if ! "$github_command" api user --jq .login > "$phase.github"; then
-  printf '%s: bound github identity check failed\n' "$phase" >&2
-  exit 1
-fi
+printf '%s\n' github > "$phase.stage"
+"$github_command" api user --jq .login > "$phase.github"
+printf '%s\n' stdin > "$phase.stage"
+node ../../scripts/assert-open-git-stdin.mjs "$git_command" agent.yaml
 printf 'completed\n' >> "$phase.runs"
 touch "$phase.complete"

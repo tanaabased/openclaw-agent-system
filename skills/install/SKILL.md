@@ -106,7 +106,7 @@ An automatic-review denial must remain a blocker and be reported with its reason
 Saved settings do not prove a scheduled poll ran; verify execution separately when authorized.
 
 For issue intake, include the reserved `github-issue-assignment` job and retained
-chat in the authorized plan. Its model and effort come from `models.low`. The same conversation reconciliation places the exact owned `ISSUE ASSIGNMENTS` chat in `AGENT SYSTEM`, preserving its workspace and history. Acknowledgment initializes the baseline after native
+chat in the authorized plan. Unless overridden, its model and effort come from `models.low` when configured, otherwise `models.default`. The same conversation reconciliation places the exact owned `ISSUE ASSIGNMENTS` chat in `AGENT SYSTEM`, preserving its workspace and history. Acknowledgment initializes the baseline after native
 readback and provider checks; if it fails, retain the pending action and report
 that the native job may already be active. After policy revocation, acknowledge
 the exact native effect and replan to pause it. This recovery also works with a

@@ -6,7 +6,7 @@ publish a reply. Verify that another scan repeats none of the completed actions.
 
 ## What Belongs Here
 
-- Launch an independent review in the isolated Gateway, follow both inline findings and the threaded reply, and verify approval of the repaired revision in the original reviewer chat. A second forced review pass preserves the original feedback receipt.
+- Launch an independent review in the isolated Gateway, follow both inline findings and the threaded reply, and verify approval of the repaired revision in the original reviewer chat. Repeated review checks leave the author’s reply visible without sending it back to the reviewer.
 - Preserve a real collaborator commit while pushing approved feedback to the same PR.
 
 - An initial question shown in chat and on GitHub, followed by an approved answer entering Work without rewriting the assessment or requiring another handoff.
@@ -292,42 +292,24 @@ node --import tsx "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/wait-review.mt
 jq -e --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile repair "$TMPDIR/notification-feedback.json" '.id != $first[0].id and .commit_id != $first[0].commit_id and .commit_id == $repair[0].delivery.pushedHead' "$TMPDIR/notification-approval.json"
 node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --slurpfile first "$TMPDIR/notification-feedback-source.json" --slurpfile approval "$TMPDIR/notification-approval.json" --slurpfile author "$TMPDIR/notification-feedback.json" '[.[].records[] | select(.reviewAdmission.issue.number == $pr)] | length == 1 and .[0].sessionCreation.verified and .[0].threadId != $author[0].threadId and .[0].worktree == null and .[0].intakeReportedAt == null and all(.[0].nativeTurns[]?; .role != "assessment") and .[0].reviewPublication.receipt.nodeId == $approval[0].node_id'
 
-# should display one reply from the reviewer in the original inline thread
+# should leave the author reply visible without waking the formal reviewer on repeated checks
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
 number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
-job=github-review-request
-run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
-node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id"
 source_id=$(jq -er '[.[] | select(.user.login == "tanaabot" and .in_reply_to_id != null and (.body | contains("agent-system-github-publication:")))] | if length == 1 then .[0].node_id else error("expected one author reply") end' "$TMPDIR/notification-feedback-replies.json")
-node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --arg source "$source_id" '[.[].records[] | select(.reviewAdmission.issue.number == $pr) | {threadId,events:[.feedback.events[]? | select(.sourceId == $source)]}] | if length == 1 and (.[0].events | length) == 1 then .[0] else error("expected one reviewer chat and one incoming reply") end' > "$TMPDIR/notification-reviewer-reply.json"
-turn=$(jq -er .events[0].turn.runId "$TMPDIR/notification-reviewer-reply.json")
-node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "$turn" 600000
-openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/pulls/$number/comments" > "$TMPDIR/notification-review-thread.json"
-openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$(jq -er .threadId "$TMPDIR/notification-reviewer-reply.json")" --arg turn "$turn" '{sessionKey:$key,inputRunIds:[$turn],limit:200,maxChars:100000}')" --json | jq -e --arg turn "$turn" --arg source "$source_id" --slurpfile thread "$TMPDIR/notification-review-thread.json" '
-  ($thread[0][] | select(.node_id == $source)) as $incoming |
-  [$thread[0][] | select(.user.login == "emoriwan" and .in_reply_to_id == $incoming.in_reply_to_id)] as $answers |
-  def message: .content | if type == "string" then . else map(.text // "") | join("") end;
-  ($answers[0].body // "" | split("\n\n<!-- agent-system-github-publication:")[0] // "" | sub("^@[A-Za-z0-9-]+,?[[:space:]]+"; "")) as $body |
-  ($answers | length) == 1 and ($body | length) > 0 and
-  any(.messages[]; .role == "user" and (message | contains($incoming.html_url))) and
-  any(.messages[]; .role == "assistant" and .stopReason == "stop" and .__openclaw.runId == $turn and
-    (message | contains($answers[0].html_url) and contains($body)))'
-
-```
-
-```bash
-# should keep the reviewer feedback receipt on a repeated forced review pass
-cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/emori"
-number=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")
 job=github-review-request
-run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
-node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id"
-node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson number "$number" --slurpfile before "$TMPDIR/notification-reviewer-reply.json" '
-  $before[0] as $original |
-  [.[].records[] | select(.reviewAdmission.issue.number == $number)] as $records |
-  ($records | length) == 1 and $records[0].threadId == $original.threadId and
-  ($records[0].feedback.events | map({id, phase, runId: .turn.runId})) ==
-  ($original.events | map({id, phase, runId: .turn.runId}))'
+for pass in 1 2; do
+  run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
+  node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id" || exit 1
+  node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --arg source "$source_id" --slurpfile approval "$TMPDIR/notification-approval.json" '
+    [.[].records[] | select(.reviewAdmission.issue.number == $pr)] |
+    length == 1 and .[0].sessionCreation.verified and
+    .[0].reviewPublication.receipt.nodeId == $approval[0].node_id and
+    all(.[0].feedback.events[]?; .sourceId != $source)' || exit 1
+done
+openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/pulls/$number/comments" | jq -e --arg source "$source_id" '
+  [.[] | select(.node_id == $source)] as $incoming |
+  ($incoming | length) == 1 and $incoming[0].in_reply_to_id != null and
+  all(.[]; .user.login != "emoriwan" or .in_reply_to_id != $incoming[0].in_reply_to_id)'
 ```
 
 ## Cleanup

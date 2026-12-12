@@ -1,5 +1,4 @@
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
-import { automationHash } from '../../automation-hash.ts';
 import nativeRetirement from './native-retirement.ts';
 import assertNotificationResetRetirement from '../../notification-reset-retirement.ts';
 import type { OpenClawTaskDependencies } from '../dispatch/openclaw-dispatch-context.ts';
@@ -69,15 +68,14 @@ export default async function retireOpenClawNative(input: {
         if (
           fresh.status !== 'loaded' ||
           fresh.scope.workspaceDir !== selected.workspace ||
-          automationHash(fresh.manifest) !== automationHash(manifest) ||
+          fresh.scope.agentId !== manifest.agent.id ||
+          fresh.manifest.agent.id !== manifest.agent.id ||
+          fresh.manifest.storage?.backend?.type !== manifest.storage?.backend?.type ||
           (await nativeInput()).inputEventId !== turn.inputEventId
         )
           throw new Error('native-retirement-binding-changed');
       },
-      managed: async () =>
-        (await journal.read()).records.some(
-          (record) => record.threadId === input.native || record.request?.key === input.native,
-        ),
+      managed: () => journal.hasNativeOwner(input.native),
       observe: async () => {
         const row = sessionObject(
           sessionObject(await request('sessions.describe', { key: input.native })).session,

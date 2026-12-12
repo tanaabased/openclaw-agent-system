@@ -32,6 +32,13 @@ function recordColumns<Value>() {
   };
 }
 
+// Checkout custody outlives notification resets; only the initiating operation releases it.
+export const checkoutClaims = sqliteTable('checkout_claims', {
+  path: text().primaryKey(),
+  owner: text().notNull(),
+  kind: text({ enum: ['prepare', 'remove'] }).notNull(),
+});
+
 export const replyDrafts = sqliteTable(
   'reply_drafts',
   {
@@ -116,11 +123,15 @@ export const intakeState = sqliteTable(
 export const dispatchRecords = sqliteTable(
   'dispatch_records',
   {
+    writers: text({ mode: 'json' }).$type<Record<string, string>>(),
     scope: text().notNull(),
     id: text().notNull(),
     position: integer().notNull().default(0),
     data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     issueKey: text('issue_key'),
+    worktree: text(),
+    requestKey: text('request_key'),
+    receiptThreadId: text('receipt_thread_id'),
     intakeId: text('intake_id'),
     sourceThreadId: text('source_thread_id'),
     threadId: text('thread_id'),
@@ -137,12 +148,22 @@ export const dispatchRecords = sqliteTable(
     uniqueIndex('dispatch_records_position').on(t.scope, t.position),
     index('dispatch_records_thread').on(t.scope, t.threadId),
     index('dispatch_records_issue').on(t.scope, t.issueKey),
+    index('dispatch_records_worktree').on(t.scope, t.worktree),
+    index('dispatch_records_request').on(t.scope, t.requestKey),
+    index('dispatch_records_receipt').on(t.scope, t.receiptThreadId),
     index('dispatch_records_retry').on(t.scope, t.retryAfter),
   ],
 );
+export const publicationDestinations = sqliteTable('publication_destinations', {
+  destination: text().primaryKey(),
+  attempt: text().notNull(),
+  owner: text().notNull(),
+});
+
 export const dispatchState = sqliteTable(
   'dispatch_state',
   {
+    writers: text({ mode: 'json' }).$type<Record<string, string>>(),
     scope: text().notNull(),
     data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
     resetGeneration: text('reset_generation'),

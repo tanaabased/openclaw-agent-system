@@ -1,5 +1,4 @@
 import { nativeObject } from '../../../utils/native-object.ts';
-import { automationHash } from '../../automation-hash.ts';
 import codexDirectInput from '../../codex-direct-input.ts';
 import type { CodexDispatchDependencies } from '../dispatch/codex-dispatch-context.ts';
 import { selectCodexTaskContext } from '../context/codex-task-context.ts';
@@ -57,16 +56,15 @@ export default async function retireCodexNative(
         if (
           fresh.workspace !== current.workspace ||
           fresh.codexHome !== current.codexHome ||
-          automationHash(fresh.manifest) !== automationHash(current.manifest) ||
+          fresh.agentId !== current.agentId ||
+          fresh.store.location.scope !== current.store.location.scope ||
+          fresh.manifest.storage?.backend?.type !== current.manifest.storage?.backend?.type ||
           inputEvent.turnId !== turn.turnId ||
           inputEvent.inputId !== turn.inputId
         )
           throw new Error('native-retirement-binding-changed');
       },
-      managed: async () =>
-        (await journal.read()).records.some((record) =>
-          [record.threadId, record.receiptThreadId].includes(input.native),
-        ),
+      managed: () => journal.hasNativeOwner(input.native),
       observe: async () => {
         const { thread } = await connection.request('thread/read', {
           threadId: input.native,

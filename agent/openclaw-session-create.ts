@@ -35,7 +35,7 @@ export async function describeIssueSession(
   request: DispatchRequest,
   record: OpenClawDispatchRecord,
   config: OpenClawConfig,
-  scope: 'workflow' | 'feedback' | 'conversation' | 'retained' = 'workflow',
+  scope: 'workflow' | 'capacity' | 'feedback' | 'conversation' | 'retained' = 'workflow',
 ) {
   const expected = record.request;
   if (!expected || !('key' in expected) || !record.sessionCreation)
@@ -69,12 +69,19 @@ export async function describeIssueSession(
       (!record.sessionCreation.sessionId || row.sessionId === record.sessionCreation.sessionId),
     'sessionId',
   );
-  match(row.archived !== true && !row.archivedAt, 'archived');
+  if (scope === 'capacity') {
+    // Capacity observes the exact verified session; it does not authorize delivery.
+    match(
+      record.sessionCreation.verified && record.sessionCreation.sessionId === row.sessionId,
+      'sessionId',
+    );
+    match(record.threadId === expected.key, 'key');
+  } else match(row.archived !== true && !row.archivedAt, 'archived');
   // Conversation and retained presentation prove custody; their owners authorize each effect.
   if (scope === 'retained' || scope === 'conversation') return row.sessionId;
   match(
     typeof cwd === 'string' &&
-      (scope === 'feedback'
+      (scope === 'feedback' || scope === 'capacity'
         ? resolve(cwd) === resolve(expected.cwd)
         : (await realpath(cwd)) === (await realpath(expected.cwd))),
     'cwd',
@@ -124,7 +131,7 @@ export async function verifyEmptyIssueSession(
   return sessionId;
 }
 
-/** caller holds the dispatch journal lock; uncertain creation is read back, never resent. */
+/** Caller serializes the attempt checkpoint; uncertain creation is read back, never resent. */
 export default async function createIssueSession(input: {
   credential: Pick<SessionDispatchCredential, 'use'>;
   record: OpenClawDispatchRecord;
@@ -168,6 +175,7 @@ export default async function createIssueSession(input: {
     creation.sessionId = await verifyEmptyIssueSession(request, record, input.config);
     await guard();
     creation.verified = true;
+    delete creation.resetFence;
     record.threadId = params.key;
 
     delete record.blocker;

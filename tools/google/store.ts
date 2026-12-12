@@ -4,18 +4,11 @@ import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
-import {
-  withPrivateStateLock,
-  assertPrivateStateLocksHeld,
-} from '../../core/private-state-lock-context.ts';
 import type { BoundStorage } from '../../agent/storage/storage-lifecycle.ts';
 import AgentSystemToolError from '../../api/error.ts';
 import ensurePrivateStateDirectories, {
   assertPrivateDirectory,
 } from '../../core/ensure-private-state-directories.ts';
-import acquirePrivateStateFileLock, {
-  privateStateFileLockBusyErrorCode,
-} from '../../core/private-state-file-lock.ts';
 import isPathContained from '../../utils/is-path-contained.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
 import { assertGoogleResult, type default as GoogleClient } from './client.ts';
@@ -29,7 +22,7 @@ export interface GoogleActivationReceipt {
   contents: string;
 }
 
-type ReceiptStorage = Pick<BoundStorage['installation'], 'read' | 'write'>;
+type ReceiptStorage = Pick<BoundStorage['installation'], 'read' | 'activateGoogle'>;
 
 /** Own immutable credential generations; child processes work on disposable copies. */
 export default class GoogleStore {
@@ -303,93 +296,83 @@ export default class GoogleStore {
       currentUid: this.currentUid,
     });
     const directory = await realpath(paths.directory);
-    const lock = await acquirePrivateStateFileLock(directory, {
-      staleMs: 120000,
-      retries: { retries: 0, factor: 1, minTimeout: 0, maxTimeout: 0 },
-    }).catch((error) => {
-      if (nodeErrorCode(error) !== privateStateFileLockBusyErrorCode) throw error;
-      throw new AgentSystemToolError(
-        'configuration_unavailable',
-        'Google installation is busy for this home. Retry install after the current installation finishes.',
-      );
-    });
+    const storage = await this.receipts();
+    const previous = await this.#activation(storage, directory, agentId);
+    if (
+      previous &&
+      (await this.#inspectGeneration(directory, previous, account, material)) === 'ready'
+    ) {
+      const lease = await this.#lease(directory, previous, material);
+      try {
+        await client.verify(lease.environment, workspaceDir, account);
+      } finally {
+        await lease.dispose();
+      }
+      if ((await this.#activation(storage, directory, agentId))?.generation !== previous.generation)
+        throw new AgentSystemToolError(
+          'configuration_unavailable',
+          'Google activation changed during verification.',
+        );
+      return 'unchanged';
+    }
+    const generation = randomUUID();
+    const home = join(directory, generation);
+    await mkdir(home, { mode: 0o700 });
+    let installed = false;
     try {
-      return await withPrivateStateLock(lock, async () => {
-        const storage = await this.receipts();
-        const previous = await this.#activation(storage, directory, agentId);
-        if (
-          previous &&
-          (await this.#inspectGeneration(directory, previous, account, material)) === 'ready'
-        ) {
-          const lease = await this.#lease(directory, previous, material);
-          try {
-            await client.verify(lease.environment, workspaceDir, account);
-          } finally {
-            await lease.dispose();
-          }
-          return 'unchanged';
-        }
-        const generation = randomUUID();
-        const home = join(directory, generation);
-        await mkdir(home, { mode: 0o700 });
-        let installed = false;
-        try {
-          for (const kind of ['config', 'data', 'state', 'cache'])
-            await mkdir(join(home, kind), { mode: 0o700 });
-          await writeFile(join(home, 'config', 'config.json'), '{"keyring_backend":"file"}\n', {
-            mode: 0o600,
-            flag: 'wx',
-          });
-          const environment = this.environment(home, material.password);
-          // version checking also happens before imports, so unknown GoG versions cannot write state.
-          await client.checkVersion(environment, workspaceDir, account);
-          assertGoogleResult(
-            await client.run(
-              environment,
-              workspaceDir,
-              account,
-              ['auth', 'credentials', '-'],
-              material.clientJSON,
-            ),
-          );
-          assertGoogleResult(
-            await client.run(
-              environment,
-              workspaceDir,
-              account,
-              ['auth', 'tokens', 'import', '-'],
-              material.tokenJSON,
-            ),
-          );
-          await client.verify(environment, workspaceDir, account);
-          const contents = await this.#copy(home);
-          await storage.write([
-            {
-              table: 'googleActivations',
-              action: previous ? 'save' : 'insert',
-              row: {
-                home: directory,
-                value: {
-                  agentId,
-                  generation,
-                  account,
-                  fingerprint: material.fingerprint,
-                  contents,
-                },
-              },
-            },
-          ]);
-          installed = true;
-          assertPrivateStateLocksHeld();
-          if (previous)
-            await rm(join(directory, previous.generation), { recursive: true, force: true });
-          return previous ? 'updated' : 'created';
-        } finally {
-          if (!installed) await rm(home, { recursive: true, force: true });
-        }
+      for (const kind of ['config', 'data', 'state', 'cache'])
+        await mkdir(join(home, kind), { mode: 0o700 });
+      await writeFile(join(home, 'config', 'config.json'), '{"keyring_backend":"file"}\n', {
+        mode: 0o600,
+        flag: 'wx',
       });
+      const environment = this.environment(home, material.password);
+      // version checking also happens before imports, so unknown GoG versions cannot write state.
+      await client.checkVersion(environment, workspaceDir, account);
+      assertGoogleResult(
+        await client.run(
+          environment,
+          workspaceDir,
+          account,
+          ['auth', 'credentials', '-'],
+          material.clientJSON,
+        ),
+      );
+      assertGoogleResult(
+        await client.run(
+          environment,
+          workspaceDir,
+          account,
+          ['auth', 'tokens', 'import', '-'],
+          material.tokenJSON,
+        ),
+      );
+      await client.verify(environment, workspaceDir, account);
+      const contents = await this.#copy(home);
+      const activated = await storage.activateGoogle(
+        {
+          home: directory,
+          value: {
+            agentId,
+            generation,
+            account,
+            fingerprint: material.fingerprint,
+            contents,
+          },
+        },
+        previous?.generation,
+      );
+      if (!activated)
+        throw new AgentSystemToolError(
+          'configuration_unavailable',
+          'Google activation changed during installation. Retry with the current configuration.',
+        );
+      installed = true;
+      if (previous)
+        await rm(join(directory, previous.generation), { recursive: true, force: true });
+      return previous ? 'updated' : 'created';
     } finally {
-      await lock.release();
+      if (!installed) await rm(home, { recursive: true, force: true });
     }
   }
 }

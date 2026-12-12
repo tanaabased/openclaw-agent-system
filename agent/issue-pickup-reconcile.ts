@@ -9,13 +9,24 @@ export default async function reconcileIssuePickup(
   record: Pick<PickupEnrollment, 'enrollment' | 'timezone'>,
   commit: () => Promise<void>,
 ) {
-  const previous = state.issuePickup;
+  const next = reconcilePickupState(state.issuePickup, record);
+  if (next !== state.issuePickup) {
+    state.issuePickup = next;
+    await save();
+  }
+  await commit();
+}
+
+export function reconcilePickupState(
+  previous: IssuePickupState | undefined,
+  record: Pick<PickupEnrollment, 'enrollment' | 'timezone'>,
+) {
   const changed =
     previous &&
     (automationHash(previous.enrollment) !== automationHash(record.enrollment) ||
       previous.timezone !== record.timezone);
   if (changed) {
-    state.issuePickup = {
+    return {
       ...previous,
       enrollment: structuredClone(record.enrollment),
       timezone: record.timezone,
@@ -26,8 +37,6 @@ export default async function reconcileIssuePickup(
           enrollment: operation.enrollment ?? structuredClone(previous.enrollment),
         })),
     };
-    // save original effect ownership before publishing the replacement enrollment.
-    await save();
   }
-  await commit();
+  return previous;
 }

@@ -207,9 +207,13 @@ export function createAutomationGateway(
           params.declarationKey.startsWith('agent-system:') &&
           typeof params.agentId === 'string' &&
           isGatewayClientRequestError(error) &&
-          error.gatewayCode === ErrorCodes.UNAVAILABLE &&
-          error.message ===
-            'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.'
+          // A reload can also temporarily unregister Codex during native validation.
+          ((error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+            error.message ===
+              'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.') ||
+            (error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+              error.message ===
+                'invalid cron.add params: Requested agent harness "codex" is not registered.'))
         ) {
           await waitForReady?.(method);
           const jobs = await listNativeAutomations(request, { requireComplete: true });
@@ -304,24 +308,9 @@ export function createAutomationGateway(
 
 export const requestAutomationGateway: AutomationGateway = async (method, params) => {
   const { callGatewayFromCli } = await import('openclaw/plugin-sdk/gateway-runtime');
-  return createAutomationGateway(callGatewayFromCli, undefined, async (method) => {
-    const { default: waitForAutomationGateway, waitForSchedulerConfig } =
-      await import('./automation-gateway-readiness.ts');
+  return createAutomationGateway(callGatewayFromCli, undefined, async () => {
+    const { default: waitForAutomationGateway } = await import('./automation-gateway-readiness.ts');
     await waitForAutomationGateway();
-    if (method === 'cron.add' || method === 'cron.update')
-      await waitForSchedulerConfig(method, (timeout, signal) =>
-        callGatewayFromCli(
-          'config.get',
-          { timeout: String(timeout) },
-          {},
-          {
-            progress: false,
-            scopes: ['operator.read'],
-            sharedStateMode: 'read-only',
-            signal,
-          },
-        ),
-      );
   })(method, params);
 };
 operatorGateways.add(requestAutomationGateway);

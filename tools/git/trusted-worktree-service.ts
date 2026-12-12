@@ -34,12 +34,14 @@ export interface TrustedGitHubWorktreeResult extends GitWorktreeResult {
 }
 
 export interface TrustedGitHubWorktreePrepareInput extends TrustedGitHubWorktreeInput {
+  reserveCheckout?(path: string): Promise<void>;
   title: string;
   startingCommit?: string;
 }
 
 export interface TrustedGitHubWorktreeCleanupInput extends TrustedGitHubWorktreeInput {
   closedIssueWorktree?: string;
+  confirmRemoved?: () => Promise<void>;
   verifyOnly?: boolean;
   purge?: boolean;
   worktree: { branch: string; path: string };
@@ -212,6 +214,7 @@ export default class TrustedGitWorktreeService {
         ? {
             number: itemNumber,
             title: input.title,
+            ...(input.reserveCheckout ? { reserveCheckout: input.reserveCheckout } : {}),
             ...(attemptId === undefined ? {} : { attemptId }),
             ...(input.startingHead ? { startingHead: input.startingHead } : {}),
           }
@@ -270,6 +273,7 @@ export default class TrustedGitWorktreeService {
       input.signal,
       input.verifyOnly,
       input.purge,
+      input.confirmRemoved,
     );
   }
 
@@ -281,6 +285,7 @@ export default class TrustedGitWorktreeService {
     signal?: AbortSignal,
     verifyOnly = false,
     purge = false,
+    confirmRemoved?: () => Promise<void>,
   ): Promise<GitWorktreeCleanupResult> {
     const loaded = await this.#dependencies.manifestService.loadForAgentId(agentId, 'service');
     if (loaded.status !== 'loaded' || loaded.manifest.agent.id !== agentId) {
@@ -351,6 +356,7 @@ export default class TrustedGitWorktreeService {
       expectedBranch,
       verifyOnly,
       purge,
+      confirmRemoved,
     );
   }
 
@@ -359,6 +365,7 @@ export default class TrustedGitWorktreeService {
     toolInput: GitWorktreeToolInput,
     signal?: AbortSignal,
     issueBranch?: {
+      reserveCheckout?(path: string): Promise<void>;
       number: number;
       title: string;
       attemptId?: string;

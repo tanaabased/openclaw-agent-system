@@ -29,6 +29,18 @@ function candidateKey(candidate: GitHubAssignedItemCandidate) {
   ]);
 }
 
+export class ReviewCheckpointConflict extends Error {
+  constructor(
+    code: string,
+    readonly caller: string,
+    readonly stage: string,
+    readonly target: string,
+    cause?: Error,
+  ) {
+    super(code, { cause });
+  }
+}
+
 export function reviewDiscoveryFailure(
   error: unknown,
   fallback: string,
@@ -37,7 +49,22 @@ export function reviewDiscoveryFailure(
 ) {
   const failure = workflowFailure(error, fallback);
   return {
-    target,
+    target: error instanceof ReviewCheckpointConflict ? error.target : target,
+    ...(error instanceof ReviewCheckpointConflict && {
+      checkpoint:
+        error.caller +
+        ' / ' +
+        error.stage +
+        ': ' +
+        (error.message === 'notification-reset-stale-operation'
+          ? 'notifications reset'
+          : 'review record changed') +
+        (failure.committedChanges?.length ? ' · ' + failure.committedChanges.join(', ') : ''),
+    }),
+    ...(budget &&
+      failure.providerDiagnostic?.classification === 'rate-limit' && {
+        readOperation: budget.operation,
+      }),
     ...(failure.providerDiagnostic && { providerDiagnostic: failure.providerDiagnostic }),
     code:
       budget && error instanceof DiscoveryPaused
@@ -49,6 +76,8 @@ export function reviewDiscoveryFailure(
 }
 
 export type ReviewObstacle = {
+  checkpoint?: string;
+  readOperation?: string;
   code: string;
   target?: string;
   providerDiagnostic?: ProviderDiagnostic;
@@ -135,6 +164,9 @@ export default async function discoverReviews(
       for (const key of items.keys()) if (!current.has(key)) items.delete(key);
     }
     order?.partialItems.set(page, items);
+    const perCandidate = budget?.itemAllowance(result.candidates.length) ?? 0;
+    // Discovery only: never retain failures or carry scope across pages or resumed scans.
+    const repositories = new Map<string, Awaited<ReturnType<typeof client.getRepository>>>();
     let attempted = 0;
     for (const candidate of rotateReviewReads(result.candidates, budget, order, String(page))) {
       attempted++;
@@ -144,13 +176,17 @@ export default async function discoverReviews(
       let item: GitHubCanonicalWorkItem | undefined;
       let target: string | undefined;
       // reserve time for later candidates rather than letting one stalled read consume it all.
-      const slice = budget?.fork(budget.remaining / 2);
+      const slice = budget?.fork(perCandidate);
       const read = <T>(step: string, operation: () => Promise<T>) =>
         slice ? slice.read(step, operation) : operation();
       try {
         const { owner, name } = githubRepositoryPath(candidate.repositoryPath);
         target = `https://github.com/${owner}/${name}/pull/${candidate.number}`;
-        const repository = await read('repository', () => client.getRepository(owner!, name!));
+        let repository = repositories.get(candidate.repositoryPath);
+        if (!repository) {
+          repository = await read('repository', () => client.getRepository(owner!, name!));
+          repositories.set(candidate.repositoryPath, repository);
+        }
         if (repositoryScope(policy, repository, 'review-request').decision === 'deny') continue;
         item =
           saved?.pullRequest?.baseRepositoryNodeId === repository.nodeId

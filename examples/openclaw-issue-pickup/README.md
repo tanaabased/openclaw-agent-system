@@ -39,6 +39,8 @@ export NODE_OPTIONS="--import=$GITHUB_WORKSPACE/examples/openclaw-issue-pickup/c
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --needs-ssh-key --model openai/gpt-5.4-nano --yolo
 openclaw-aimock prepare --scenario openclaw-issue-pickup
 openclaw config set models.mode merge
+# load the hosted harness at boot, before installation schedules codex work
+openclaw config set plugins.entries.codex.enabled true --strict-json
 openclaw config set memory.search.enabled false --strict-json
 openclaw config set plugins.entries.skill-workshop.config.autonomous.mode off
 openclaw config get plugins.entries.skill-workshop.config.autonomous.mode --json | jq -e '. == "off"'
@@ -122,9 +124,18 @@ for runtime in codex openclaw; do
   stage=create-redesign-fixture
   redesign_body='Disposable pickup fixture: redesign the entire cleanup system.'
   initial_body="$redesign_body pickup-paging-no-assignment"
-  GH_TOKEN="$GH_TOKEN_TANAABOT" gh api --method POST repos/tanaabased/big-test-bucket/issues -f "title=agent-system-test-$GITHUB_REPOSITORY_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pickup-$runtime-redesign" -f "body=$initial_body" -F milestone="$milestone" > "$TMPDIR/pickup-$runtime-other.json"
+  create_pickup_fixture() {
+    local body="$2" output="$3"
+    if GH_TOKEN="$GH_TOKEN_TANAABOT" gh api --method POST repos/tanaabased/big-test-bucket/issues -f "title=agent-system-test-$GITHUB_REPOSITORY_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pickup-$runtime-$1" -f "body=$body" -F milestone="$milestone" > "$output" && jq -es 'length == 1 and (.[0].number | type == "number")' "$output" > /dev/null; then
+      return 0
+    fi
+    # A missing create response is not permission to create another issue.
+    GH_TOKEN="$GH_TOKEN_TANAABOT" gh api --paginate --slurp "repos/tanaabased/big-test-bucket/issues?state=all&milestone=$milestone&per_page=100" |
+      jq -e --arg title "agent-system-test-$GITHUB_REPOSITORY_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pickup-$runtime-$1" --arg body "$body" '[.[][] | select(.pull_request == null and .state == "open" and .title == $title and .body == $body and .user.login == "tanaabot")] | if length == 1 then first else error("could not confirm exactly one original pickup fixture") end' > "$output"
+  }
+  create_pickup_fixture redesign "$initial_body" "$TMPDIR/pickup-$runtime-other.json"
   stage=create-cleanup-fixture
-  GH_TOKEN="$GH_TOKEN_TANAABOT" gh api --method POST repos/tanaabased/big-test-bucket/issues -f "title=agent-system-test-$GITHUB_REPOSITORY_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pickup-$runtime-cleanup" -f 'body=Disposable pickup-cleanup-clarification fixture: document closing test issues, but first clarify whether cleanup happens after evidence capture.' -F milestone="$milestone" > "$TMPDIR/pickup-$runtime-selected.json"
+  create_pickup_fixture cleanup 'Disposable pickup-cleanup-clarification fixture: document closing test issues, but first clarify whether cleanup happens after evidence capture.' "$TMPDIR/pickup-$runtime-selected.json"
   stage=prepare-pickup-schedule
   due=$(node -e 'process.stdout.write(String(Math.ceil((Date.now() + 120000) / 60000) * 60000))')
   start=$(node -e 'process.stdout.write(new Date(Number(process.argv[1])).toTimeString().slice(0, 5))' "$due")

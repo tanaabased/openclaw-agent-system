@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import implementationMaterial from './implementation-material.ts';
 import nativeClarification from '../context/native-clarification.ts';
@@ -35,16 +36,14 @@ export default async function implementationEntry(
     deps.sessionStorage,
   );
   const selectedTarget = input.target ?? deps.currentTarget;
-  const candidates = (await store.inspect()).filter((entry) =>
-    selectedTarget ? entry.target.toLowerCase() === selectedTarget.toLowerCase() : true,
-  );
+  const candidates = await store.inspect(selectedTarget ? { target: selectedTarget } : undefined);
   if (candidates.length > 1)
     throw new Error('implementation-target-selection-required: select the issue URL');
   const retained = candidates[0];
   const target = selectedTarget ?? retained?.target;
   if (!target)
     return {
-      status: 'clarification-needed',
+      status: 'clarification-needed' as const,
       questions: ['Which GitHub issue URL should be implemented?'],
     };
   const locator = replyLocator(target);
@@ -81,7 +80,7 @@ export default async function implementationEntry(
   const path = input.path ?? retained?.checkout.path;
   if (!path)
     return {
-      status: 'clarification-needed',
+      status: 'clarification-needed' as const,
       questions: ['Which existing local checkout root belongs to this issue?'],
     };
   const checkout = await assessmentCheckout(path, repository, deps.git);
@@ -92,12 +91,31 @@ export default async function implementationEntry(
   )
     throw new Error('implementation-entry-context-changed');
   // delivery recovery uses its original effect owner.
-  if (retained && input.operation === 'delivery')
-    return store.exclusive(async (entries, save) => {
-      const entry = entries.find((record) => record.id === retained.id);
+  if (retained && input.operation === 'delivery') {
+    // The SQLite receipt already identifies the only edit this retry may recover.
+    if (
+      input.deliveryOperation === 'publish' &&
+      retained.delivery?.contentUpdate &&
+      retained.delivery.contentUpdateAttempted !== false &&
+      !retained.delivery.reconciled
+    )
+      throw new Error('delivery-content-update-uncertain: reconcile the original PR edit');
+    if (input.deliveryOperation === 'prepare' || input.deliveryOperation === 'present') {
+      const entry = (await store.inspect({ id: retained.id })).find(
+        (record) => record.id === retained.id,
+      );
       if (!entry) throw new Error('implementation-entry-unavailable');
-      return implementationEntryDelivery({ entry, action: input, deps, save });
-    });
+      return implementationEntryDelivery({ entry, action: input, deps });
+    }
+    return store.checkpoint(
+      async (entries, save) => {
+        const entry = entries.find((record) => record.id === retained.id);
+        if (!entry) throw new Error('implementation-entry-unavailable');
+        return implementationEntryDelivery({ entry, action: input, deps, save });
+      },
+      { id: retained.id },
+    );
+  }
   const provider = await deps.connectProvider();
   const repo = await provider.getRepository(locator.owner, locator.name);
   const issue = await provider.getItem(locator.owner, locator.name, locator.number);
@@ -109,8 +127,7 @@ export default async function implementationEntry(
     throw new Error('implementation-target-identity-mismatch');
   const canonical = `https://github.com/${repo.owner.login}/${repo.name}/issues/${issue.number}`;
   const source = { turnId: deps.turnId, inputId: deps.inputId };
-  return store.exclusive(async (entries, save) => {
-    let entry = entries.find((record) => record.target === canonical);
+  const checkBinding = (entry: typeof retained | undefined) => {
     if (
       entry &&
       (entry.repositoryId !== repo.nodeId ||
@@ -118,15 +135,52 @@ export default async function implementationEntry(
         entry.checkout.path !== checkout.path)
     )
       throw new Error('implementation-entry-context-changed');
+  };
+  if (input.operation === 'result') {
     if (await deps.managed({ repository, number: locator.number }))
       throw new Error('implementation-managed-context-changed');
     await deps.assertCurrent();
-    if (input.operation === 'context') {
+    const entry = (await store.inspect({ target: canonical })).find(
+      (record) => record.target === canonical && record.id === retained?.id,
+    );
+    checkBinding(entry);
+    if (
+      !entry?.progression ||
+      !entry.selection ||
+      automationHash(entry.caller) !== automationHash(source)
+    )
+      throw new Error('implementation-context-required');
+    if (!input.result) throw new Error('implementation-result-required');
+    if (input.result.outcome === 'clarification-needed')
+      return nativeClarification(entry.id, implementationPresentation(input.result));
+    return {
+      status: 'native' as const,
+      id: entry.id,
+      outcome: input.result.outcome,
+      presentation: implementationPresentation(input.result),
+      handoff: implementationHandoff(input.result.outcome, deps.binding.runtime, {
+        publication: entry.scope === 'pull-request',
+        target: entry.target,
+      }),
+      instruction:
+        'Show this complete result and follow its scope-aware host handoff. Preserve the result and do not repeat completed work.',
+    };
+  }
+  const id = retained?.id ?? automationHash({ binding: deps.binding, canonical });
+  return store.checkpoint(
+    async (entries, save) => {
+      let entry = entries.find((record) => record.target === canonical);
+      if (retained && !entry) throw new Error('implementation-entry-unavailable');
+      if (!isDeepStrictEqual(entry, retained)) throw new Error('implementation-entry-conflict');
+      checkBinding(entry);
+      if (await deps.managed({ repository, number: locator.number }))
+        throw new Error('implementation-managed-context-changed');
+      await deps.assertCurrent();
       if (input.material && (!entry?.progression || !entry.selection))
         throw new Error('implementation-material-context-required');
       if (!entry) {
         entry = {
-          id: automationHash({ binding: deps.binding, canonical }),
+          id,
           target: canonical,
           repositoryId: repo.nodeId,
           subjectId: issue.nodeId,
@@ -152,7 +206,7 @@ export default async function implementationEntry(
       if (!entry.progression && !input.plan?.trim()) {
         await save();
         return {
-          status: 'clarification-needed',
+          status: 'clarification-needed' as const,
           id: entry.id,
           questions: [
             'Supply the actionable implementation plan, including intended behavior and validation. No assessment will be invented.',
@@ -177,6 +231,8 @@ export default async function implementationEntry(
         ).selection;
         entry.progression = transition.progression;
         entry.caller = source;
+        if (await deps.managed({ repository, number: locator.number }))
+          throw new Error('implementation-managed-context-changed');
         await deps.assertCurrent();
         await save();
       }
@@ -203,28 +259,7 @@ export default async function implementationEntry(
         { action: 'implementation', operation: 'context', target: canonical },
         input.material,
       );
-    }
-    if (
-      !entry?.progression ||
-      !entry.selection ||
-      automationHash(entry.caller) !== automationHash(source)
-    )
-      throw new Error('implementation-context-required');
-    if (!input.result) throw new Error('implementation-result-required');
-    if (input.result.outcome === 'clarification-needed')
-      return nativeClarification(entry.id, implementationPresentation(input.result));
-    await deps.assertCurrent();
-    return {
-      status: 'native',
-      id: entry.id,
-      outcome: input.result.outcome,
-      presentation: implementationPresentation(input.result),
-      handoff: implementationHandoff(input.result.outcome, deps.binding.runtime, {
-        publication: entry.scope === 'pull-request',
-        target: entry.target,
-      }),
-      instruction:
-        'Show this complete result and follow its scope-aware host handoff. Preserve the result and do not repeat completed work.',
-    };
-  });
+    },
+    { id, requireSole: !selectedTarget },
+  );
 }

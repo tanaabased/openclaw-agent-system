@@ -14,6 +14,7 @@ import renderNativeAssessment from '../agent/tasks/assessment/assessment-render.
 import assessmentSkillSource from '../agent/tasks/assessment/assessment-skill-source.ts';
 import codexRuntimeRequest from '../agent/codex-runtime-request.ts';
 import { DirectEntryStore } from '../agent/tasks/direct-entry-store.ts';
+import publishIssueDelivery from '../agent/tasks/delivery/publish-issue-delivery.ts';
 import implementationEntryDelivery from '../agent/tasks/delivery/implementation-entry-delivery.ts';
 import { implementationEntriesSchema } from '../agent/tasks/implementation/implementation-entry-state.ts';
 import implementationEntry from '../agent/tasks/implementation/implementation-entry.ts';
@@ -100,6 +101,73 @@ describe('agent/implementation-entry', () => {
       },
       deps,
     );
+
+  for (const change of ['retire', 'restrict'] as const)
+    it(`rejects a pending context save after a concurrent ${change}`, async () => {
+      const store = new DirectEntryStore(
+        deps.binding,
+        implementationEntriesSchema,
+        'implementation',
+        deps.sessionStorage,
+      );
+      const resolve = deps.resolveSkill;
+      deps.resolveSkill = async (name) => {
+        await store.exclusive(async (entries, save) => {
+          if (change === 'retire') entries.splice(0);
+          else {
+            entries[0]!.scope = 'local';
+            entries[0]!.scopeSource = { turnId: 'later', inputId: 'restriction' };
+          }
+          await save();
+        });
+        return resolve(name);
+      };
+      await assert.rejects(
+        call('context', { scope: 'pull-request' }),
+        /implementation-entry-conflict/,
+      );
+      const entries = await store.inspect();
+      if (change === 'retire') assert.deepEqual(entries, []);
+      else {
+        assert.equal(entries[0]?.scope, 'local');
+        assert.equal(entries[0]?.scopeSource.inputId, 'restriction');
+      }
+    });
+
+  it('finishes unrelated context while another skill lookup is pending', async () => {
+    const connect = deps.connectProvider;
+    deps.connectProvider = async () => {
+      const provider = await connect();
+      return {
+        ...provider,
+        getItem: async (owner, repo, number) => ({
+          ...(await provider.getItem(owner, repo, 3)),
+          number,
+          nodeId: 'issue-' + number,
+        }),
+      };
+    };
+    const resolve = deps.resolveSkill;
+    let nested = false;
+    deps.resolveSkill = async (name) => {
+      if (!nested) {
+        nested = true;
+        assert.equal(
+          (await call('context', { target: target.replace('/3', '/4') })).status,
+          'verified',
+        );
+      }
+      return resolve(name);
+    };
+    assert.equal((await call()).status, 'verified');
+    const store = new DirectEntryStore(
+      deps.binding,
+      implementationEntriesSchema,
+      'implementation',
+      deps.sessionStorage,
+    );
+    assert.equal((await store.inspect()).filter((entry) => entry.progression).length, 2);
+  });
 
   for (const runtime of ['codex', 'openclaw'] as const)
     it(`should select ${runtime} direct work by native custody and require a real target only when ambiguous`, async () => {
@@ -587,8 +655,125 @@ describe('agent/implementation-entry', () => {
       });
     });
   });
-  for (const base of [undefined, 'release'])
-    it(`should recover lost publication responses on the ${base ? 'explicit' : 'default'} base without repeated effects`, async () => {
+  for (const shared of [false, true])
+    it(`coordinates concurrent direct publications with shared branch=${shared}`, async () => {
+      await call('context', { scope: 'pull-request' });
+      const store = new DirectEntryStore(
+        deps.binding,
+        implementationEntriesSchema,
+        'implementation',
+        deps.sessionStorage,
+      );
+      const [first] = await store.inspect();
+      const second = {
+        ...first!,
+        id: 'f'.repeat(64),
+        subjectId: 'I_second',
+        target: target.replace('/3', '/4'),
+      };
+      await store.checkpoint(async (entries, save) => {
+        entries.push(second);
+        await save();
+      });
+      const head = 'a'.repeat(40);
+      const remotes = new Map<string, string>();
+      const pushes: string[] = [],
+        creates: string[] = [];
+      const run = (id: string, branch: string, before: () => Promise<void>) =>
+        store.checkpoint(
+          async (entries, save) => {
+            const entry = entries.find((v) => v.id === id)!;
+            const delivery = (entry.delivery = {
+              publicationAttempt:
+                id === second.id
+                  ? '00000000-0000-4000-8000-000000000002'
+                  : '00000000-0000-4000-8000-000000000001',
+              id,
+              binding: {
+                repositoryId: entry.repositoryId,
+                issueId: entry.subjectId,
+                sessionId: 'session',
+                threadId: 'chat',
+                worktree: root,
+                branch,
+                base: 'main',
+                head,
+                authorId: 'U_agent',
+              },
+              creationAttempted: false,
+              reconciled: false,
+              attached: false,
+            });
+            await publishIssueDelivery({
+              delivery,
+              save,
+              authorize: async () => {},
+              publication: {
+                item: {
+                  number: id === second.id ? 4 : 3,
+                  itemDatabaseId: 3,
+                  itemNodeId: entry.subjectId,
+                  repositoryOwner: 'owner',
+                  repositoryName: 'repo',
+                  repositoryDefaultBranch: 'main',
+                },
+                repositoryNodeId: entry.repositoryId,
+                branch,
+                headSha: head,
+                title: 'Update',
+                body: 'Update',
+              },
+              git: async (args) => {
+                if (args[0] === 'ls-remote') return remotes.get(branch) ?? '';
+                if (args[0] === 'remote') return 'git@github.com:owner/repo.git';
+                if (args[0] === 'push') {
+                  pushes.push(branch);
+                  remotes.set(branch, head);
+                }
+                return '';
+              },
+              provider: {
+                inspect: async () => {
+                  await before();
+                  return undefined;
+                },
+                publish: async (operation) => {
+                  await operation.beforeCreate!();
+                  creates.push(branch);
+                  throw new Error('lost-create-response');
+                },
+              },
+            });
+          },
+          { id },
+        );
+      const entered = Promise.withResolvers<void>(),
+        resume = Promise.withResolvers<void>();
+      const firstResult = run(first!.id, 'first', async () => {
+        entered.resolve();
+        await resume.promise;
+      }).catch((error: Error) => error.message);
+      await entered.promise;
+      let secondResult;
+      try {
+        secondResult = await run(second.id, shared ? 'first' : 'second', async () => {}).catch(
+          (error: Error) => error.message,
+        );
+      } finally {
+        resume.resolve();
+      }
+      const firstError = await firstResult;
+      assert.match(String(secondResult), /lost-create-response/);
+      assert.match(
+        String(firstError),
+        shared ? /delivery-destination-in-use/ : /lost-create-response/,
+      );
+      assert.deepEqual(creates, shared ? ['first'] : ['second', 'first']);
+    });
+
+  for (const scenario of ['default', 'explicit', 'restrict-before', 'restrict-after'] as const)
+    it(`should preserve publication custody during ${scenario} delivery`, async () => {
+      const base = scenario === 'explicit' ? 'release' : undefined;
       const sqlite = await sqliteAgentFixture(root, 'receiver');
       deps.sessionStorage = sqlite.agent;
       const entered = Promise.withResolvers<void>();
@@ -621,12 +806,17 @@ describe('agent/implementation-entry', () => {
           if (argv[0] === 'rev-list') return '1';
           if (argv[0] === 'remote') return 'git@github.com:owner/repo.git';
           if (argv[0] === 'for-each-ref') return '';
-          if (argv[0] === 'ls-remote')
+          if (argv[0] === 'ls-remote') {
+            if (scenario === 'restrict-before' && lostPush) {
+              entered.resolve();
+              await resume.promise;
+            }
             return argv.at(-1) === 'refs/heads/release'
               ? `${'c'.repeat(40)} refs/heads/release`
               : remote
                 ? `${remote} refs/heads/task`
                 : '';
+          }
           if (argv[0] === 'push') {
             if (lostPush) {
               entered.resolve();
@@ -672,6 +862,10 @@ describe('agent/implementation-entry', () => {
               title: publication.contentUpdate.title ?? publication.title!,
               body: publication.contentUpdate.body,
             });
+            await assert.rejects(
+              call('delivery', { deliveryOperation: 'publish', title: 'Implement handler', body }),
+              /delivery-content-update-uncertain/,
+            );
             updates++;
             publishedBody = publication.contentUpdate.body;
             if (lostUpdate) {
@@ -705,7 +899,7 @@ describe('agent/implementation-entry', () => {
       assert.equal('base' in prepared && prepared.base, base ?? 'main');
       assert.equal(await store().exclusive(async (entries) => entries[0]!.delivery), undefined);
       const publishPrepared = () =>
-        store().exclusive(async (entries, save) =>
+        store().checkpoint(async (entries, save) =>
           implementationEntryDelivery({
             entry: entries[0]!,
             action: parseDirectImplementationRequest(
@@ -720,16 +914,57 @@ describe('agent/implementation-entry', () => {
             provider,
           }),
         );
-      const firstPush = assert.rejects(publishPrepared(), /lost-push-response/);
+      const firstPush = assert.rejects(
+        publishPrepared(),
+        scenario === 'restrict-before' ? /implementation-entry-conflict/ : /lost-push-response/,
+      );
+      if (scenario.startsWith('restrict-')) {
+        try {
+          await entered.promise;
+          deps.turnId = 'restrict-publication';
+          deps.inputId = 'local-only';
+          const stopped = await call('context', { scope: 'local' });
+          assert.equal('publicationAuthorized' in stopped && stopped.publicationAuthorized, false);
+        } finally {
+          resume.resolve();
+          await firstPush;
+        }
+        if (scenario === 'restrict-after') {
+          assert.equal(
+            (await call('delivery', { deliveryOperation: 'reconcile' })).status,
+            'push-verified',
+          );
+        }
+        await assert.rejects(publishPrepared(), /implementation-publication-not-authorized/);
+        assert.equal(pushes, scenario === 'restrict-before' ? 0 : 1);
+        assert.equal(creates, 0);
+        return;
+      }
       try {
         await entered.promise;
-        assert.ok((await store().inspect())[0]!.delivery?.pendingPush);
-        await assert.rejects(publishPrepared(), { code: 'private-state-file-lock-busy' });
+        const pending = (await store().inspect())[0]!.delivery;
+        assert.ok(pending?.pendingPush);
+        assert.equal((await call('result', { result: ready })).status, 'native');
+        const originalInput = deps.inputId;
+        deps.inputId = 'different-input';
+        await assert.rejects(call('result', { result: ready }), /implementation-context-required/);
+        deps.inputId = originalInput;
+        const preview = await call('delivery', { deliveryOperation: 'prepare' });
+        assert.equal(preview.status, 'prepared');
+        await assert.rejects(
+          call('delivery', { deliveryOperation: 'present' }),
+          /delivery-reconciliation-required/,
+        );
+        assert.deepEqual((await store().inspect())[0]!.delivery, pending);
+        await assert.rejects(publishPrepared(), /delivery-push-uncertain/);
+        assert.deepEqual((await store().inspect())[0]!.delivery, pending);
       } finally {
         resume.resolve();
         await firstPush;
       }
       await assert.rejects(publishPrepared(), /lost-create-response/);
+      // Another authorized push can advance the source while the create response is lost.
+      if (scenario === 'explicit') remote = head = 'd'.repeat(40);
       const delivered = await perform('reconcile');
       assert.equal(delivered.status, 'delivered');
       assert.equal(pushes, 1);
@@ -745,6 +980,11 @@ describe('agent/implementation-entry', () => {
       body = 'Updated verified change. Closes #3';
       assert.equal((await perform('prepare')).status, 'prepared');
       await assert.rejects(perform('publish'), /lost-update-response/);
+      // GitHub's first readback can still show the pre-edit body.
+      const appliedBody = publishedBody;
+      publishedBody = 'Verified change. Closes #3';
+      await assert.rejects(perform('reconcile'), /delivery-content-update-uncertain/);
+      publishedBody = appliedBody;
       body = 'A different update must wait';
       await assert.rejects(perform('publish'), /delivery-content-changed/);
       body = 'Updated verified change. Closes #3';
@@ -772,6 +1012,26 @@ describe('agent/implementation-entry', () => {
       assert.equal(pushes, 2);
       assert.equal(creates, 1);
     });
+
+  it('should reject a result when its entry disappears during provider lookup', async () => {
+    await call('context');
+    const store = new DirectEntryStore(
+      deps.binding,
+      implementationEntriesSchema,
+      'implementation',
+      deps.sessionStorage,
+    );
+    const connect = deps.connectProvider;
+    deps.connectProvider = async () => {
+      await store.exclusive(async (entries, save) => {
+        entries.splice(0);
+        await save();
+      });
+      return connect();
+    };
+    await assert.rejects(call('result', { result: ready }), /implementation-context-required/);
+    assert.deepEqual(await store.inspect(), []);
+  });
 
   it('should reject invalid explicit overrides without falling back to the default', async () => {
     deps.manifest.github = {

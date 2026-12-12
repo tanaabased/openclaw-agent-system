@@ -59,6 +59,7 @@ interface RunOptions {
 }
 
 interface RunResult {
+  stdout: string;
   output: string;
 }
 
@@ -85,19 +86,23 @@ async function run(command: string, args: string[], options: RunOptions = {}): P
     stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
   let output = '';
-  child.stdout!.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  const stdout: Buffer[] = [];
+  child.stdout!.on('data', (chunk: Buffer) => {
+    stdout.push(chunk);
+    output += chunk.toString();
+  });
   child.stderr!.on('data', (chunk: Buffer) => (output += chunk.toString()));
   if (options.input !== undefined) child.stdin!.end(options.input);
   const code = await new Promise<number>((resolveExit, reject) => {
     child.once('error', reject);
-    child.once('exit', (exitCode) => resolveExit(exitCode ?? 1));
+    child.once('close', (exitCode) => resolveExit(exitCode ?? 1));
   });
 
   if (code !== 0) {
     throw new Error(`${command} ${args.join(' ')} failed (${code})\n${output}`);
   }
 
-  return { output };
+  return { output, stdout: Buffer.concat(stdout).toString() };
 }
 
 const temporaryRoot = await mkdtemp(join(tmpdir(), 'openclaw-agent-system-package-'));
@@ -198,7 +203,7 @@ try {
       supplied = value as unknown as typeof supplied;
     }
     const [candidates, deleted] = supplied
-      ? [{ output: supplied.candidates.join('\0') }, { output: supplied.deleted.join('\0') }]
+      ? [{ stdout: supplied.candidates.join('\0') }, { stdout: supplied.deleted.join('\0') }]
       : await Promise.all([
           run('git', [
             'ls-files',
@@ -211,8 +216,8 @@ try {
           ]),
           run('git', ['ls-files', '--deleted', '-z', '--', ...sourceDirectories]),
         ]);
-    const deletedPaths = new Set(deleted.output.split('\0').filter(Boolean));
-    const paths = candidates.output.split('\0').filter((path) => path && !deletedPaths.has(path));
+    const deletedPaths = new Set(deleted.stdout.split('\0').filter(Boolean));
+    const paths = candidates.stdout.split('\0').filter((path) => path && !deletedPaths.has(path));
     assert.notEqual(paths.length, 0, 'package source inventory must not be empty');
     return paths;
   });

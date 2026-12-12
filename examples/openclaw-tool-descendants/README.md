@@ -23,7 +23,10 @@ Install agent-bound setup, run one native command automation, and verify that bo
 # should install agent-bound setup through the packed plugin
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE"
 cd "$GITHUB_WORKSPACE/examples/openclaw-tool-descendants"
-openclaw agent-system install --yes --json | jq -e '.outcomes | any(.stepId == "tool-identity" and .status == "updated")'
+if ! openclaw agent-system install --yes --json | jq -e '.outcomes | any(.stepId == "tool-identity" and .status == "updated")'; then
+  grep -Ex 'authority|isolation|launchers|stdin|author|github' setup.stage >&2 || true
+  exit 1
+fi
 ```
 
 ## Testing

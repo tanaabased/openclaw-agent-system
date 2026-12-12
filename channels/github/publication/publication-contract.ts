@@ -67,7 +67,11 @@ function safeText(
     publicationIntent === 'initial-acknowledgment'
       ? maximumAcknowledgmentLength
       : maximumGitHubNotificationReplyLength;
-  if (!text || text.length > maximumLength || /\0/u.test(text)) {
+  if (
+    !text ||
+    (publicationIntent !== 'formal-review' && text.length > maximumLength) ||
+    /\0/u.test(text)
+  ) {
     reject('github-notification-publication-text-invalid');
   }
   if (publicationIntent === 'initial-acknowledgment') {
@@ -120,10 +124,14 @@ export function githubNotificationAttributedReplyText(
   ) {
     throw new Error('GitHub notification commenter logins are invalid.');
   }
-  const attributed = text.replace(githubNotificationCommenterToken, `@${commenterLogin}`);
-  return githubCommentProseMentions(attributed, commenterLogin).length > 0
-    ? attributed
-    : `@${commenterLogin}\n\n${attributed}`;
+  return addressPublication(
+    text.replace(githubNotificationCommenterToken, `@${commenterLogin}`),
+    commenterLogin,
+  );
+}
+
+export function addressPublication(text: string, login: string) {
+  return githubCommentProseMentions(text, login).length ? text : `@${login}\n\n${text}`;
 }
 
 /** Accept one bounded final agent reply for an explicit GitHub publication intent. */

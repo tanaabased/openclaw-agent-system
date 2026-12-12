@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import reconcileCodexRetirementEffects from '../agent/tasks/retirement/codex-retirement-effects.ts';
 import acceptCodexIntakeOccurrence from '../agent/codex-intake-occurrence.ts';
 import { automationHash } from '../agent/automation-hash.ts';
 
@@ -23,6 +24,7 @@ describe('agent/tasks/review native first review', () => {
   let ci: ReviewCI;
   let reviews: GitHubPullRequestReview[];
   let writes: number;
+  let loseSubmission: boolean;
   let authorized: boolean;
   let requestAt: number;
   let assignedIssue: typeof f.fixture.item;
@@ -35,6 +37,7 @@ describe('agent/tasks/review native first review', () => {
     ci = { head: pr.headSha, state: 'running', passing: false };
     reviews = [];
     writes = 0;
+    loseSubmission = false;
     authorized = true;
     requestAt = Date.parse('2020-01-01T00:00:00Z');
     await writeFile(
@@ -127,6 +130,7 @@ describe('agent/tasks/review native first review', () => {
           getReviewComments: async () => [],
           submit: async (_owner, _name, _number, head, draft) => {
             writes++;
+            if (loseSubmission) throw new Error('submission connection lost');
             const review = reviewFixture({
               author: account,
               body: draft.body,
@@ -143,6 +147,126 @@ describe('agent/tasks/review native first review', () => {
   });
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
+
+  it('allows assignment to settle a retirement receipt during Codex provider readback', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, f.deps);
+    const receipt = {
+      id: 'c'.repeat(64),
+      kind: 'comment' as const,
+      accountId: 'account',
+      publication: '{}',
+    };
+    await journal.exclusive(async (state, save) => {
+      state.retirementEffects = [receipt];
+      await save();
+    });
+    let settled = false;
+    await reconcileCodexRetirementEffects(f.pluginData, {
+      ...f.deps,
+      feedbackConnect: async () => {
+        await journal.exclusive(
+          async (state, save) => {
+            delete state.retirementEffects;
+            await save();
+            settled = true;
+          },
+          false,
+          'assignment-next',
+        );
+        throw new Error('readback interrupted');
+      },
+    });
+    assert.ok(settled, 'assignment was blocked by provider readback');
+    assert.equal((await journal.read()).retirementEffects, undefined);
+  });
+
+  it('allows assignment registration while the review coordinator checks a retired review', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const receipt = {
+      id: 'c'.repeat(64),
+      kind: 'review' as const,
+      accountId: account.nodeId,
+      publication: JSON.stringify({
+        item: {
+          lifecycleId: 'pull-request-review',
+          repositoryOwner: 'owner',
+          repositoryName: 'repo',
+          repositoryNodeId: 'R_repo',
+          number: 3,
+        },
+        head: ci.head,
+        publicationId: 'retired-review',
+        draft: { event: 'COMMENT', body: 'Needs a follow-up.', comments: [] },
+      }),
+    };
+    await journal.exclusive(async (state, save) => {
+      state.retirementEffects = [receipt];
+      await save();
+    });
+    const client = await deps.connect!(f.workspace, new AbortController().signal);
+    const list = client.reviews.listReviews;
+    let registered = false;
+    client.reviews.listReviews = async (...args) => {
+      await journal.exclusive(
+        async (state, save) => {
+          await acceptCodexIntakeOccurrence(
+            state,
+            {
+              id: 'other-assignment',
+              automationId: 'issue-assignments',
+              currentTimeIso: new Date(f.now).toISOString(),
+            },
+            async () => {},
+            save,
+          );
+          registered = true;
+        },
+        false,
+        'occurrence-registration',
+      );
+      return list(...args);
+    };
+    deps.connect = async () => client;
+    await call('next');
+    assert.ok(registered, 'review receipt lookup blocked assignment registration');
+    const state = await journal.read();
+    assert.equal(state.run?.id, 'other-assignment');
+    assert.equal(state.retirementEffects?.[0]?.code, 'retirement-effect-unconfirmed');
+    await reconcileCodexRetirementEffects(f.pluginData, f.deps);
+    assert.deepEqual((await journal.read()).retirementEffects, state.retirementEffects);
+
+    client.reviews.listReviews = async (...args) => {
+      await journal.reset('after-review');
+      return list(...args);
+    };
+    const result = await call('next');
+    assert.equal(result.status, 'unchanged');
+    assert.ok('retirementReceiptWarning' in result);
+    assert.equal((await journal.read()).retirementEffects, undefined);
+    assert.equal(writes, 0);
+  });
+
+  it('should preserve a newer assignment occurrence while review activation is being checked', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const activation = deps.activation!;
+    const assignment = {
+      id: 'intervening-assignment',
+      automationId: 'issue-assignments',
+      currentTimeIso: new Date(f.now).toISOString(),
+    };
+    deps.activation = async (...args) => {
+      await journal.exclusive(
+        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        false,
+        'occurrence-registration',
+      );
+      return activation(...args);
+    };
+    await assert.rejects(call('scan'), /state-snapshot-conflict/);
+    const state = await journal.read();
+    assert.equal(state.run?.id, assignment.id);
+    assert.equal(state.records.length, 0);
+  });
 
   it('should register issue assignments while a review request lookup is in flight', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
@@ -171,7 +295,24 @@ describe('agent/tasks/review native first review', () => {
       ]);
       // Fail immediately if discovery holds the real per-agent dispatch lock.
       await journal.exclusive(
-        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        async (state, save) => {
+          await acceptCodexIntakeOccurrence(state, assignment, async () => {}, save);
+          resume.resolve();
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              scan,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                  () => reject(new Error('review admission waited for assignment lock')),
+                  2000,
+                );
+              }),
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+        },
         false,
         'occurrence-registration',
       );
@@ -341,6 +482,10 @@ describe('agent/tasks/review native first review', () => {
     f.created();
     const context = await call('context', {}, 'issue-thread');
     assert.equal(context.status, 'verified'); // child begins before coordinator bookkeeping
+    assert.deepEqual(Reflect.get(context, 'reviewer'), {
+      login: account.login,
+      nodeId: account.nodeId,
+    });
     assert.equal((await call('reconcile', { target })).status, 'reconciled');
     const result = await call(
       'publish',
@@ -358,7 +503,12 @@ describe('agent/tasks/review native first review', () => {
     const recovered = await call('reconcile', {}, 'issue-thread');
     assert.equal(recovered.status, 'reconciled');
     assert.ok('presentation' in result && typeof result.presentation === 'string');
-    assert.ok(result.presentation.includes('@operator Fix the demonstrated failed assertion.'));
+    assert.match(reviews[0]!.body, /^@operator Fix the demonstrated failed assertion\.(?:\n|$)/u);
+    assert.ok(
+      result.presentation.includes(
+        '[@operator](https://github.com/operator) Fix the demonstrated failed assertion.',
+      ),
+    );
     assert.ok(result.presentation.includes(target + '#pullrequestreview-81'));
     assert.ok('presentation' in recovered && recovered.presentation === result.presentation);
     assert.equal(writes, 1);
@@ -366,6 +516,62 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(records.length, 1);
     assert.equal(records[0]?.threadId, 'issue-thread');
     assert.equal(records[0]?.reviewPublication?.receipt?.databaseId, 81);
+  });
+
+  it('lets unrelated dispatch finish during review context but refuses a replaced owner', async () => {
+    await start();
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const native = deps.native!;
+    const find = native.find;
+    let replace = false;
+    native.find = async (...args) => {
+      const observed = await find(...args);
+      await journal.exclusive(async (state, save) => {
+        if (replace) state.records[0]!.threadId = 'replacement-thread';
+        else state.checked = { at: 1, digest: 'a'.repeat(64) };
+        await save();
+      }, false);
+      return observed;
+    };
+    assert.equal((await call('context', {}, 'issue-thread')).status, 'verified');
+    replace = true;
+    await assert.rejects(call('context', {}, 'issue-thread'), /review-owner-changed/);
+    assert.equal(writes, 0);
+  });
+
+  it('should approve the reviewed revision after CI reruns successfully', async () => {
+    await start();
+    const thread = 'issue-thread';
+    assert.equal((await call('context', {}, thread)).status, 'verified');
+    ci = { ...ci, state: 'settled', passing: true, changeFingerprint: 'successful-rerun' };
+    const draft = { event: 'APPROVE', body: 'Reviewed the unchanged revision.', comments: [] };
+    assert.equal((await call('publish', { draft }, thread)).status, 'published');
+    assert.equal(writes, 1);
+    assert.equal(reviews[0]?.commitId, ci.head);
+  });
+
+  it('should distinguish a retained validation failure from an unconfirmed provider write', async () => {
+    await start();
+    const thread = 'issue-thread';
+    assert.equal((await call('context', {}, thread)).status, 'verified');
+    const draft = { event: 'COMMENT', body: '   ', comments: [] };
+    await assert.rejects(call('publish', { draft }, thread), /draft\.body.*nonblank text/u);
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    assert.equal((await journal.read()).records[0]?.reviewPublication?.attempted, false);
+    assert.equal((await call('reconcile', {}, thread)).status, 'publication-not-attempted');
+    assert.equal(writes, 0);
+
+    draft.body = 'Corrected review.';
+    loseSubmission = true;
+    await assert.rejects(call('publish', { draft }, thread), /submission connection lost/u);
+    assert.equal((await journal.read()).records[0]?.reviewPublication?.attempted, true);
+    assert.equal((await call('reconcile', {}, thread)).status, 'publication-uncertain');
+    assert.equal((await call('publish', { draft }, thread)).status, 'publication-uncertain');
+    await assert.rejects(
+      call('publish', { draft: { ...draft, body: 'Different review.' } }, thread),
+      /review-publication-candidate-changed/u,
+    );
+    assert.equal(writes, 1);
   });
 
   it('should retain a removed request without launching or publishing', async () => {
@@ -448,7 +654,11 @@ describe('agent/tasks/review native first review', () => {
       await Promise.allSettled([review, assignment]);
     }
     const idle = await review;
-    assert.equal(idle.status, 'unchanged');
+    assert.equal(
+      idle.status,
+      'unchanged',
+      JSON.stringify('obstacles' in idle ? idle.obstacles : idle.status),
+    );
     assert.ok('presentation' in idle);
     assert.match(String(idle.presentation), /REVIEW REQUESTS CHECKED/);
     assert.match(String(idle.presentation), /Active:\*\* 1 review chat/);
@@ -596,7 +806,7 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(writes, 0);
   });
 
-  it('should deliver authorized reviewer feedback through the existing exact-source owner without issue assignment', async () => {
+  it('keeps ordinary mentions from waking a formal reviewer', async () => {
     const path = join(f.workspace, 'agent.yaml');
     const manifest = JSON.parse(await readFile(path, 'utf8'));
     delete manifest.github['issue-assignment'];
@@ -671,34 +881,8 @@ describe('agent/tasks/review native first review', () => {
       }),
     };
     const result = await runCodexFeedback(f.pluginData, { action: 'next' }, feedbackDeps);
-    assert.equal(result.status, 'feedback-prepared');
-    assert.ok('id' in result && 'eventId' in result);
-    Object.assign(f.native!, { turnId: 'feedback-turn', status: 'active', turnEnded: false });
-    const context = await runCodexFeedback(
-      f.pluginData,
-      { action: 'context', id: result.id, eventId: result.eventId },
-      { ...feedbackDeps, threadId: 'issue-thread' },
-    );
-    assert.equal(context.status, 'verified');
-    assert.ok('issueStage' in context && context.issueStage === 'review');
-    assert.ok('replyTarget' in context && context.replyTarget === target + '#issuecomment-77');
-    assert.equal(
-      (
-        await call(
-          'publish',
-          {
-            draft: {
-              event: 'COMMENT',
-              body: 'That resolves the fallback question; CI still fails.',
-              comments: [],
-            },
-          },
-          'issue-thread',
-        )
-      ).status,
-      'published',
-    );
-    assert.equal(writes, 2);
+    assert.equal(result.status, 'unchanged');
+    assert.equal(writes, 1);
   });
 
   it('should retain active review custody on closure and use the shared retirement protection', async () => {

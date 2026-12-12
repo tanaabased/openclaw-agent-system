@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { sqliteDispatchPersistence } from '../agent/storage/dispatch-backend.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import assert from 'node:assert/strict';
@@ -156,64 +157,155 @@ describe('agent/retirement disposal', () => {
     });
   }
 
-  it('should remove exact direct work copies while preserving another target in the same chat', async () => {
-    const binding = {
-      runtime: 'codex' as const,
-      agentId: 'receiver',
-      workspace: root,
-      namespace: root,
-      session: 'task',
-      incarnation: 'task',
-    };
-    const fixture = intakeFixture();
-    const intake = {
-      receiving: account,
-      repository: fixture.repository,
-      issue: fixture.item,
-    } as unknown as ManagedIssue;
-    const { agent } = await sqliteAgentFixture(root, binding.agentId);
-    const store = new DirectEntryStore(
-      binding,
-      implementationEntriesSchema,
-      'implementation',
-      agent,
-    );
-    const source = { turnId: 'turn', inputId: 'input' };
-    const entry = {
-      id: 'a'.repeat(64),
-      target: 'https://github.com/owner/repo/issues/3',
-      repositoryId: fixture.repository.nodeId,
-      subjectId: fixture.item.nodeId,
-      checkout: { path: root, revision: 'a'.repeat(40), dirty: false },
-      scope: 'local' as const,
-      authorization: source,
-      scopeSource: source,
-      caller: source,
-    };
-    const unrelated = { ...entry, id: 'b'.repeat(64), subjectId: 'I_other' };
-    await store.exclusive(async (entries, save) => {
-      entries.push(entry, unrelated);
-      await save();
+  for (const legacy of [false, true])
+    it(`should retire exact direct work while preserving destination custody (legacy=${legacy})`, async () => {
+      const binding = {
+        runtime: 'codex' as const,
+        agentId: 'receiver',
+        workspace: root,
+        namespace: root,
+        session: 'task',
+        incarnation: 'task',
+      };
+      const fixture = intakeFixture();
+      const intake = {
+        receiving: account,
+        repository: fixture.repository,
+        issue: fixture.item,
+      } as unknown as ManagedIssue;
+      const { agent } = await sqliteAgentFixture(root, binding.agentId);
+      const store = new DirectEntryStore(
+        binding,
+        implementationEntriesSchema,
+        'implementation',
+        agent,
+      );
+      const source = { turnId: 'turn', inputId: 'input' };
+      const entry = {
+        id: 'a'.repeat(64),
+        target: 'https://github.com/owner/repo/issues/3',
+        repositoryId: fixture.repository.nodeId,
+        subjectId: fixture.item.nodeId,
+        checkout: { path: root, revision: 'a'.repeat(40), dirty: false },
+        scope: 'local' as const,
+        authorization: source,
+        scopeSource: source,
+        caller: source,
+      };
+      const unrelated = {
+        ...entry,
+        id: 'b'.repeat(64),
+        subjectId: 'I_other',
+        target: entry.target.replace('/3', '/4'),
+      };
+      await store.exclusive(async (entries, save) => {
+        entries.push(entry, unrelated);
+        await save();
+      });
+      using db = new DatabaseSync(join(root, 'agent-system-storage', 'receiver.sqlite'));
+      const saved = db.prepare('SELECT data FROM direct_entries WHERE id=?').get(unrelated.id)!;
+      const replace = db.prepare('UPDATE direct_entries SET data=? WHERE id=?');
+      replace.run('broken', unrelated.id);
+      await store.checkpoint(
+        async (entries, save) => {
+          assert.deepEqual(entries, [entry]);
+          await save();
+        },
+        { id: entry.id },
+      );
+      replace.run(String(saved.data), unrelated.id);
+      const retirement = {
+        digest: 'pending',
+        source: 'operator',
+        turnId: 'turn',
+        inputId: 'input',
+        at: 1,
+      };
+      await agent.saveDirectEntries(store.scope, 'native-retirement', [retirement], []);
+      const delivery: IssueDeliveryState = {
+        id: entry.id,
+        ...(legacy ? {} : { publicationAttempt: '00000000-0000-4000-8000-000000000001' }),
+        binding: {
+          repositoryId: entry.repositoryId,
+          issueId: entry.subjectId,
+          threadId: 'task',
+          worktree: root,
+          branch: 'task',
+          base: 'main',
+          head: 'a'.repeat(40),
+          authorId: account.nodeId,
+        },
+        creationAttempted: true,
+        reconciled: false,
+        attached: false,
+      };
+      const retire = (retain: Parameters<typeof retirementLocalData>[0]['retain']) =>
+        retirementLocalData({ binding, intake, sessionStorage: agent, retain });
+      await store.exclusive(
+        async (entries, save) => {
+          entries[0]!.delivery = delivery;
+          await save();
+          // Publication checkpoints a new uncertain effect while retirement transfers the first one.
+          await assert.rejects(
+            retire(async (effects) => {
+              if (!effects.length) return;
+              entries[0]!.delivery!.pendingPush = { previousHead: '', head: delivery.binding.head };
+              await save();
+            }),
+            /implementation-entry-conflict/,
+          );
+          const pending = (await store.inspect()).find((value) => value.id === entry.id)!;
+          assert.ok(pending.delivery?.pendingPush);
+          const expected = retirementDeliveryEffects(pending.delivery, intake);
+          const retained: typeof expected = [];
+          const reopen = () =>
+            new CodexDispatchStore(
+              'd'.repeat(64),
+              sqliteDispatchPersistence(agent, 'd'.repeat(64)),
+            );
+          await retire(async (effects) => {
+            retained.push(...effects);
+            await reopen().transaction(async (state, commit) => {
+              state.retirementEffects = [...(state.retirementEffects ?? []), ...effects];
+              await commit();
+            });
+          });
+          const compete = () =>
+            store.checkpoint(
+              async (values, commit) => {
+                const other = values.find((v) => v.id === unrelated.id)!;
+                other.delivery = {
+                  ...delivery,
+                  publicationAttempt: '00000000-0000-4000-8000-000000000002',
+                };
+                await commit();
+              },
+              { id: unrelated.id },
+            );
+          await assert.rejects(compete(), /delivery-destination-in-use/);
+          const journal = reopen();
+          await journal.checkpointHeader((await journal.readHeader()).resetGeneration, (state) => {
+            assert.deepEqual(state.retirementEffects, expected);
+            delete state.retirementEffects;
+          });
+          await compete();
+          assert.deepEqual(retained, expected);
+          assert.ok(retained[0]?.creationAttempted && retained[0]?.pendingPush);
+          // A late publisher cannot recreate the retired entry when its response arrives.
+          await assert.rejects(save(), /implementation-entry-conflict/);
+        },
+        { id: entry.id },
+      );
+      assert.deepEqual(await agent.readDirectEntries(store.scope, 'native-retirement'), [
+        retirement,
+      ]);
+      await store.exclusive(async (entries) => {
+        assert.deepEqual(
+          entries.map((e) => e.id),
+          [unrelated.id],
+        );
+      });
     });
-    const retirement = {
-      digest: 'pending',
-      source: 'operator',
-      turnId: 'turn',
-      inputId: 'input',
-      at: 1,
-    };
-    await agent.saveDirectEntries(store.scope, 'native-retirement', [retirement], []);
-    await retirementLocalData({
-      binding,
-      intake,
-      sessionStorage: agent,
-      retain: async () => {},
-    });
-    assert.deepEqual(await agent.readDirectEntries(store.scope, 'native-retirement'), [retirement]);
-    await store.exclusive(async (entries) => {
-      assert.deepEqual(entries, [unrelated]);
-    });
-  });
 
   it('should retain attempted delivery uncertainty but discard confirmed pushes and unsent content', () => {
     const fixture = intakeFixture();

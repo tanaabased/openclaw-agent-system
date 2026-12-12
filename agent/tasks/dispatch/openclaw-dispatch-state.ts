@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Type, type Static } from 'typebox';
-import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
+import { snapshotGuard } from '../../../core/merge-state-snapshot.ts';
 import { nativeTurnSchema } from '../../openclaw-native-turns.ts';
 
 import DispatchStore, {
@@ -37,11 +37,21 @@ export const openclawDispatchRecordSchema = Type.Object(
     feedback: Type.Optional(openclawFeedbackSchema),
     request: Type.Optional(sessionCreationRequestSchema),
     claimId: Type.Optional(Type.Integer({ minimum: 1 })),
+    claimAcceptancePending: Type.Optional(
+      Type.Object(
+        {
+          commentId: Type.Integer({ minimum: 1 }),
+          sessionId: text,
+        },
+        { additionalProperties: false },
+      ),
+    ),
     claimAccepted: Type.Optional(Type.Boolean()),
     sessionCreation: Type.Optional(
       Type.Object(
         {
           attempted: Type.Boolean(),
+          resetFence: Type.Optional(Type.Literal(true)),
           sourceSessionId: text,
           sourceRunId: text,
           sourceToolCallId: text,
@@ -134,7 +144,7 @@ export function preserveOpenClawProgress(
     const fresh = current.records.find((entry) => entry.id === record.id);
     if (!previous || !fresh) continue;
     if (!isDeepStrictEqual(previous, record) && !isDeepStrictEqual(previous.work, fresh.work))
-      throw new Error(stateSnapshotConflictCode);
+      throw snapshotGuard('work-owner-changed');
     for (const event of record.feedback?.events ?? []) {
       preserve(
         previous.feedback?.events.find((entry) => entry.id === event.id)?.turn,

@@ -137,7 +137,7 @@ export function pickupAuthority(
     receipts: [],
   };
 }
-/** called inside the native dispatch journal lock; model results never supply enrollment. */
+/** Discovery checkpoints its scan; selection and assignment recovery run under the dispatch lock. */
 export default async function issuePickup<R extends ManagedRecord>(tx: {
   runtime: 'codex' | 'openclaw';
   scope: string;

@@ -276,7 +276,7 @@ export default function openclawDispatchFixture(options: { discover?: boolean } 
                     record.request && 'key' in record.request && record.request.key === params.key,
                 )!;
                 assert.equal(persisted.sessionCreation?.attempted, true);
-                fixtureState.onCreate?.();
+                await fixtureState.onCreate?.();
                 if (!fixtureState.absent)
                   fixtureState.session = {
                     key: params.key,
@@ -311,6 +311,13 @@ export default function openclawDispatchFixture(options: { discover?: boolean } 
                 return {
                   skills: [
                     ...fixtureState.ordinarySkills,
+                    {
+                      name: 'agent-system-task-review',
+                      source: 'openclaw-plugins',
+                      filePath: join(fixtureState.root, 'SKILL.md'),
+                      eligible: true,
+                      modelVisible: true,
+                    },
                     {
                       name: 'agent-system-github-reply',
                       source: 'openclaw-plugins',

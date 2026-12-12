@@ -9,14 +9,13 @@ import type { IssuePickupClient } from '../channels/github/provider/issue-pickup
 import { bindPickupStore } from './storage/pickup-backend.ts';
 import DiscoveryBudget from './discovery-budget.ts';
 import { assertDispatchStorage } from './tasks/dispatch/dispatch-storage.ts';
-import type { IssuePickupAuthority } from './issue-pickup-authority.ts';
 import IssuePickupFailure from './issue-pickup-failure.ts';
 import {
   issuePickupAutomationId,
   issuePickupConfigurationCode,
   issuePickupErrorCode,
 } from './automations/issue-pickup-jobs.ts';
-import reconcileIssuePickup from './issue-pickup-reconcile.ts';
+import { issuePickupPolicyDigest, type IssuePickupAuthority } from './issue-pickup-authority.ts';
 import workflowNotice from './workflow-notice.ts';
 import issuePickupReport from './issue-pickup-report.ts';
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
@@ -112,7 +111,7 @@ export default class OpenClawIntake {
         authority = { enrollment: retained.enrollment, receipts: [] };
       }
       const journal = dispatch(store.location.root);
-      return await journal.exclusive(async (state, save, signal) => {
+      return await journal.runPickup(input, async (state, save, signal) => {
         const readPolicy = async () => {
           const loaded = await this.dependencies.manifestService.loadForAgentId(
             manifest.agent.id,
@@ -216,19 +215,40 @@ export default class OpenClawIntake {
     if (client.identity.login.toLowerCase() !== selected.username.toLowerCase())
       throw new IntakeError('intake-github-identity-mismatch');
     await store.identities.resolve(selected.policy, client, 'assignment');
-    return dispatch(store.location.root).exclusive(async (state, save) =>
-      pickupStore.prepare({
-        policy: selected.policy,
-        runtime: 'openclaw',
-        scope: store.location.scope,
-        workspaceDir: workspace,
-        agentId: manifest.agent.id,
-        client,
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-        now: (this.dependencies.now ?? Date.now)(),
-        reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
-      }),
-    );
+    const journal = dispatch(store.location.root);
+    const resetGeneration = (await journal.readHeader()).resetGeneration;
+    const digest = issuePickupPolicyDigest(selected.policy);
+    return pickupStore.prepare({
+      policy: selected.policy,
+      runtime: 'openclaw',
+      scope: store.location.scope,
+      workspaceDir: workspace,
+      agentId: manifest.agent.id,
+      client,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      now: (this.dependencies.now ?? Date.now)(),
+      preparation: {
+        storageScope: journal.contract.persistence.storageScope,
+        resetGeneration,
+        assertCurrent: async () => {
+          const loaded = await this.dependencies.manifestService.loadForAgentId(
+            manifest.agent.id,
+            'service',
+          );
+          const live =
+            loaded.status === 'loaded' && assignmentIntakePolicy(loaded.manifest, 'openclaw');
+          if (
+            loaded.status !== 'loaded' ||
+            (await realpath(loaded.scope.workspaceDir)) !== workspace ||
+            !live ||
+            live.username !== selected.username ||
+            !live.policy.issuePickup ||
+            issuePickupPolicyDigest(live.policy) !== digest
+          )
+            throw new IntakeError('issue-pickup-enrollment-changed');
+        },
+      },
+    });
   }
   async inspectPickup(manifest: AgentManifest, workspaceDir: string) {
     const policy = manifest.github?.notifications;
@@ -330,7 +350,7 @@ export default class OpenClawIntake {
   ) {
     const started = budget.clock();
     signal?.throwIfAborted();
-    const deadline = AbortSignal.timeout(action === 'check' ? 25000 : 120000);
+    const deadline = action === 'check' ? budget.signal : AbortSignal.timeout(120000);
     const { selected, store, workspace, dispatch } = await budget.read('intake-scope', select);
     if (!selected) throw new IntakeError('intake-policy-disabled');
     const assertCurrent = async () => {

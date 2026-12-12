@@ -11,7 +11,10 @@ import type {
 } from './assignment-claim-store.ts';
 import type { RepositoryScopeDecision } from '../../../channels/github/repository-scope.ts';
 
-export type ClaimStore = Pick<AssignmentClaimStore, 'exclusive' | 'inspect' | 'assertUnclaimed'>;
+export type ClaimStore = Pick<
+  AssignmentClaimStore,
+  'assertClaimCurrent' | 'inspect' | 'assertUnclaimed' | 'checkpoint' | 'identity'
+>;
 
 /** reject new participation before a workflow reserves capacity or selects work. */
 export async function claimRouteEligibility(
@@ -120,18 +123,35 @@ export async function claimManualAssignment(input: {
   requestId: string;
 }) {
   const { store, client, source, requestId } = input;
-  return store.exclusive(async (state, save, signal) => {
+  await store.identity();
+  return store.checkpoint(async (state, save) => {
     await client.verify(source);
     const claims = await readAssignmentClaims(client, source);
     const key = assignmentClaimKey(source);
     const retained = state.claims[key];
+    if (retained?.manualPostPending) {
+      const body = claimBody(
+        { instanceId: state.instanceId, assignmentEventId: source.assignmentEventId },
+        state.displayName,
+        true,
+      );
+      const own = claims.filter(({ comment }) => comment.body === body);
+      if (own.length !== 1) throw new Error('claim-publication-unconfirmed');
+      retained.commentId = own[0]!.comment.databaseId;
+      delete retained.manualPostPending;
+      await save();
+    }
     // preserve any prior automatic or manual acceptance; another deliberate task still starts.
     if (claims.length)
       return { status: 'handled' as const, winnerId: claims[0]!.comment.databaseId };
     if (retained) throw new Error('claim-publication-unconfirmed');
-    state.claims[key] = { instanceId: state.instanceId, firstPass: requestId, attempted: true };
+    state.claims[key] = {
+      instanceId: state.instanceId,
+      firstPass: requestId,
+      attempted: true,
+      manualPostPending: true,
+    };
     await save();
-    signal.throwIfAborted();
     const commentId = await client.create(
       source,
       claimBody(
@@ -144,6 +164,7 @@ export async function claimManualAssignment(input: {
       ),
     );
     state.claims[key]!.commentId = commentId;
+    delete state.claims[key]!.manualPostPending;
     await save();
     return { status: 'handled' as const, winnerId: commentId };
   });
@@ -165,9 +186,7 @@ export async function claimAssignment(input: {
   const select = async (
     state: AssignmentClaimState,
     save: () => Promise<void>,
-    signal: AbortSignal,
   ): Promise<ClaimDecision> => {
-    signal.throwIfAborted();
     await client.verify(source);
     const claims = await readAssignmentClaims(client, source);
     const eligible =
@@ -183,6 +202,8 @@ export async function claimAssignment(input: {
     if (record && record.instanceId !== state.instanceId)
       return { status: 'recovery-required', code: 'claim-instance-rotated' };
     if (record?.recovery) return { status: 'recovery-required', code: 'claim-recovery-reserved' };
+    if (record?.manualPostPending)
+      return { status: 'recovery-required', code: 'claim-publication-unconfirmed' };
     const retainedWinner = record?.winnerId;
     if (retainedWinner && !claims.some(({ comment }) => comment.databaseId === retainedWinner))
       return { status: 'recovery-required', code: 'claim-winner-missing' };
@@ -205,11 +226,11 @@ export async function claimAssignment(input: {
         instanceId: state.instanceId,
         firstPass: passId,
         attempted: true,
+        automaticPostPending: true,
       };
       state.claims[assignmentClaimKey(source)] = record;
       await save();
       await client.verify(source);
-      signal.throwIfAborted();
       record.commentId = await client.create(
         source,
         claimBody(
@@ -220,16 +241,18 @@ export async function claimAssignment(input: {
           state.displayName,
         ),
       );
+      delete record.automaticPostPending;
       await save();
       return { status: 'pending' };
     }
     if (!record.attempted) return { status: 'other-owner', winnerId: record.winnerId };
     if (record.firstPass === passId) return { status: 'pending' };
     if (!record.commentId) {
-      record.commentId = claims.find(({ claim }) => claim!.instanceId === record.instanceId)
-        ?.comment.databaseId;
+      const matches = claims.filter(({ claim }) => claim!.instanceId === record.instanceId);
+      record.commentId = matches.length === 1 ? matches[0]!.comment.databaseId : undefined;
       if (!record.commentId)
         return { status: 'recovery-required', code: 'claim-publication-unconfirmed' };
+      delete record.automaticPostPending;
       await save();
     }
     const winner = claims[0];
@@ -243,25 +266,35 @@ export async function claimAssignment(input: {
       if (own) {
         if (own.claim!.instanceId !== state.instanceId)
           return { status: 'recovery-required', code: 'claim-comment-changed' };
+        if (record.cleanupRunning)
+          return {
+            status: 'other-owner',
+            winnerId: record.winnerId,
+            code: 'claim-cleanup-pending',
+          };
+        record.cleanupRunning = true;
         record.cleanupPending = true;
         await save();
         try {
           await client.verify(source);
-          signal.throwIfAborted();
           await client.remove(source, own.comment.databaseId, own.comment.body);
         } catch {
+          delete record.cleanupRunning;
+          await save();
           return {
             status: 'other-owner',
             winnerId: record.winnerId,
             code: 'claim-cleanup-pending',
           };
         }
+        delete record.cleanupRunning;
         record.cleaned = true;
         record.cleanupPending = false;
         await save();
       } else if (!record.cleaned && !record.cleanupPending) {
         return { status: 'recovery-required', code: 'claim-comment-missing' };
       } else if (record.cleanupPending) {
+        delete record.cleanupRunning;
         record.cleaned = true;
         record.cleanupPending = false;
         await save();
@@ -281,10 +314,11 @@ export async function claimAssignment(input: {
       };
     if (!input.hasCapacity) return { status: 'at-capacity' };
     await client.verify(source);
-    signal.throwIfAborted();
+    await store.assertClaimCurrent(state, assignmentClaimKey(source));
     return { status: 'owned', winnerId: record.winnerId };
   };
-  const decision = await store.exclusive(select);
+  await store.identity();
+  const decision = await store.checkpoint(select);
   if (!routing) return decision;
   const instructions =
     decision.code === 'claim-route-owner-ineligible'
@@ -305,9 +339,11 @@ export async function acceptAssignmentClaim(input: {
   client: ClaimClient;
   source: ClaimSource;
   nativeReceipt: string;
+  expectedCommentId?: number;
+  assertReserved?: () => Promise<void>;
 }) {
   if (!input.nativeReceipt) throw new Error('claim-native-receipt-required');
-  return input.store.exclusive(async (state, save, signal) => {
+  return input.store.checkpoint(async (state, save) => {
     const record = state.claims[assignmentClaimKey(input.source)];
     if (
       !record ||
@@ -316,6 +352,9 @@ export async function acceptAssignmentClaim(input: {
       !record.commentId
     )
       throw new Error('claim-owner-required');
+    if (input.expectedCommentId !== undefined && input.expectedCommentId !== record.commentId)
+      throw new Error('claim-winner-changed');
+    await input.assertReserved?.();
     if (record.recovery && record.recovery.successorReceipt !== input.nativeReceipt)
       throw new Error('claim-recovery-reserved');
     if (record.nativeReceipt && record.nativeReceipt !== input.nativeReceipt)
@@ -338,8 +377,17 @@ export async function acceptAssignmentClaim(input: {
     )
       throw new Error('claim-comment-changed');
     const body = claimBody(metadata, state.displayName, true);
-    signal.throwIfAborted();
-    if (current.body !== body)
+    if (current.body !== body) {
+      // Only the worker which commits this transition may issue the edit.
+      if (record.acceptanceEditPending) throw new Error('claim-acceptance-unconfirmed');
+      await input.assertReserved?.();
+      record.acceptanceEditPending = true;
+      await save();
       await input.client.update(input.source, current.databaseId, current.body, body);
+    }
+    if (record.acceptanceEditPending) {
+      delete record.acceptanceEditPending;
+      await save();
+    }
   });
 }

@@ -1,5 +1,6 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 import { Value } from 'typebox/value';
+import { withDispatchInvocation } from '../../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
 import workflowNotice from '../../agent/workflow-notice.ts';
 import contextMaterialTransport from '../../agent/tasks/context/context-material-transport.ts';
 import { dispatchFailurePhase } from '../../agent/tasks/dispatch/dispatch-retry.ts';
@@ -114,6 +115,10 @@ export default function createDispatchTool(input: {
     feedbackConnect: input.feedbackConnect,
     retirementDelivery: input.retirementDelivery,
     assessmentGit: input.assessmentGit,
+    deliveryTrace: (call, operation, event) =>
+      api.logger?.debug?.(
+        `code=dispatch-delivery-timing ${JSON.stringify({ call, operation, ...event })}`,
+      ),
     discoveryTrace: (event) =>
       api.logger?.debug?.(`code=dispatch-discovery ${JSON.stringify(event)}`),
     reviewBaseline: (manifest, workspace, login) =>
@@ -227,7 +232,7 @@ export default function createDispatchTool(input: {
             : 'Managed task context normally arrives through the native hook; if expected but missing, use agent_system_context with {}. Ordinary home chats and general automation/intake need no issue context; unmanaged-turn is normal, not a workflow failure. Use dispatch for explicitly requested Agent System operations and existing admitted workflows. Ordinary native chat creation, context handoffs, research and authorized implementation stay native; an issue reference or repository does not request enrollment. Do not require repeated human authorization or transfer managed ownership for a native handoff. ' +
               'Operator recovery: action recover selects the predecessor by issue target or explicit chat and same-repository pullRequest. The runtime verifies native operator input and reserves one successor internally; preview:true is optional. Never supply receipt IDs or digests. Preserve old work and native denials. Existing-task delivery bind selects and verifies an explicit PR in one native-approved call. Delivery publish accepts authored title/body and an optional base branch and resolves its task and checkout internally; prepare is an optional preview. Do not supply task IDs or digests to delivery operations. Manual launch: action launch with operation context accepts an explicit issue or open same-repository PR reference without prior assignment or intake activation. New issue-launch requests attempt additive self-assignment and create independent tasks through normal dispatch, bypassing automatic routing and capacity; existing tasks and claims do not veto launch. Use the same target with launch prepare, then reconcile uncertain creation through that target. Retries and existing PR continuation reuse their exact destinations and stages; never fabricate assignment or schedule evidence. Missing enrollment needs explicit Install with manualSessionDispatch:true, never automatic enrollment. See $agent-system-task-launch. ' +
               'Read-only response assembly: action response gathers current-turn presentation output with optional blocks of {section, markdown} for ordinary prose. No IDs or receipts. Preserve the complete composed Markdown and any later addendum; formatting never gates work or repeats effects. ' +
-              'Independent PR reviews: action review with operation launch takes an explicit PR target. In the reviewer chat use review context, publish an authored draft, or reconcile its original submission. The review coordinator uses scan, next and prepare; do not create reviewer chats directly. Direct assessment: action assessment with operation context accepts an explicit GitHub issue target and existing checkout path in the current chat. It uses current agent assessment configuration without intake activation. Use the returned selected method once, then assessment render with target and the full result. It returns native tool context and a concise presentation without saving a plan or summary. All outputs remain assessment-only; no assignment, setup, implementation or publication. Invalid managed context never falls back to manual. ' +
+              'Independent PR reviews: an authorized manual caller may launch review of an explicit PR target. Author issue chats must not launch their own independent review after publication; leave routing to the review coordinator. In the reviewer chat use review context, publish an authored draft, or reconcile its original submission. The review coordinator uses scan, next and prepare; do not create reviewer chats directly. Direct assessment: action assessment with operation context accepts an explicit GitHub issue target and existing checkout path in the current chat. It uses current agent assessment configuration without intake activation. Use the returned selected method once, then assessment render with target and the full result. It returns native tool context and a concise presentation without saving a plan or summary. All outputs remain assessment-only; no assignment, setup, implementation or publication. Invalid managed context never falls back to manual. ' +
               'Manual managed-task retirement: action retire accepts a target issue URL or the current verified issue session, resolves ownership internally, and applies cleanup. Use preview:true for optional inspection; never supply IDs or digests. Only native owner input authorizes retirement. Reuse existing safe cleanup immediately; running work and incomplete native cleanup remain pending. Never fall back to unmanaged cleanup. ' +
               'Explicit unmanaged cleanup: action retire with native set to an exact session key (OpenClaw) or thread id (standalone Codex), performs normal native disposal using existing operator intent. Use preview:true for optional inspection; no copied digest or another conversational confirmation is required. Native cleanup may stop work, archive descendants or reclaim native checkouts/local branches and lose local-only work. No preservation audit, enrollment or issue/assignment/remote-branch changes. Known managed targets must use managed retirement. Honor native denial; reconcile the original attempt and distinguish archived history from disk reclamation. ' +
               'Operator status updates: action reply with operation context and purpose status-update reads bounded public facts and the verified owner outcomes. Reconcile only material missing facts, then compose with purpose status-update and update {facts:[{reference,text}]}; empty facts means no-op without a composer. Reconcile an uncertain overlapping publication through its original receipt; unrelated updates remain independent. Preserve task mode and lifecycle. Direct reply: action reply with operation compose accepts an exact GitHub target URL and supplied privateText/outcome in the current chat. It resolves the invoking agent configuration without intake activation and returns ordinary composition inputs or an exact existing-reply route. A newly authorized independent comment does not require destination task ownership or transfer; destination records grant no publication authority. Existing attempts retain their original source, text and reconciliation owner. Use candidate to retain and show a draft; only an explicit user publication request authorizes publish with the exact target and publicText through native approval. Reconcile uncertain attempts without reposting. Never treat invalid managed context as manual entry. ' +
@@ -249,34 +254,57 @@ export default function createDispatchTool(input: {
             signal?.throwIfAborted();
             assertDispatchModelRequest(params, 'dispatch-request-invalid');
             let result;
+            const logScan = (diagnostic: { phase: string; reason: string; elapsedMs: number }) =>
+              api.logger?.warn?.(
+                `code=dispatch-condition-failed ${JSON.stringify({ agent: context.agentId, scan: params.action, call: id, ...diagnostic })}`,
+              );
             if (params.action === 'review' && params.operation === 'check')
-              result = await openClawConditionCheck(
-                async (budget) => {
-                  const binding = await budget.read('manifest-binding', () => loaded(context));
-                  return openClawReviewCheck(
-                    service.dependencies,
-                    binding.manifest,
-                    binding.scope.workspaceDir,
+              result = await withDispatchInvocation(
+                'dispatch:review:check',
+                context.runId ?? 'headless',
+                id,
+                () =>
+                  openClawConditionCheck(
+                    async (budget) => {
+                      const binding = await budget.read('manifest-binding', () => loaded(context));
+                      return openClawReviewCheck(
+                        service.dependencies,
+                        binding.manifest,
+                        binding.scope.workspaceDir,
+                        signal,
+                        budget,
+                      );
+                    },
                     signal,
-                    budget,
-                  );
-                },
-                signal,
-                undefined,
-                'Review requests',
+                    undefined,
+                    'Review requests',
+                    logScan,
+                  ),
               );
             else if (params.action === 'check')
-              result = await openClawConditionCheck(async (budget) => {
-                const binding = await budget.read('manifest-binding', () => loaded(context));
-                return service.check(
-                  binding.manifest,
-                  binding.scope.workspaceDir,
-                  signal,
-                  undefined,
-                  undefined,
-                  budget,
-                );
-              }, signal);
+              result = await withDispatchInvocation(
+                'dispatch:check',
+                context.runId ?? 'headless',
+                id,
+                () =>
+                  openClawConditionCheck(
+                    async (budget) => {
+                      const binding = await budget.read('manifest-binding', () => loaded(context));
+                      return service.check(
+                        binding.manifest,
+                        binding.scope.workspaceDir,
+                        signal,
+                        undefined,
+                        undefined,
+                        budget,
+                      );
+                    },
+                    signal,
+                    undefined,
+                    'Issue assignments',
+                    logScan,
+                  ),
+              );
             else {
               const binding = await loaded(context);
               const who = invocations.get(id);
@@ -297,47 +325,72 @@ export default function createDispatchTool(input: {
               await assertSessionCurrent(who.sessionKey, who.sessionId);
               assertCurrent();
               const { operator, ...nativeCaller } = who;
-              result = await service
-                .runModel(
-                  binding.manifest,
-                  binding.scope.workspaceDir,
-                  nativeCaller,
-                  params,
-                  context.senderIsOwner === true && (params.action === 'retry' || operator),
-                  {
-                    signal,
-                    async assertCurrent() {
-                      assertCurrent();
-                      const fresh = await loaded(context);
-                      await assertSessionCurrent(who.sessionKey, who.sessionId);
-                      assertCurrent();
-                      if (
-                        fresh.manifest.agent.id !== binding.manifest.agent.id ||
-                        fresh.scope.workspaceDir !== binding.scope.workspaceDir
-                      )
-                        throw new Error('dispatch-workspace-binding-changed');
+              result = await withDispatchInvocation(
+                workflowFailureScope('openclaw', 'dispatch', params).operation,
+                who.runId,
+                id,
+                () =>
+                  service.runModel(
+                    binding.manifest,
+                    binding.scope.workspaceDir,
+                    nativeCaller,
+                    params,
+                    context.senderIsOwner === true && (params.action === 'retry' || operator),
+                    {
+                      signal,
+                      async assertCurrent() {
+                        assertCurrent();
+                        const fresh = await loaded(context);
+                        await assertSessionCurrent(who.sessionKey, who.sessionId);
+                        assertCurrent();
+                        if (
+                          fresh.manifest.agent.id !== binding.manifest.agent.id ||
+                          fresh.scope.workspaceDir !== binding.scope.workspaceDir
+                        )
+                          throw new Error('dispatch-workspace-binding-changed');
+                      },
                     },
-                  },
-                )
-                .catch((error: unknown) => {
-                  const failure = {
-                    ...workflowFailure(error, openClawDispatchFailureCode(error), 'dispatch'),
-                    code: openClawDispatchFailureCode(error),
-                  };
-                  return {
-                    status: dispatchFailurePhase({}, failure.code, error),
+                  ),
+              ).catch((error: unknown) => {
+                const failure = {
+                  ...workflowFailure(error, openClawDispatchFailureCode(error), 'dispatch'),
+                  code: openClawDispatchFailureCode(error),
+                };
+                const scope = workflowFailureScope('openclaw', 'dispatch', params);
+                const diagnostic = failure.failureDiagnostic;
+                return {
+                  status: dispatchFailurePhase({}, failure.code, error),
+                  ...failure,
+                  ...scope,
+                  notice: workflowNotice({
+                    event: 'failure',
+                    changed: true,
                     ...failure,
-                    ...workflowFailureScope('openclaw', 'dispatch', params),
-                    notice: workflowNotice({
-                      event: 'failure',
-                      changed: true,
-                      ...failure,
-                      ...(params.action === 'review' &&
-                        params.operation === 'scan' && { scan: 'Review requests' }),
-                    }),
-                    presentationInstructions: workflowNoticeInstructions(true),
-                  };
-                });
+                    ...(['dispatch-operation-failed', 'private-state-snapshot-conflict'].includes(
+                      failure.code,
+                    ) &&
+                      diagnostic && {
+                        facts: [
+                          {
+                            label: 'Dispatch diagnostic',
+                            value: [
+                              scope.operation,
+                              diagnostic.step,
+                              diagnostic.category,
+                              diagnostic.code,
+                              ...(failure.committedChanges ?? []),
+                            ]
+                              .filter(Boolean)
+                              .join(' · '),
+                          },
+                        ],
+                      }),
+                    ...(params.action === 'review' &&
+                      params.operation === 'scan' && { scan: 'Review requests' }),
+                  }),
+                  presentationInstructions: workflowNoticeInstructions(true),
+                };
+              });
             }
             if (
               result &&
@@ -356,6 +409,67 @@ export default function createDispatchTool(input: {
                     params.operation === 'scan' && { scan: 'Review requests' }),
                 }),
                 presentationInstructions: workflowNoticeInstructions(true),
+              };
+            }
+
+            if (
+              result &&
+              'status' in result &&
+              result.status === 'busy' &&
+              'origin' in result &&
+              result.origin &&
+              'code' in result &&
+              result.code === 'private-state-file-lock-busy'
+            ) {
+              result = {
+                ...result,
+                notice: workflowNotice({ event: 'failure', changed: true, ...result }),
+                presentationInstructions: workflowNoticeInstructions(true),
+              };
+            }
+            if (
+              result &&
+              'code' in result &&
+              result.code === 'private-state-snapshot-conflict' &&
+              'status' in result &&
+              result.status === 'busy'
+            ) {
+              result = {
+                ...result,
+                notice: workflowNotice({
+                  event: 'failure',
+                  changed: true,
+                  ...result,
+                  facts:
+                    'committedChanges' in result && Array.isArray(result.committedChanges)
+                      ? [{ label: 'Committed changes', value: result.committedChanges.join(', ') }]
+                      : [],
+                }),
+                presentationInstructions: workflowNoticeInstructions(true),
+              };
+            }
+            if (
+              result &&
+              'code' in result &&
+              result.code === 'private-state-snapshot-conflict' &&
+              'notice' in result &&
+              result.notice &&
+              'message' in result.notice
+            ) {
+              // Preserve the original private card even when a coordinator paraphrases its final reply.
+              const presentation = result.notice.message;
+              api.logger?.warn?.(
+                `code=private-state-snapshot-conflict ${JSON.stringify({
+                  operation: workflowFailureScope('openclaw', 'dispatch', params).operation,
+                  call: /^[\w.|:-]{1,256}$/u.test(id) ? id : undefined,
+                  presentation,
+                })}`,
+              );
+              result = {
+                ...result,
+                presentation,
+                presentationInstructions:
+                  'Copy this private conflict presentation verbatim into the coordinator result. Preserve it alongside any completed work, even if a subsequent report is empty.',
               };
             }
             const delivered = contextMaterialTransport(result, { tool: 'agent_system_dispatch' });

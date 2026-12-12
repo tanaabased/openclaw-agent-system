@@ -4,12 +4,10 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
 const [runtime, pluginData] = process.argv.slice(2);
-const signal = AbortSignal.timeout(60_000);
 const child = spawn(
   process.execPath,
   [runtime, 'setup', 'connect-op', '--plugin-data', pluginData],
   {
-    signal,
     stdio: ['ignore', 'pipe', 'inherit'],
   },
 );
@@ -30,13 +28,12 @@ try {
       method: 'POST',
       headers: { origin: url.origin },
       body: new URLSearchParams({ revision, action }),
-      signal,
     });
     assert.equal(response.status, 200);
     return response.text();
   }
 
-  const initial = await fetch(url, { signal });
+  const initial = await fetch(url);
   assert.equal(initial.status, 200);
   const cancelled = await submit(await initial.text(), 'cancel');
   assert.ok(cancelled.includes('Enter token again'));

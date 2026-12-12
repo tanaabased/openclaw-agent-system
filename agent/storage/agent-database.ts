@@ -9,6 +9,8 @@ import {
   sidebarRow,
   sidebarValue,
   type DirectEntry,
+  type DirectEntrySelection,
+  maximumDirectEntryBytes,
 } from './local-operation-rows.ts';
 import {
   draftRow,
@@ -20,13 +22,18 @@ import {
 } from './recovery-rows.ts';
 import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
 import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
-import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
+import type { ReplyDraft, ReplyInput } from '../tasks/feedback/reply-store.ts';
+import {
+  dispatchStorageBytes,
+  dispatchStorageViolation,
+} from '../tasks/dispatch/dispatch-storage.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
 import {
   intakeRecordRow,
   intakeStateRow,
   dispatchRecordRow,
+  dispatchRecordFields,
   dispatchStateRow,
   intakeRecordValue,
   intakeStateValue,
@@ -44,11 +51,22 @@ import { agentWorkflowLockPath, type AgentLockFamily } from './workflow-lock.ts'
 import { threadRecordFromRow, validThreadRecord } from '../automations/automation-threads.ts';
 import { maximumLedgerBytes, type RegistrationLedger } from './automation-backend.ts';
 import { AutomationError, CodexAutomationError } from '../automations/automation-errors.ts';
-import { pickupDispatchScope, type DispatchEnvelope } from './dispatch-backend.ts';
+import {
+  pickupDispatchScope,
+  type DiscoveryCheckpoint,
+  type DispatchEnvelope,
+} from './dispatch-backend.ts';
+import { reconcilePickupState } from '../issue-pickup-reconcile.ts';
 import { normalizeDispatchPickup } from '../tasks/dispatch/dispatch-state.ts';
-import { stateSnapshotConflictCode } from '../../core/merge-state-snapshot.ts';
+import {
+  DispatchSnapshotConflict,
+  isDispatchSnapshotConflict,
+  rememberWriters,
+  priorWriters,
+} from '../tasks/dispatch/dispatch-snapshot-conflict.ts';
+import { snapshotGuard } from '../../core/merge-state-snapshot.ts';
 import { assertPrivateStateLocksHeld } from '../../core/private-state-lock-context.ts';
-import { constants } from 'node:fs';
+import { constants, openSync, closeSync, fstatSync, lstatSync, type Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -56,7 +74,7 @@ import { replyPublicationKey, replyPublicationReserved } from './reply-publicati
 import { isDeepStrictEqual } from 'node:util';
 import { backup, DatabaseSync } from 'node:sqlite';
 
-import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
+import { and, or, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
@@ -96,7 +114,10 @@ import {
   managedRepositories,
   sidebarPlacements,
 } from './installation-schema.ts';
-import type { AssignmentClaimState } from '../tasks/dispatch/assignment-claim-store.ts';
+import {
+  maximumClaimBytes,
+  type AssignmentClaimState,
+} from '../tasks/dispatch/assignment-claim-store.ts';
 import type {
   BoundStorage,
   SidebarPlacementChange,
@@ -197,7 +218,7 @@ class SqliteDatabase {
   readonly path: string;
 
   constructor(
-    private readonly root: string,
+    protected readonly root: string,
     private readonly filename: string,
     private readonly component: 'agent-storage' | 'agent-system-storage',
     private readonly migrationsFolder: string,
@@ -239,17 +260,21 @@ class SqliteDatabase {
     const file = await open(this.path, create ? flags | constants.O_CREAT : flags, 0o600);
     try {
       const stat = await file.stat();
-      if (
-        !stat.isFile() ||
-        stat.nlink !== 1 ||
-        (stat.mode & 0o077) !== 0 ||
-        stat.uid !== process.getuid?.()
-      )
-        throw new Error('agent storage requires a private, owned database file');
+      this.checkFile(stat);
       return run(stat.size === 0);
     } finally {
       await file.close();
     }
+  }
+
+  protected checkFile(stat: Stats) {
+    if (
+      !stat.isFile() ||
+      stat.nlink !== 1 ||
+      (stat.mode & 0o077) !== 0 ||
+      stat.uid !== process.getuid?.()
+    )
+      throw new Error('agent storage requires a private, owned database file');
   }
 
   private async connect(create: boolean, readOnly = false) {
@@ -449,14 +474,18 @@ type JournalTable = typeof intakeRecords | typeof dispatchRecords | typeof autom
 type JournalRow = AgentRows['intakeRecords' | 'dispatchRecords' | 'automationRegistrations'];
 type Transaction = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
 
-function readRegistrationRows(tx: Transaction, scope: string, nativeId?: string) {
+function readRegistrationRows(tx: Transaction, scope: string, selector?: string | { id: string }) {
   return tx
     .select()
     .from(automationRegistrations)
     .where(
       and(
         eq(automationRegistrations.scope, scope),
-        nativeId === undefined ? undefined : eq(automationRegistrations.nativeId, nativeId),
+        selector === undefined
+          ? undefined
+          : typeof selector === 'string'
+            ? eq(automationRegistrations.nativeId, selector)
+            : eq(automationRegistrations.id, selector.id),
       ),
     )
     .orderBy(automationRegistrations.position)
@@ -468,9 +497,9 @@ function readScheduleHeader(tx: Transaction, scope: string) {
   return row && scheduleHeader(row);
 }
 
-function readScheduleLedger(tx: Transaction, scope: string, nativeId?: string) {
+function readScheduleLedger(tx: Transaction, scope: string, selector?: string | { id: string }) {
   const header = readScheduleHeader(tx, scope);
-  const records = readRegistrationRows(tx, scope, nativeId).map(registrationRecord);
+  const records = readRegistrationRows(tx, scope, selector).map(registrationRecord);
   if (!header && !records.length) return undefined;
   if (header?.scope !== scope) throw new Error('automation-ownership-invalid');
   return { ...header, records };
@@ -490,25 +519,218 @@ function readIdentityPins(
   );
 }
 
-function readDispatch(tx: Transaction, scope: string) {
-  const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
-  const rows = tx
-    .select()
-    .from(dispatchRecords)
-    .where(eq(dispatchRecords.scope, scope))
-    .orderBy(dispatchRecords.position)
-    .all();
-  if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
-    throw new Error('dispatch-state-invalid');
-  return header && { ...dispatchStateValue(header), records: rows.map(dispatchRecordValue) };
+// Both checks run in the same SQLite write transaction as the dispatch record update.
+function custodyInputs(records: DispatchEnvelope['records']) {
+  return new Map(
+    records.map((r) => [
+      r.id,
+      [
+        r.worktree,
+        r.retirement?.worktreeRemovalAttemptedAt,
+        r.retirement?.worktreeRemovedAt,
+      ] as const,
+    ]),
+  );
+}
+function reserveInstallationCheckout(
+  client: DatabaseSync,
+  path: string,
+  agent: string,
+  owner: string,
+  kind: string,
+) {
+  client
+    .prepare(
+      'INSERT INTO installation.checkout_custody(path,agent,owner,kind) VALUES (?,?,?,?) ON CONFLICT(path) DO NOTHING',
+    )
+    .run(path, agent, owner, kind);
+  if (
+    !client
+      .prepare(
+        'SELECT 1 FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?',
+      )
+      .get(path, agent, owner, kind)
+  )
+    throw new Error('worktree-custody-pending');
 }
 
-function readIntake(tx: Transaction, scope: string) {
+function releaseInstallationCheckout(
+  client: DatabaseSync,
+  path: string,
+  agent: string,
+  owner: string,
+  kind: string,
+) {
+  client
+    .prepare(
+      'DELETE FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?',
+    )
+    .run(path, agent, owner, kind);
+}
+
+function assertCheckoutCustody(
+  installation: SqliteInstallationStore,
+  client: DatabaseSync,
+  agent: string,
+  tx: Transaction,
+  scope: string,
+  records: DispatchEnvelope['records'],
+  before: ReturnType<typeof custodyInputs>,
+) {
+  const affected = records.filter((r) => {
+    const old = before.get(r.id);
+    return (
+      r.worktree &&
+      (!old ||
+        old[0] !== r.worktree ||
+        old[1] !== r.retirement?.worktreeRemovalAttemptedAt ||
+        old[2] !== r.retirement?.worktreeRemovedAt)
+    );
+  });
+  if (!affected.length) return;
+  installation.attachForCustody(client);
+  const claimed = new Map<string, string>();
+  for (const record of records) {
+    if (
+      record.worktree &&
+      record.retirement?.worktreeRemovalAttemptedAt !== undefined &&
+      record.retirement.worktreeRemovedAt === undefined
+    )
+      claimed.set(record.worktree, record.id);
+  }
+  const claims = agentTables.checkoutClaims;
+  for (const record of affected) {
+    const path = record.worktree;
+    if (!path) continue;
+    const saved = tx.select().from(claims).where(eq(claims.path, path)).get();
+    const at = record.retirement?.worktreeRemovalAttemptedAt;
+    const owner = JSON.stringify([scope, record.id, at]);
+    if (saved?.kind === 'remove' && saved.owner !== owner)
+      throw new Error('retirement-worktree-removal-pending');
+    const shared = client
+      .prepare('SELECT agent,owner,kind FROM installation.checkout_custody WHERE path=?')
+      .get(path);
+    if (shared?.kind === 'prepare' && shared.agent !== agent)
+      throw new Error('retirement-worktree-acquisition-pending');
+    if (shared?.kind === 'remove' && (shared.agent !== agent || shared.owner !== owner))
+      throw new Error('retirement-worktree-removal-pending');
+    if (at === undefined) continue;
+    if (record.retirement?.worktreeRemovedAt !== undefined) {
+      if (saved?.owner === owner) {
+        tx.delete(claims).where(eq(claims.path, path)).run();
+        releaseInstallationCheckout(client, path, agent, owner, 'remove');
+      }
+    } else if (!saved) {
+      reserveInstallationCheckout(client, path, agent, owner, 'remove');
+      tx.insert(claims).values({ path, owner, kind: 'remove' }).run();
+    } else if (saved.owner !== owner) throw new Error('retirement-worktree-acquisition-pending');
+  }
+  if (!claimed.size) return;
+  for (const record of records) {
+    const owner = record.worktree && claimed.get(record.worktree);
+    if (owner && owner !== record.id) throw new Error('retirement-worktree-removal-pending');
+  }
+}
+
+function releaseSettledDestinations(
+  client: DatabaseSync,
+  agentId: string,
+  pending: DispatchEnvelope['retirementEffects'],
+  state: DispatchEnvelope,
+) {
+  for (const receipt of pending ?? []) {
+    if (!receipt.publicationAttempt || state.retirementEffects?.some((v) => v.id === receipt.id))
+      continue;
+    client
+      .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+      .run(JSON.stringify([agentId, 'retired', receipt.id]), receipt.publicationAttempt);
+  }
+}
+
+function readHeader(tx: Transaction, scope: string) {
+  const row = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
+  return row && rememberWriters(dispatchStateValue(row), row.writers);
+}
+
+// The emergency budget is shared. Sum the stored UTF-8 bytes, including
+// properties split out into indexed columns, without decoding sibling payloads.
+function checkDispatchBudget(
+  tx: Transaction,
+  scope: string,
+  header: Omit<DispatchEnvelope, 'records'>,
+) {
+  const parts = dispatchRecordFields.map(([column, path]) => {
+    const field = dispatchRecords[column];
+    const key = path.split('.').at(-1)!;
+    return sql`case when ${field} is null then 0 else ${key.length + 4}+octet_length(json_quote(${field})) end`;
+  });
+  const extra = tx
+    .select({
+      bytes: sql<number>`max(0,coalesce(sum(octet_length(${dispatchRecords.data})+1+${sql.join(parts, sql` + `)}),0)-1)`,
+    })
+    .from(dispatchRecords)
+    .where(eq(dispatchRecords.scope, scope))
+    .get()!.bytes;
+  const bytes = dispatchStorageBytes({ ...header, records: [] });
+  const code = dispatchStorageViolation(
+    {
+      contentBytes: bytes.contentBytes + Number(extra),
+      totalBytes: bytes.totalBytes + Number(extra),
+    },
+    false,
+  );
+  if (code) throw Object.assign(new Error(code), { code });
+}
+
+function readDispatchRows(tx: Transaction, scope: string, lifecycleId?: string) {
+  const header = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
+  const key = eq(dispatchRecords.scope, scope);
+  // Combining these keys with OR and ordering by position can scan the entire scope.
+  function lifecycleRows(id: string) {
+    const owner = tx
+      .select()
+      .from(dispatchRecords)
+      .where(and(key, eq(dispatchRecords.id, id)))
+      .get();
+    if (!owner) return [];
+    const selected = new Map([[id, owner]]);
+    for (const field of ['issueKey', 'threadId', 'worktree'] as const) {
+      const value = owner[field];
+      if (!value) continue;
+      const matches = tx
+        .select()
+        .from(dispatchRecords)
+        .where(and(key, eq(dispatchRecords[field], value)))
+        .all();
+      for (const row of matches) selected.set(row.id, row);
+    }
+    return [...selected.values()].sort((a, b) => a.position - b.position);
+  }
+  const rows = lifecycleId
+    ? lifecycleRows(lifecycleId)
+    : tx.select().from(dispatchRecords).where(key).orderBy(dispatchRecords.position).all();
+  if ((!header && rows.length) || rows.some(({ id, data }) => data?.id !== id))
+    throw new Error('dispatch-state-invalid');
+  const value = header && dispatchStateValue(header);
+  if (lifecycleId && value) delete value.openclawPasses;
+  return {
+    rows,
+    header,
+    current:
+      header &&
+      rememberWriters({ ...value!, records: rows.map(dispatchRecordValue) }, header.writers),
+  };
+}
+function readDispatch(tx: Transaction, scope: string) {
+  return readDispatchRows(tx, scope).current;
+}
+
+function readIntake(tx: Transaction, scope: string, ids?: string[]) {
   const state = tx.select().from(intakeState).where(eq(intakeState.scope, scope)).get();
   const records = tx
     .select()
     .from(intakeRecords)
-    .where(eq(intakeRecords.scope, scope))
+    .where(and(eq(intakeRecords.scope, scope), ids && inArray(intakeRecords.id, ids)))
     .orderBy(intakeRecords.position)
     .all();
   if (
@@ -611,7 +833,7 @@ function advanceScheduleOwner(
 class SqliteAgentStore extends SqliteDatabase {
   constructor(
     location: SqliteInstallation,
-    agentId: string,
+    private readonly agentId: string,
     private readonly shared: SqliteInstallationStore,
   ) {
     super(
@@ -622,8 +844,146 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  readAutomationLedger(scope: string, nativeId?: string) {
-    return this.use(true, (db) => db.transaction((tx) => readScheduleLedger(tx, scope, nativeId)));
+  private withCustody<T>(operation: (db: ReturnType<typeof drizzle>) => T) {
+    return this.use(false, async (db) => {
+      await this.shared.attach(db.$client);
+      return operation(db);
+    });
+  }
+
+  override async install() {
+    const outcome = await super.install();
+    await this.use(false, async (db) => {
+      const client = db.$client;
+      if (
+        !client
+          .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkout_claims'")
+          .get() ||
+        !client.prepare('SELECT 1 FROM checkout_claims LIMIT 1').get()
+      )
+        return;
+      await this.shared.attach(client);
+      db.transaction(
+        (tx) => {
+          for (const { path, owner, kind } of tx.select().from(agentTables.checkoutClaims).all())
+            reserveInstallationCheckout(client, path, this.agentId, owner, kind);
+        },
+        { behavior: 'immediate' },
+      );
+    });
+    return outcome;
+  }
+
+  settleCheckoutRemoval(
+    scope: string,
+    generation: string | undefined,
+    id: string,
+    path: string,
+    attemptedAt: number,
+    failure?: string,
+  ) {
+    return this.withCustody((db) =>
+      db.transaction(
+        (tx) => {
+          const claims = agentTables.checkoutClaims;
+          const owner = JSON.stringify([scope, id, attemptedAt]);
+          const exact = and(
+            eq(claims.path, path),
+            eq(claims.owner, owner),
+            eq(claims.kind, 'remove'),
+          );
+          const header = tx
+            .select({ generation: dispatchState.resetGeneration })
+            .from(dispatchState)
+            .where(eq(dispatchState.scope, scope))
+            .get();
+          if ((header?.generation ?? undefined) !== generation) {
+            if (!failure) {
+              tx.delete(claims).where(exact).run();
+              releaseInstallationCheckout(db.$client, path, this.agentId, owner, 'remove');
+            }
+            return 'reset' as const;
+          }
+          const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
+          const row = tx.select().from(dispatchRecords).where(key).get();
+          if (!row) return 'changed' as const;
+          const record = dispatchRecordValue(row);
+          if (
+            record.worktree !== path ||
+            record.retirement?.worktreeRemovalAttemptedAt !== attemptedAt
+          )
+            return 'changed' as const;
+          if (record.retirement.worktreeRemovedAt === attemptedAt) return 'settled' as const;
+          if (!tx.select({ owner: claims.owner }).from(claims).where(exact).get())
+            return 'changed' as const;
+          if (failure) {
+            record.retirement.code = failure;
+            record.retirement.worktreeRemovalCode = failure;
+          } else {
+            record.retirement.worktreeRemovedAt = attemptedAt;
+            releaseInstallationCheckout(db.$client, path, this.agentId, owner, 'remove');
+            tx.delete(claims).where(exact).run();
+          }
+          tx.update(dispatchRecords)
+            .set(dispatchRecordRow(record, dispatchRecordValue(row)))
+            .where(key)
+            .run();
+          return 'settled' as const;
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  claimCheckoutPreparation(path: string, owner: string) {
+    return this.use(false, async (db) => {
+      await this.shared.attach(db.$client);
+      db.transaction(
+        (tx) => {
+          if (
+            !tx
+              .insert(agentTables.checkoutClaims)
+              .values({ path, owner, kind: 'prepare' })
+              .onConflictDoNothing()
+              .run().changes
+          )
+            throw new Error('worktree-custody-pending');
+          if (
+            !db.$client
+              .prepare(
+                "INSERT INTO installation.checkout_custody(path,agent,owner,kind) VALUES (?,?,?,'prepare') ON CONFLICT(path) DO NOTHING",
+              )
+              .run(path, this.agentId, owner).changes
+          )
+            throw new Error('worktree-custody-pending');
+        },
+        { behavior: 'immediate' },
+      );
+    });
+  }
+
+  releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove') {
+    return this.use(false, async (db) => {
+      await this.shared.attach(db.$client);
+      db.transaction(
+        (tx) => {
+          const table = agentTables.checkoutClaims;
+          tx.delete(table)
+            .where(and(eq(table.path, path), eq(table.owner, owner), eq(table.kind, kind)))
+            .run();
+          db.$client
+            .prepare(
+              'DELETE FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?',
+            )
+            .run(path, this.agentId, owner, kind);
+        },
+        { behavior: 'immediate' },
+      );
+    });
+  }
+
+  readAutomationLedger(scope: string, selector?: string | { id: string }) {
+    return this.use(true, (db) => db.transaction((tx) => readScheduleLedger(tx, scope, selector)));
   }
 
   saveAutomationLedger(
@@ -631,6 +991,7 @@ class SqliteAgentStore extends SqliteDatabase {
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
     owner?: InstallationRows['codexScheduleOwners'],
+    checkpoint?: 'review-baseline',
   ) {
     const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
     const { records: before, ...expectedHeader } = expected;
@@ -638,6 +999,13 @@ class SqliteAgentStore extends SqliteDatabase {
     const ErrorType = runtime === 'codex' ? CodexAutomationError : AutomationError;
     if (scope !== expected.scope || new Set(records.map((r) => r.id)).size !== records.length)
       throw new ErrorType('automation-ownership-invalid');
+    const changed =
+      runtime === 'openclaw' && records.length === before.length && records.length > 1
+        ? records.flatMap((record, index) =>
+            isDeepStrictEqual(record, before[index]) ? [] : [index],
+          )
+        : [];
+    const index = changed.length === 1 ? changed[0]! : 0;
     return this.use(false, async (db) => {
       if (owner) await this.shared.attach(db.$client);
       db.transaction(
@@ -645,6 +1013,52 @@ class SqliteAgentStore extends SqliteDatabase {
           assertPrivateStateLocksHeld();
           if (owner) advanceScheduleOwner(db.$client, 'installation', owner);
           const current = readScheduleHeader(tx, scope);
+          // Single-registration checkpoints never replace the full schedule plan.
+          // Bound the scope-wide byte budget with stored payload lengths plus escaped IDs
+          // and room for the fixed scalar fields. Near the limit use exact serialization below.
+          const prior = before[index];
+          const nextRecord = records[index];
+          if (
+            (runtime === 'openclaw' || checkpoint) &&
+            prior &&
+            nextRecord &&
+            ((before.length === 1 && records.length === 1) || changed.length === 1) &&
+            prior.id === nextRecord.id &&
+            isDeepStrictEqual(current, expectedHeader) &&
+            isDeepStrictEqual(current, header)
+          ) {
+            const row = readRegistrationRows(tx, scope, { id: prior.id })[0];
+            if (!row || !isDeepStrictEqual(registrationRecord(row), prior))
+              throw new ErrorType('automation-journal-busy');
+            if (isDeepStrictEqual(prior, nextRecord)) return;
+            const t = automationRegistrations;
+            const siblings = tx
+              .select({
+                bytes: sql<number>`coalesce(sum(length(cast(${t.data} as blob)) +
+                length(cast(json_quote(${t.id}) as blob)) +
+                length(cast(json_quote(${t.nativeId}) as blob)) + 256),0)`.mapWith(Number),
+              })
+              .from(t)
+              .where(and(eq(t.scope, scope), sql`${t.id} != ${prior.id}`))
+              .get()!;
+            if (
+              siblings.bytes +
+                Buffer.byteLength(JSON.stringify({ ...header, records: [nextRecord] })) +
+                1 <=
+              maximumLedgerBytes
+            ) {
+              tx.update(t)
+                .set(registrationRow(scope, nextRecord, row.position))
+                .where(and(eq(t.scope, scope), eq(t.id, prior.id)))
+                .run();
+              return;
+            }
+          }
+          if (
+            checkpoint &&
+            (!isDeepStrictEqual(current, expectedHeader) || !isDeepStrictEqual(current, header))
+          )
+            throw new ErrorType('automation-journal-busy');
           const stored = readRegistrationRows(tx, scope);
           const saved = stored.map(registrationRecord);
           if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
@@ -654,7 +1068,7 @@ class SqliteAgentStore extends SqliteDatabase {
           let merged: RegistrationLedger['records'][number][] = records;
           if (!isDeepStrictEqual(saved, before)) {
             // A Codex handoff authorizes one action from a plan over the whole ledger.
-            if (runtime === 'codex') throw conflict();
+            if (runtime === 'codex' && !checkpoint) throw conflict();
             // OpenClaw checkpoints one job at a time. Keep other reconcilers' edits,
             // but never grant a second writer the same job reservation.
             const latest = new Map(saved.map((r) => [r.id, r]));
@@ -749,6 +1163,36 @@ class SqliteAgentStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
+  saveAutomationThread(row: AgentRows['automationThreads'], maximumBytes: number) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const table = automationThreads;
+          tx.insert(table)
+            .values(row)
+            .onConflictDoUpdate({ target: [table.scope, table.id], set: row })
+            .run();
+          const { bytes } = tx
+            .select({
+              bytes: sql<number>`sum(octet_length(json_patch(${table.data},json_object('key',${table.id},'phase',${table.phase},'nativeId',${table.nativeId},'generation',${table.generation},'retiredId',${table.retiredId})))+1)`,
+            })
+            .from(table)
+            .where(eq(table.scope, row.scope))
+            .get()!;
+          if (
+            Buffer.byteLength(JSON.stringify({ version: 1, scope: row.scope, records: [] })) +
+              Number(bytes) -
+              1 >
+            maximumBytes
+          )
+            throw new Error('automation thread ownership exceeds its size limit');
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   replacePathProjection(value: AgentRows['pathProjections']['data']) {
     return this.use(false, (db) =>
       db.transaction((tx) => {
@@ -764,6 +1208,7 @@ class SqliteAgentStore extends SqliteDatabase {
     key: Pick<AgentRows['pickupEnrollments'], 'runtime' | 'scope'>,
     change: (current?: PickupEnrollment) => PickupEnrollment,
     validateCapacity?: (records: PickupEnrollment[]) => void,
+    preparation?: { storageScope: string; resetGeneration?: string },
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -790,6 +1235,39 @@ class SqliteAgentStore extends SqliteDatabase {
               set: row,
             })
             .run();
+          if (preparation) {
+            const scope = preparation.storageScope;
+            if (scope !== key.scope && scope !== pickupDispatchScope(key.scope))
+              throw new Error('dispatch-state-invalid');
+            if (
+              tx
+                .select()
+                .from(notificationResets)
+                .where(eq(notificationResets.scope, key.scope))
+                .get()
+            )
+              throw new Error('notification-reset-in-progress');
+            const current = normalizeDispatchPickup(
+              readHeader(tx, scope) ?? {
+                version: 4,
+                scope: key.scope,
+                resetGeneration: 'initial',
+              },
+            ) as DispatchEnvelope;
+            if (current.scope !== key.scope || current.version !== 4)
+              throw new Error('dispatch-state-invalid');
+            if (current.resetGeneration !== preparation.resetGeneration)
+              throw new Error('notification-reset-stale-operation');
+            const issuePickup = reconcilePickupState(current.issuePickup, value);
+            if (issuePickup !== current.issuePickup) {
+              const header = { ...current, issuePickup };
+              checkDispatchBudget(tx, scope, header);
+              tx.update(dispatchState)
+                .set(dispatchStateRow(header, current))
+                .where(eq(dispatchState.scope, scope))
+                .run();
+            }
+          }
           // A failed reservation rolls back this row along with the capacity check.
           if (validateCapacity)
             validateCapacity(tx.select().from(pickupEnrollments).all().map(pickupValue));
@@ -878,9 +1356,22 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  async readReplies(scope: string) {
-    const { replyDrafts } = await this.read({ replyDrafts: { scope } });
-    return replyDrafts.sort((a, b) => a.id.localeCompare(b.id)).map(draftValue);
+  async readReplies(scope: string, input?: ReplyInput) {
+    return this.use(true, (db) =>
+      db
+        .select()
+        .from(replyDrafts)
+        .where(
+          and(
+            eq(replyDrafts.scope, scope),
+            input &&
+              and(eq(replyDrafts.turnId, input.turnId), eq(replyDrafts.inputId, input.inputId)),
+          ),
+        )
+        .all()
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(draftValue),
+    );
   }
 
   saveReplies(
@@ -889,6 +1380,7 @@ class SqliteAgentStore extends SqliteDatabase {
     changed: ReplyDraft[],
     removed: string[],
     checkSelection: boolean,
+    input?: ReplyInput,
   ) {
     // Attach only for a send, definite rejection or provider receipt. SQLite commits
     // the draft and the installation-wide claim together before control returns to GitHub.
@@ -912,13 +1404,24 @@ class SqliteAgentStore extends SqliteDatabase {
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          // Selection, update deduplication and retirement all depend on the whole session.
+          // Recheck the original selection for ambiguity, then only the reserved rows.
           const ids = [...changed.map(({ id }) => id), ...removed];
           const scopeKey = eq(replyDrafts.scope, scope);
           const rows = tx
             .select()
             .from(replyDrafts)
-            .where(checkSelection ? scopeKey : and(scopeKey, inArray(replyDrafts.id, ids)))
+            .where(
+              and(
+                scopeKey,
+                checkSelection
+                  ? input &&
+                      and(
+                        eq(replyDrafts.turnId, input.turnId),
+                        eq(replyDrafts.inputId, input.inputId),
+                      )
+                  : inArray(replyDrafts.id, ids),
+              ),
+            )
             .all();
           const expectedCount = checkSelection
             ? expected.size
@@ -968,9 +1471,96 @@ class SqliteAgentStore extends SqliteDatabase {
     });
   }
 
-  async readDirectEntries(scope: string, kind: AgentRows['directEntries']['kind']) {
-    const rows = await this.read({ directEntries: { scope, kind } });
+  async readDirectEntries(
+    scope: string,
+    kind: AgentRows['directEntries']['kind'],
+    selection?: { id: string } | { target: string },
+  ) {
+    if (selection && 'target' in selection)
+      return this.use(true, (db) =>
+        db.transaction((tx) => {
+          const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, kind));
+          return tx
+            .select({ id: directEntries.id, target: directEntries.implementationTarget })
+            .from(directEntries)
+            .where(key)
+            .all()
+            .filter((r) => r.target?.toLowerCase() === selection.target.toLowerCase())
+            .map((r) =>
+              directValue(
+                tx
+                  .select()
+                  .from(directEntries)
+                  .where(and(key, eq(directEntries.id, r.id)))
+                  .get()!,
+              ),
+            );
+        }),
+      );
+    const rows = await this.read({
+      directEntries: { scope, kind, ...(selection ? { id: selection.id } : {}) },
+    });
     return rows.directEntries.map(directValue);
+  }
+
+  removeImplementationEntries(
+    scope: string,
+    repositoryId: string,
+    subjectId: string,
+    expected: DirectEntry[],
+    receipts: ReadonlyMap<string | undefined, string>,
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const key = and(
+            eq(directEntries.scope, scope),
+            eq(directEntries.kind, 'implementation'),
+            eq(directEntries.repositoryId, repositoryId),
+            eq(directEntries.subjectId, subjectId),
+          );
+          const rows = tx.select().from(directEntries).where(key).all();
+          const observed = new Map(
+            expected.map((entry) => ['id' in entry ? entry.id : undefined, entry]),
+          );
+          if (
+            rows.length !== expected.length ||
+            rows.some((row) => !isDeepStrictEqual(directValue(row), observed.get(row.id)))
+          )
+            throw new Error('implementation-entry-conflict');
+          for (const entry of expected) {
+            if (!('delivery' in entry) || !entry.delivery?.publicationAttempt) continue;
+            const d = entry.delivery;
+            const owner = JSON.stringify([this.agentId, scope, entry.id]);
+            // An uncertain effect keeps ownership until its original receipt is observed.
+            const receipt = receipts.get(d.publicationAttempt);
+            // Reconciliation can settle the receipt after retain() and before this transaction.
+            const pending =
+              receipt &&
+              db.$client
+                .prepare(
+                  "SELECT 1 FROM dispatch_state, json_each(dispatch_state.data, '$.retirementEffects') effect WHERE json_extract(effect.value, '$.id')=? AND json_extract(effect.value, '$.publicationAttempt')=?",
+                )
+                .get(receipt, d.publicationAttempt!);
+            if (pending)
+              db.$client
+                .prepare('UPDATE publication_destinations SET owner=? WHERE owner=? AND attempt=?')
+                .run(
+                  JSON.stringify([this.agentId, 'retired', receipt]),
+                  owner,
+                  d.publicationAttempt!,
+                );
+            else
+              db.$client
+                .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+                .run(owner, d.publicationAttempt!);
+          }
+          tx.delete(directEntries).where(key).run();
+        },
+        { behavior: 'immediate' },
+      ),
+    );
   }
 
   saveDirectEntries(
@@ -978,12 +1568,150 @@ class SqliteAgentStore extends SqliteDatabase {
     kind: AgentRows['directEntries']['kind'],
     entries: DirectEntry[],
     expected: DirectEntry[],
+    selection?: DirectEntrySelection,
   ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
           const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, kind));
+          if (selection) {
+            const next = entries.find((v) => 'id' in v && v.id === selection.id);
+            if (kind !== 'implementation' || !next || !('id' in next))
+              throw new Error('implementation-state-invalid');
+            const previous = expected.find((v) => 'id' in v && v.id === selection.id);
+            const row = tx
+              .select()
+              .from(directEntries)
+              .where(and(key, eq(directEntries.id, selection.id)))
+              .get();
+            const others = tx
+              .select({
+                id: directEntries.id,
+                implementationTarget: directEntries.implementationTarget,
+                repositoryId: directEntries.repositoryId,
+                subjectId: directEntries.subjectId,
+                bytes: sql<number>`octet_length(${directEntries.data})`.mapWith(Number),
+              })
+              .from(directEntries)
+              .where(and(key, sql`${directEntries.id} <> ${selection.id}`))
+              .all();
+            if (selection.requireSole && others.length)
+              throw new Error('implementation-target-selection-required: select the issue URL');
+            if (
+              !isDeepStrictEqual(
+                row && directValue(row),
+                previous && JSON.parse(JSON.stringify(previous)),
+              )
+            )
+              throw new Error('implementation-entry-conflict');
+            if (
+              others.some(
+                (v) => v.implementationTarget?.toLowerCase() === next.target.toLowerCase(),
+              )
+            )
+              throw new Error('implementation-entry-conflict');
+            // Joining the two object bodies saves one byte, offset by the array comma.
+            const retainedBytes = others.reduce(
+              (sum, { id, implementationTarget: target, repositoryId, subjectId, bytes }) =>
+                sum +
+                bytes +
+                Buffer.byteLength(JSON.stringify({ id, target, repositoryId, subjectId })),
+              0,
+            );
+            if (
+              retainedBytes + Buffer.byteLength(JSON.stringify({ scope, entries: [next] })) >
+              maximumDirectEntryBytes
+            )
+              throw new Error('The direct implementation entries exceeds its size limit.');
+            const delivery = next.delivery;
+            if (delivery?.publicationAttempt) {
+              const attempt = delivery.publicationAttempt;
+              const owner = JSON.stringify([this.agentId, scope, next.id]);
+              const client = db.$client;
+              if (delivery.reconciled) {
+                client
+                  .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+                  .run(owner, attempt);
+              } else {
+                const keys: string[] = [];
+                if (delivery.creationAttempted && !delivery.pullRequest)
+                  keys.push(
+                    JSON.stringify([
+                      'create',
+                      delivery.binding.repositoryId,
+                      delivery.binding.branch,
+                      delivery.binding.base,
+                    ]),
+                  );
+                if (
+                  delivery.pullRequest &&
+                  delivery.contentUpdate &&
+                  delivery.contentUpdateAttempted !== false
+                )
+                  keys.push(JSON.stringify(['edit', delivery.pullRequest.pullRequestNodeId]));
+                for (const row of client
+                  .prepare(
+                    'SELECT destination FROM publication_destinations WHERE owner=? AND attempt=?',
+                  )
+                  .all(owner, attempt)) {
+                  if (!keys.includes(String(row.destination)))
+                    client
+                      .prepare(
+                        'DELETE FROM publication_destinations WHERE destination=? AND owner=? AND attempt=?',
+                      )
+                      .run(String(row.destination), owner, attempt);
+                }
+                for (const destination of keys) {
+                  // Pre-migration entries and retired receipts have no attempt key to backfill.
+                  // Consult the original evidence until its owner reconciles or retires it.
+                  const legacy = client
+                    .prepare(
+                      `
+                    SELECT 1 FROM direct_entries
+                    WHERE kind='implementation' AND NOT(scope=? AND id=?)
+                      AND data->>'$.delivery.publicationAttempt' IS NULL
+                      AND ((data->>'$.delivery.creationAttempted'=1 AND data->>'$.delivery.pullRequest' IS NULL
+                        AND json_array('create',repository_id,data->>'$.delivery.binding.branch',data->>'$.delivery.binding.base')=?)
+                      OR (data->>'$.delivery.contentUpdate' IS NOT NULL AND coalesce(data->>'$.delivery.contentUpdateAttempted',1)=1
+                        AND json_array('edit',data->>'$.delivery.pullRequest.pullRequestNodeId')=?))
+                    UNION ALL
+                    SELECT 1 FROM dispatch_state, json_each(data,'$.retirementEffects') e
+                    WHERE e.value->>'$.kind'='delivery' AND e.value->>'$.publicationAttempt' IS NULL AND
+                      ((e.value->>'$.creationAttempted'=1 AND json_array('create',
+                        (e.value->>'$.publication')->>'$.repositoryNodeId',(e.value->>'$.publication')->>'$.branch',
+                        (e.value->>'$.publication')->>'$.item.repositoryDefaultBranch')=?)
+                      OR ((e.value->>'$.publication')->>'$.contentUpdate' IS NOT NULL AND json_array('edit',
+                        (e.value->>'$.publication')->>'$.expectedPullRequest.pullRequestNodeId')=?))
+                    LIMIT 1`,
+                    )
+                    .get(scope, next.id, destination, destination, destination, destination);
+                  if (legacy) throw new Error('delivery-destination-in-use');
+                  client
+                    .prepare(
+                      'INSERT INTO publication_destinations(destination,owner,attempt) VALUES (?,?,?) ON CONFLICT(destination) DO NOTHING',
+                    )
+                    .run(destination, owner, attempt);
+                  if (
+                    !client
+                      .prepare(
+                        'SELECT 1 FROM publication_destinations WHERE destination=? AND owner=? AND attempt=?',
+                      )
+                      .get(destination, owner, attempt)
+                  )
+                    throw new Error('delivery-destination-in-use');
+                }
+              }
+            }
+            const value = directRow(scope, kind, next);
+            if (row)
+              tx.update(directEntries)
+                .set(value)
+                .where(and(key, eq(directEntries.id, selection.id)))
+                .run();
+            else tx.insert(directEntries).values(value).run();
+            return;
+          }
           const saved = tx.select().from(directEntries).where(key).all();
           // Another observer can confirm the very same archive while the native call returns.
           const completed = entries[0];
@@ -1031,8 +1759,8 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  readIntake(scope: string) {
-    return this.use(true, (db) => db.transaction((tx) => readIntake(tx, scope)));
+  readIntake(scope: string, ids?: string[]) {
+    return this.use(true, (db) => db.transaction((tx) => readIntake(tx, scope, ids)));
   }
 
   changeIntake<T>(
@@ -1103,18 +1831,223 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  beginNotificationReset(record: NotificationResetRecord, expected: IntakeState | undefined) {
+  beginNotificationReset(
+    record: NotificationResetRecord,
+    expected: { intake: IntakeState | undefined; records: DispatchEnvelope['records'] },
+  ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          if (!isDeepStrictEqual(readIntake(tx, record.scope), expected))
+          if (
+            !isDeepStrictEqual(readIntake(tx, record.scope), expected.intake) ||
+            !isDeepStrictEqual(readDispatch(tx, record.scope)?.records ?? [], expected.records)
+          )
             throw new Error('notification-reset-preview-changed');
+          // A missing native chat is not proof that an admitted create cannot still arrive.
+          if (
+            expected.records.some(
+              (entry) => 'sessionCreation' in entry && entry.sessionCreation?.resetFence,
+            )
+          )
+            throw new Error('notification-reset-session-creation-unresolved');
+          if (
+            expected.records.some(
+              (entry) => 'claimAcceptancePending' in entry && entry.claimAcceptancePending,
+            )
+          )
+            throw new Error('notification-reset-claim-acceptance-unresolved');
           tx.insert(notificationResets).values(resetRow(record)).run();
           saveResetResources(tx, record);
         },
         { behavior: 'immediate' },
       ),
+    );
+  }
+
+  readIssueOwners(scope: string, id: string) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => {
+        const header = readHeader(tx, scope);
+        if (!header) return;
+        const target = tx
+          .select({ issueKey: dispatchRecords.issueKey })
+          .from(dispatchRecords)
+          .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id)))
+          .get();
+        if (!target?.issueKey) throw new Error('dispatch-recovery-owner-missing');
+        const records = tx
+          .select()
+          .from(dispatchRecords)
+          .where(
+            and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.issueKey, target.issueKey)),
+          )
+          .orderBy(dispatchRecords.position)
+          .all()
+          .map((row) => {
+            if (row.data.id !== row.id) throw new Error('dispatch-state-invalid');
+            return dispatchRecordValue(row);
+          });
+        return {
+          version: header.version,
+          scope: header.scope,
+          resetGeneration: header.resetGeneration,
+          records,
+        };
+      }),
+    );
+  }
+
+  readDispatchHeader(scope: string) {
+    return this.use(true, (db) => db.transaction((tx) => readHeader(tx, scope)));
+  }
+
+  changeObservation(
+    scope: string,
+    journalScope: string,
+    change: (state: DispatchEnvelope) => DispatchEnvelope | undefined,
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const original = readHeader(tx, scope);
+          const state = change({
+            ...(original ?? { version: 4, scope: journalScope, resetGeneration: 'initial' }),
+            records: [],
+          });
+          if (!state) return;
+          const { records, ...header } = state;
+          if (records.length) throw new Error('dispatch-intake-isolation-required');
+          checkDispatchBudget(tx, scope, header);
+          if (original && original.resetGeneration === state.resetGeneration)
+            releaseSettledDestinations(db.$client, this.agentId, original.retirementEffects, state);
+          const row = { scope, ...dispatchStateRow(header, original) };
+          tx.insert(dispatchState)
+            .values(row)
+            .onConflictDoUpdate({ target: dispatchState.scope, set: row })
+            .run();
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  saveDiscovery(scope: string, checkpoint: DiscoveryCheckpoint) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, checkpoint.scope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const current: Omit<DispatchEnvelope, 'records'> = readHeader(tx, scope) ?? {
+            scope: checkpoint.scope,
+            version: 4,
+            resetGeneration: 'initial',
+          };
+          if (current.scope !== checkpoint.scope || current.version !== 4)
+            throw new Error('dispatch-state-invalid');
+          if (current.resetGeneration !== checkpoint.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          if (current.discoveryRevision !== checkpoint.revision) return current.discoveryProgress;
+          const original = rememberWriters({ ...current }, priorWriters(current));
+          current.discoveryRevision = (current.discoveryRevision ?? 0) + 1;
+          current.discoveryCheckedAt = Date.now();
+          current.discoveryTimings = checkpoint.timings;
+          if (checkpoint.pending) current.discoveryCycleAt = checkpoint.cycleAt;
+          else delete current.discoveryCycleAt;
+          const previous = current.discoveryProgress;
+          if (checkpoint.pending || previous)
+            current.discoveryProgress = {
+              pending: checkpoint.pending,
+              sources: checkpoint.sources,
+              ...(previous?.pending === checkpoint.pending && { reported: previous.reported }),
+            };
+          checkDispatchBudget(tx, scope, current);
+          const header = current;
+          const row = { scope, ...dispatchStateRow(header, original) };
+          tx.insert(dispatchState)
+            .values(row)
+            .onConflictDoUpdate({ target: dispatchState.scope, set: row })
+            .run();
+          return current.discoveryProgress;
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  readOwnerSnapshot(
+    scope: string,
+    selector:
+      | { threadId: string; pending?: boolean; alternate?: 'requestKey' | 'receiptThreadId' }
+      | { id: string }
+      | { reviews: true },
+  ) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => {
+        const header = tx
+          .select({
+            version: sql<number>`json_extract(${dispatchState.data},'$.version')`.mapWith(Number),
+            scope: sql<string>`json_extract(${dispatchState.data},'$.scope')`,
+            resetGeneration: dispatchState.resetGeneration,
+          })
+          .from(dispatchState)
+          .where(eq(dispatchState.scope, scope))
+          .get();
+        if (!header) return;
+        const select = (filter: ReturnType<typeof eq>) =>
+          tx
+            .select()
+            .from(dispatchRecords)
+            .where(and(eq(dispatchRecords.scope, scope), filter))
+            .orderBy(dispatchRecords.position)
+            .all();
+        let rows = select(
+          'id' in selector
+            ? eq(dispatchRecords.id, selector.id)
+            : 'reviews' in selector
+              ? sql`case when ${dispatchRecords.intakeId} is null then json_type(${dispatchRecords.data},'$.reviewAdmission') is not null else 0 end`
+              : eq(dispatchRecords.threadId, selector.threadId),
+        );
+        if ('threadId' in selector && selector.alternate) {
+          const ids = new Set(rows.map((row) => row.id));
+          const alternate = select(eq(dispatchRecords[selector.alternate], selector.threadId));
+          rows.push(...alternate.filter((row) => !ids.has(row.id)));
+          rows.sort((a, b) => a.position - b.position);
+        }
+        if (
+          'threadId' in selector &&
+          selector.pending &&
+          !rows.some((r) => !r.data.reset && !r.data.supersededBy)
+        ) {
+          rows = select(
+            sql`${dispatchRecords.threadId} is null and json_type(${dispatchRecords.data},'$.request')='object'`,
+          );
+        }
+        if (header.version !== 4 || rows.some((r) => r.id !== r.data.id))
+          throw new Error('dispatch-state-invalid');
+        return {
+          version: 4 as const,
+          scope: header.scope,
+          resetGeneration: header.resetGeneration ?? undefined,
+          records: rows.map(dispatchRecordValue),
+        };
+      }),
     );
   }
 
@@ -1131,44 +2064,353 @@ class SqliteAgentStore extends SqliteDatabase {
     });
   }
 
-  readDispatch(scope: string) {
-    return this.use(true, (db) => db.transaction((tx) => readDispatch(tx, scope)));
+  readDispatch(scope: string, lifecycleId?: string) {
+    return this.use(true, (db) =>
+      db.transaction((tx) => readDispatchRows(tx, scope, lifecycleId).current),
+    );
   }
 
-  saveDispatch(scope: string, { records, ...value }: DispatchEnvelope, expected: DispatchEnvelope) {
+  updateTasks(
+    scope: string,
+    journalScope: string,
+    ids: string[],
+    change: (id: string, record: DispatchEnvelope['records'][number] | undefined) => void,
+    expected?: { generation?: string; threadId?: string },
+  ) {
     return this.use(false, (db) =>
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          const current = readDispatch(tx, scope) ?? {
-            version: 4,
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const header = readHeader(tx, scope);
+          if (expected && (header?.resetGeneration ?? 'initial') !== expected.generation)
+            throw new Error('notification-reset-stale-operation');
+          if (expected?.threadId) {
+            const owners = tx
+              .select({ id: dispatchRecords.id })
+              .from(dispatchRecords)
+              .where(
+                and(
+                  eq(dispatchRecords.scope, scope),
+                  eq(dispatchRecords.threadId, expected.threadId),
+                ),
+              )
+              .limit(2)
+              .all();
+            if (owners.length !== 1 || owners[0]!.id !== ids[0])
+              throw new Error('review-owner-changed');
+          }
+          let changed = false;
+          for (const id of new Set(ids)) {
+            const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
+            const row = tx.select().from(dispatchRecords).where(key).get();
+            if (!row) {
+              change(id, undefined);
+              continue;
+            }
+            if (
+              !header ||
+              header.scope !== journalScope ||
+              header.version !== 4 ||
+              row.data.id !== id
+            )
+              throw new Error('dispatch-state-invalid');
+            const before = dispatchRecordValue(row);
+            const next = structuredClone(before);
+            change(id, next);
+            if (
+              next.id !== id ||
+              next.worktree !== before.worktree ||
+              !isDeepStrictEqual(next.retirement, before.retirement)
+            )
+              throw new Error('dispatch-task-isolation-required');
+            if (isDeepStrictEqual(next, before)) continue;
+            changed = true;
+            tx.update(dispatchRecords).set(dispatchRecordRow(next, before)).where(key).run();
+          }
+          if (changed && header) checkDispatchBudget(tx, scope, header);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  changeDispatchRecord(
+    scope: string,
+    journalScope: string,
+    id: string,
+    caller: string | undefined,
+    change: (current: DispatchEnvelope) => DispatchEnvelope['records'][number],
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, journalScope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const header = readHeader(tx, scope);
+          if (!header || header.scope !== journalScope)
+            throw snapshotGuard('journal-scope-mismatch');
+          const records = tx
+            .select()
+            .from(dispatchRecords)
+            .where(
+              and(
+                eq(dispatchRecords.scope, scope),
+                or(
+                  eq(dispatchRecords.id, id),
+                  caller === undefined ? undefined : eq(dispatchRecords.threadId, caller),
+                ),
+              ),
+            )
+            .orderBy(dispatchRecords.position)
+            .all()
+            .map((row) => {
+              if (row.id !== row.data.id) throw new Error('dispatch-state-invalid');
+              return dispatchRecordValue(row);
+            });
+          const current = {
+            scope: header.scope,
+            version: header.version,
+            resetGeneration: header.resetGeneration,
+            records,
+          };
+          const before = custodyInputs(current.records);
+          const record = change(current);
+          if (
+            record.id !== id ||
+            record.retirement?.worktreeRemovalAttemptedAt !== before.get(id)?.[1] ||
+            record.worktree !== before.get(id)?.[0]
+          )
+            throw snapshotGuard('record-or-caller-changed');
+          assertCheckoutCustody(
+            this.shared,
+            db.$client,
+            this.agentId,
+            tx,
+            scope,
+            current.records.map((entry) => (entry.id === record.id ? record : entry)),
+            before,
+          );
+          const original = tx
+            .select()
+            .from(dispatchRecords)
+            .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
+            .get();
+          const written = tx
+            .update(dispatchRecords)
+            .set(dispatchRecordRow(record, original && dispatchRecordValue(original)))
+            .where(and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, record.id)))
+            .run();
+          if (written.changes !== 1) throw snapshotGuard('sqlite-record-update-count');
+          checkDispatchBudget(tx, scope, header);
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
+  registerDispatchOccurrence(
+    scope: string,
+    expected: Pick<DispatchEnvelope, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+    occurrence: NonNullable<DispatchEnvelope['openclawOccurrence']>,
+  ) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          if (
+            tx
+              .select({ scope: notificationResets.scope })
+              .from(notificationResets)
+              .where(eq(notificationResets.scope, expected.scope))
+              .get()
+          )
+            throw new Error('notification-reset-in-progress');
+          const original = readHeader(tx, scope);
+          const state = original ?? {
+            version: 4 as const,
             scope: expected.scope,
             resetGeneration: 'initial',
-            records: [],
+            openclawOccurrence: undefined,
           };
-          if (current.resetGeneration !== expected.resetGeneration)
+          if (state.version !== 4 || state.scope !== expected.scope)
+            throw new Error('dispatch-state-invalid');
+          if (state.resetGeneration !== expected.resetGeneration)
             throw new Error('notification-reset-stale-operation');
-          if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
-            throw new Error(stateSnapshotConflictCode);
-          const row = { scope, ...dispatchStateRow(value) };
+          if (isDeepStrictEqual(state.openclawOccurrence, occurrence)) return;
+          if (!isDeepStrictEqual(state.openclawOccurrence, expected.openclawOccurrence))
+            throw new Error('dispatch-occurrence-mismatch');
+          const next = { ...state, openclawOccurrence: occurrence };
+          checkDispatchBudget(tx, scope, next);
+          const row = { scope, ...dispatchStateRow(next, original) };
           tx.insert(dispatchState)
             .values(row)
             .onConflictDoUpdate({ target: dispatchState.scope, set: row })
             .run();
-          saveOrderedRows(
-            tx,
-            dispatchRecords,
-            scope,
-            records.map((record, position) => ({
-              scope,
-              id: record.id,
-              position,
-              ...dispatchRecordRow(record),
-            })),
-          );
         },
         { behavior: 'immediate' },
       ),
+    );
+  }
+
+  saveDispatch(
+    scope: string,
+    { records, ...value }: DispatchEnvelope,
+    expected: DispatchEnvelope,
+    resetOwner = false,
+  ) {
+    return this.changeDispatch(scope, expected.scope, resetOwner, (current) => {
+      if (current.resetGeneration !== expected.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      // Registration can also land after the file-locked writer's final read.
+      if (
+        current.openclawOccurrence &&
+        !isDeepStrictEqual(current.openclawOccurrence, expected.openclawOccurrence) &&
+        isDeepStrictEqual({ ...value, records: expected.records }, expected)
+      ) {
+        expected = { ...expected, openclawOccurrence: current.openclawOccurrence };
+        value = { ...value, openclawOccurrence: current.openclawOccurrence };
+      }
+      if (!isDeepStrictEqual(normalizeDispatchPickup(current), expected))
+        throw new DispatchSnapshotConflict(expected, current);
+      return { state: { ...value, records }, result: undefined };
+    });
+  }
+
+  changeDispatch<T>(
+    scope: string,
+    journalScope: string,
+    resetOwner: boolean,
+    change: (current: DispatchEnvelope) => { state?: DispatchEnvelope; result: T },
+    lifecycleId?: string,
+  ) {
+    return this.use(
+      false,
+      (db) =>
+        db.transaction(
+          (tx) => {
+            assertPrivateStateLocksHeld();
+            if (
+              !resetOwner &&
+              tx
+                .select({ scope: notificationResets.scope })
+                .from(notificationResets)
+                .where(eq(notificationResets.scope, journalScope))
+                .get()
+            )
+              throw new Error('notification-reset-in-progress');
+            const {
+              rows: stored,
+              header,
+              current: original,
+            } = readDispatchRows(tx, scope, lifecycleId);
+            const current = original ?? {
+              version: 4,
+              scope: journalScope,
+              resetGeneration: 'initial',
+              records: [],
+            };
+            const pendingPublications =
+              current.retirementEffects?.filter((effect) => effect.publicationAttempt) ?? [];
+            const before = custodyInputs(current.records);
+            const headerBefore = rememberWriters({ ...current }, priorWriters(current));
+            const changed = (() => {
+              try {
+                return change(current);
+              } catch (error) {
+                if (isDispatchSnapshotConflict(error)) error.attribute(current);
+                throw error;
+              }
+            })();
+            const { state, result } = changed;
+            if (!state) return { result };
+            const { records, ...value } = state;
+            if (state.resetGeneration === current.resetGeneration) {
+              releaseSettledDestinations(db.$client, this.agentId, pendingPublications, state);
+            }
+            assertCheckoutCustody(
+              this.shared,
+              db.$client,
+              this.agentId,
+              tx,
+              scope,
+              records,
+              before,
+            );
+            if (lifecycleId) {
+              const peers = (items: DispatchEnvelope['records']) =>
+                items.filter((r) => r.id !== lifecycleId);
+              if (
+                !header ||
+                !stored.some((r) => r.id === lifecycleId) ||
+                !isDeepStrictEqual(peers(records), peers(stored.map(dispatchRecordValue))) ||
+                !isDeepStrictEqual(
+                  records.map((r) => r.id),
+                  stored
+                    .filter(
+                      (r) => r.id !== lifecycleId || records.some((v) => v.id === lifecycleId),
+                    )
+                    .map((r) => r.id),
+                )
+              )
+                throw new Error('dispatch-task-isolation-required');
+              const passes = dispatchStateValue(header).openclawPasses;
+              if (passes) {
+                value.openclawPasses = structuredClone(passes);
+                headerBefore.openclawPasses = passes;
+                if (!records.some((r) => r.id === lifecycleId))
+                  for (const pass of value.openclawPasses) {
+                    pass.selected = pass.selected.filter((id) => id !== lifecycleId);
+                    pass.recovery = pass.recovery.filter((id) => id !== lifecycleId);
+                    if (pass.started)
+                      pass.started = pass.started.filter((id) => id !== lifecycleId);
+                  }
+              }
+            }
+            const row = { scope, ...dispatchStateRow(value, headerBefore) };
+            if (!header || !isDeepStrictEqual(header, row)) {
+              tx.insert(dispatchState)
+                .values(row)
+                .onConflictDoUpdate({ target: dispatchState.scope, set: row })
+                .run();
+            }
+            const previous = new Map(stored.map((row) => [row.id, row]));
+            saveOrderedRows(
+              tx,
+              dispatchRecords,
+              scope,
+              records.map((record, position) => ({
+                scope,
+                id: record.id,
+                position,
+                ...dispatchRecordRow(
+                  record,
+                  previous.has(record.id)
+                    ? dispatchRecordValue(previous.get(record.id)!)
+                    : undefined,
+                ),
+              })),
+              stored,
+            );
+            if (lifecycleId) checkDispatchBudget(tx, scope, value);
+            return { result };
+          },
+          { behavior: 'immediate' },
+        ).result,
     );
   }
 
@@ -1199,6 +2441,28 @@ class SqliteInstallationStore extends SqliteDatabase {
   );
   readonly read = this.records.read;
   readonly write = this.records.write;
+
+  activateGoogle(row: InstallationRows['googleActivations'], previousGeneration?: string) {
+    const table = installationTables.googleActivations;
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const current = tx.select().from(table).where(eq(table.home, row.home)).get();
+          if (
+            current?.value.generation !== previousGeneration ||
+            (current && current.value.agentId !== row.value.agentId)
+          )
+            return false;
+          if (current)
+            tx.update(table).set({ value: row.value }).where(eq(table.home, row.home)).run();
+          else tx.insert(table).values(row).run();
+          return true;
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
 
   async readScheduleOwner(scope: string) {
     try {
@@ -1277,6 +2541,24 @@ class SqliteInstallationStore extends SqliteDatabase {
     }
   }
 
+  // The agent write transaction is already open. Attach only for an actual custody
+  // change; keep the shared reservation and agent write in the same SQLite commit.
+  attachForCustody(client: DatabaseSync) {
+    assertPrivateDirectory(lstatSync(this.root), {
+      currentUid: process.getuid?.(),
+      label: 'agent storage',
+    });
+    const fd = openSync(this.path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      this.checkFile(fstatSync(fd));
+      const url = pathToFileURL(this.path);
+      url.searchParams.set('mode', 'rw');
+      client.prepare('ATTACH DATABASE ? AS installation').run(url.href);
+    } finally {
+      closeSync(fd);
+    }
+  }
+
   async attach(client: DatabaseSync) {
     await this.checkDirectory();
     const url = pathToFileURL(this.path);
@@ -1338,6 +2620,28 @@ class SqliteInstallationStore extends SqliteDatabase {
               !isDeepStrictEqual(instanceValue(current), expected)
             )
               throw new Error('claim-checkpoint-conflict');
+            if (
+              !isDeepStrictEqual(identity, expected) &&
+              tx
+                .select({ id: assignmentClaims.id })
+                .from(assignmentClaims)
+                .where(
+                  sql`json_extract(${assignmentClaims.data}, '$.manualPostPending') = 1 OR json_extract(${assignmentClaims.data}, '$.automaticPostPending') = 1 OR json_extract(${assignmentClaims.data}, '$.cleanupRunning') = 1`,
+                )
+                .limit(1)
+                .get()
+            )
+              throw new Error('claim-publication-unconfirmed');
+            if (
+              !isDeepStrictEqual(identity, expected) &&
+              tx
+                .select({ id: assignmentClaims.id })
+                .from(assignmentClaims)
+                .where(sql`json_extract(${assignmentClaims.data}, '$.acceptanceEditPending') = 1`)
+                .limit(1)
+                .get()
+            )
+              throw new Error('claim-acceptance-unconfirmed');
             if (!isDeepStrictEqual(identity, expected))
               tx.update(instances)
                 .set(instanceRow(identity))
@@ -1369,6 +2673,27 @@ class SqliteInstallationStore extends SqliteDatabase {
             if (after) tx.update(assignmentClaims).set(claimRow(id, after)).where(key).run();
             else tx.delete(assignmentClaims).where(key).run();
           }
+          // The caller's snapshot cannot account for peer inserts. Count UTF-8
+          // bytes of the merged claim map without loading any other claim into JS.
+          const aggregate = db.$client
+            .prepare(
+              `SELECT coalesce(sum(
+            octet_length(json_quote(id)) + 2 +
+            octet_length(json_patch(data, json_object(
+              'instanceId', instance_id, 'firstPass', first_pass,
+              'attempted', json(iif(attempted,'true','false')),
+              'commentId', comment_id, 'winnerId', winner_id,
+              'cleanupPending', json(case cleanup_pending when 1 then 'true' when 0 then 'false' end),
+              'cleaned', json(case cleaned when 1 then 'true' when 0 then 'false' end)
+            )))
+          ),0) as bytes FROM assignment_claims`,
+            )
+            .get();
+          const bytes =
+            Buffer.byteLength(JSON.stringify({ ...identity, claims: {} })) +
+            Math.max(0, Number(aggregate?.bytes) - 1);
+          if (bytes > maximumClaimBytes)
+            throw new Error('assignment claims exceed their size limit');
         },
         { behavior: 'immediate' },
       ),

@@ -89,8 +89,10 @@ export async function verifyOpenClawWork(input: {
   const verifiedInput = input.feedback
     ? { runId: caller.runId, inputEventId: input.feedback.inputId, message: input.feedback.message }
     : automatic.status !== 'ready' || operator
-      ? await operatorInputEvent({ ...context, senderIsOwner: operator })
-      : await nativeInputEvent(context);
+      ? await workflowFailureStep('input-verification', () =>
+          operatorInputEvent({ ...context, senderIsOwner: operator }),
+        )
+      : await workflowFailureStep('input-verification', () => nativeInputEvent(context));
   const { runId, inputEventId } = verifiedInput;
   if (input.decision) {
     record.implementationDecision = structuredClone(input.decision);

@@ -1,6 +1,7 @@
+import { dispatchOwner } from './tasks/dispatch/dispatch-state.ts';
 import { isDeepStrictEqual } from 'node:util';
 
-import { stateSnapshotConflictCode } from '../core/merge-state-snapshot.ts';
+import { snapshotGuard } from '../core/merge-state-snapshot.ts';
 import codexCapacity, { codexItemOccupied } from './tasks/dispatch/codex-capacity.ts';
 import type { DispatchState } from './tasks/dispatch/codex-dispatch-state.ts';
 
@@ -8,11 +9,22 @@ import type { DispatchState } from './tasks/dispatch/codex-dispatch-state.ts';
 export default function codexCommit(
   limit?: number,
   ownerId?: string,
-  operation?: 'delivery' | 'continuation',
+  operation?: 'delivery' | 'continuation' | 'dispatch' | 'review' | 'feedback',
 ) {
   // Task-local effects do not own intake counters or native activity observations.
   const effectState = (record: DispatchState['records'][number] | undefined) => {
     if (operation === undefined || !record) return record;
+    if (operation === 'review') return dispatchOwner(record);
+    if (operation === 'dispatch' || operation === 'feedback')
+      return [
+        dispatchOwner(record),
+        record.issueMode,
+        record.progression,
+        record.implementationDecision,
+        record.nativeWork,
+        record.delivery?.binding,
+        record.pullRequestLink,
+      ];
     const effect = { ...record };
     delete effect.capacityObservation;
     delete effect.nativeInactive;
@@ -23,10 +35,14 @@ export default function codexCommit(
   return {
     reconcile(before: DispatchState, proposed: DispatchState, current: DispatchState) {
       const conflict = (snapshotConflict: 'occurrence' | 'owner') => {
-        throw Object.assign(new Error(stateSnapshotConflictCode), {
-          code: stateSnapshotConflictCode,
-          snapshotConflict,
-        });
+        throw Object.assign(
+          snapshotGuard(
+            snapshotConflict === 'owner' ? 'codex-owner-changed' : 'codex-occurrence-changed',
+          ),
+          {
+            snapshotConflict,
+          },
+        );
       };
       for (const key of ['run', 'continuationRun'] as const) {
         if (
@@ -45,6 +61,17 @@ export default function codexCommit(
           )
         )
           conflict('owner');
+        // Identical idle observations release one slot, not two reservations.
+        // Leave attempted effects subject to the normal insertion conflict.
+        if (
+          (operation === 'review' || operation === 'dispatch') &&
+          desired?.nativeInactive === true &&
+          previous.nativeInactive !== true &&
+          current.records.find((r) => r.id === previous.id)?.nativeInactive === true
+        ) {
+          if (previous.nativeInactive === undefined) delete desired.nativeInactive;
+          else desired.nativeInactive = previous.nativeInactive;
+        }
       }
     },
     validate(before: DispatchState, after: DispatchState) {

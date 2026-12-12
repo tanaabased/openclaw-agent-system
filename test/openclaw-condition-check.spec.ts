@@ -59,6 +59,7 @@ describe('agent/openclaw-condition-check', () => {
     assert.equal(result.code, 'github-api-failed');
     assert.match(result.notice!.message, /❌ SCAN BLOCKED/);
     assert.match(result.notice!.message, /HTTP status:\*\* 403/);
+    assert.match(result.notice!.message, /assignment-search · github-api-failed · \d+ ms elapsed/);
     assert.equal(result.diagnostic?.phase, 'assignment-search');
     assert.equal(result.diagnostic?.providerDiagnostic?.httpStatus, 403);
     assert.equal(JSON.stringify(result).includes('private detail'), false);

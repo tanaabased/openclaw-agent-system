@@ -4,6 +4,7 @@ import { GitHubWorkEventClientError } from '../../../channels/github/provider/wo
 import { GitHubAccountClientError } from '../../../core/github-account-client.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
+import discoveryCheckpoint from '../../discovery-checkpoint.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../../discovery-budget.ts';
 import feedbackDiscoveryOwner from './feedback-discovery-owner.ts';
 import feedbackOwnPublications from './feedback-own-publications.ts';
@@ -13,6 +14,7 @@ import {
   type default as OpenClawDispatchContext,
   openClawDispatchFailureCode,
 } from '../dispatch/openclaw-dispatch-context.ts';
+import type OpenClawDispatchStore from '../dispatch/openclaw-dispatch-state.ts';
 import type {
   OpenClawDispatchRecord,
   OpenClawDispatchState,
@@ -26,6 +28,19 @@ export interface OpenClawFeedbackScan {
   before: string;
   feedback: NonNullable<OpenClawDispatchRecord['feedback']>;
 }
+type FeedbackCheckpoint = OpenClawFeedbackScan & {
+  resetGeneration: OpenClawDispatchState['resetGeneration'];
+};
+
+export async function saveFeedbackCheckpoint(
+  journal: OpenClawDispatchStore,
+  scan: FeedbackCheckpoint,
+  assertCurrent?: () => Promise<void>,
+  signal?: AbortSignal,
+) {
+  return discoveryCheckpoint(journal, scan, assertCurrent, signal);
+}
+
 export function openClawFeedbackRecords(state: OpenClawDispatchState) {
   return state.records
     .filter(
@@ -50,7 +65,7 @@ export async function scanOpenClawFeedback(input: {
   authority: DispatchAuthority;
   now: number;
   budget?: DiscoveryBudget;
-  checkpoint?(scan: OpenClawFeedbackScan): Promise<void>;
+  checkpoint?(scan: FeedbackCheckpoint): Promise<void>;
 }) {
   const { service, manifest, now } = input;
   const budget = input.budget ?? new DiscoveryBudget(20000, input.authority.signal);
@@ -78,7 +93,12 @@ export async function scanOpenClawFeedback(input: {
     };
     const save = async () => {
       if (!input.checkpoint) return;
-      await input.checkpoint({ id: record.id, before, feedback });
+      await input.checkpoint({
+        id: record.id,
+        before,
+        feedback,
+        resetGeneration: input.state.resetGeneration,
+      });
       record.feedback = structuredClone(feedback);
       before = feedbackDiscoveryOwner(record);
     };

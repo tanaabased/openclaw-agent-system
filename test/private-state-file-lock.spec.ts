@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import openClawConditionCheck from '../agent/openclaw-condition-check.ts';
 import acquirePrivateStateFileLock, {
   privateStateFileLockBusyErrorCode,
   privateStateFileLockLostErrorCode,
@@ -156,6 +157,44 @@ describe('core/private-state-file-lock', () => {
     });
     await handle.release();
     await (await f.acquire()).release();
+  });
+
+  it('should distinguish reentry and queue expiry in the final scan notices', async () => {
+    const f = acquisitionFixture();
+    const path = '/private/fixture';
+    const handle = await f.acquire(path);
+    const scan = (name: 'Review requests' | 'Issue assignments') =>
+      openClawConditionCheck(
+        async () => {
+          try {
+            await f.acquire(path);
+          } catch (cause) {
+            throw new Error('private wrapper detail', { cause });
+          }
+          throw new Error('unexpected acquisition');
+        },
+        undefined,
+        undefined,
+        name,
+      );
+    try {
+      const reentry = await withPrivateStateLock(handle, () => scan('Review requests'));
+      const pending = scan('Issue assignments');
+      f.tick(100);
+      const timeout = await pending;
+      for (const [result, reason, elapsed] of [
+        [reentry, 'reentry', 0],
+        [timeout, 'local-queue-timeout', 100],
+      ] as const) {
+        assert.equal(result.code, privateStateFileLockBusyErrorCode);
+        assert.equal(result.diagnostic.origin?.reason, reason);
+        assert.equal(result.diagnostic.origin.elapsedMs, elapsed);
+        assert.ok(result.notice?.message.includes(reason));
+        assert.doesNotMatch(JSON.stringify(result), /private wrapper detail|\/private\/fixture/u);
+      }
+    } finally {
+      await handle.release();
+    }
   });
 
   it('should cancel remote backoff and reclaim the acquisition slot', async () => {

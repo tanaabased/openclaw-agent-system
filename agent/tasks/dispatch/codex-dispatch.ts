@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { taskResponse } from '../response/task-response.ts';
 import codexReview from '../review/codex-review.ts';
 import { realpath } from 'node:fs/promises';
@@ -393,13 +394,30 @@ async function executeCodexDispatch(
     !!dispatchState.run &&
     dispatchState.run.automationId !== activation.nativeId;
   const waitForLock =
+    operatorAction ||
     childAction ||
     action === 'report' ||
     (overlappingAutomation && ['observe-denials', 'next'].includes(action));
+  const reportOccurrence =
+    action === 'report'
+      ? await withNative(current, deps, (host) => host.occurrence(caller))
+      : undefined;
+  const checks = codexCommit(current.policy.policy.maxConcurrentItems, undefined, 'dispatch');
+  const resource = operatorAction || childAction ? 'task:' + String(input.id) : 'intake:' + caller;
+  const options = { ...checks, resource, wait: waitForLock };
   return store
-    .exclusive(async (state, save, signal) => {
+    .scoped(options, async (state, save, signal) => {
+      if (reportOccurrence && dispatchState.resetGeneration !== state.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      if (
+        reportOccurrence &&
+        dispatchState.run?.id !== state.run?.id &&
+        reportOccurrence.id !== state.run?.id
+      )
+        throw new Error('dispatch-occurrence-mismatch');
       if (!operatorAction && !childAction) {
-        const occurrence = await withNative(current, deps, (host) => host.occurrence(caller));
+        const occurrence =
+          reportOccurrence ?? (await withNative(current, deps, (host) => host.occurrence(caller)));
         if (
           'nativeId' in activation &&
           activation.nativeId &&
@@ -672,7 +690,7 @@ async function executeCodexDispatch(
         }
       }
       throw new Error('dispatch-action-invalid');
-    }, waitForLock)
+    })
     .then(async (result) => {
       if (
         operatorRetire &&
@@ -689,10 +707,11 @@ async function executeCodexDispatch(
     })
     .catch((error: unknown) => {
       if (nativeObject(error) && error.code === 'private-state-file-lock-busy') {
-        const contention = workflowFailure(error, error.code).contention;
+        const { contention, origin } = workflowFailure(error, error.code);
         return {
           status: 'busy',
           changed: false,
+          ...(origin ? { origin } : {}),
           ...(contention ? { contention } : {}),
           ...(childAction
             ? {
