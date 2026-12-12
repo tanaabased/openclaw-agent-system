@@ -467,6 +467,8 @@ try {
   );
 
   await check('run the installed shell launcher across a Codex plugin upgrade', async () => {
+    // keep the extensionless launcher from inheriting the checkout's module type under a local TMPDIR.
+    await writeFile(join(temporaryRoot, 'package.json'), '{}');
     const home = join(temporaryRoot, 'cli profile');
     const bin = join(temporaryRoot, 'user-bin');
     const cache = join(home, 'plugins/cache/local/agent-system');
