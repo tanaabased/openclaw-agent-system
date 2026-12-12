@@ -788,19 +788,21 @@ export default async function reconcileOpenClawLifecycle(input: {
               snapshot,
               async () => [{ record: expected, value: copy.nativeInactive }],
               (record, unchanged, inactive) => {
-                // another poll won: discard our stale activity observation, not the review pass.
+                if (!unchanged && !input.reviewOwner) return;
+                // Capacity checks can update activity without advancing the lifecycle clock.
+                // Keep the committed observation only when nothing else changed.
                 if (
                   !unchanged &&
                   record &&
-                  record.lifecycleCheckedAt !== undefined &&
-                  record.lifecycleCheckedAt > (expected.lifecycleCheckedAt ?? -Infinity) &&
-                  isDeepStrictEqual(record, {
-                    ...expected,
-                    lifecycleCheckedAt: record.lifecycleCheckedAt,
-                  })
+                  (record.lifecycleCheckedAt === expected.lifecycleCheckedAt ||
+                    (record.lifecycleCheckedAt !== undefined &&
+                      record.lifecycleCheckedAt > (expected.lifecycleCheckedAt ?? -Infinity))) &&
+                  isDeepStrictEqual(
+                    { ...record, nativeInactive: undefined, lifecycleCheckedAt: undefined },
+                    { ...expected, nativeInactive: undefined, lifecycleCheckedAt: undefined },
+                  )
                 )
                   return;
-                if (!unchanged && !input.reviewOwner) return;
                 if (!record || !unchanged)
                   throw new DispatchSnapshotConflict(
                     { records: [expected] },

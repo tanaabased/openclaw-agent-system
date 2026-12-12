@@ -757,6 +757,8 @@ describe('openclaw independent review', () => {
         provider.getItem = async (...args) => {
           provider.getItem = getItem;
           await journal.transaction(async (state, save) => {
+            const review = state.records.find((record) => record.reviewAdmission)!;
+            review.nativeInactive = !changed.nativeInactive;
             state.records.find((record) => !record.reviewAdmission)!.context =
               'independent assignment write';
             await save();
@@ -773,6 +775,10 @@ describe('openclaw independent review', () => {
           return routingContext(...args);
         };
         const routed = await call('next');
+        assert.equal(
+          (await journal.read()).records.find((r) => r.reviewAdmission)?.nativeInactive,
+          !changed.nativeInactive,
+        );
         assert.equal(
           (await journal.read()).records.find((r) => !r.reviewAdmission)?.lifecycleCheckedAt,
           123,
