@@ -324,6 +324,39 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
+  it('keeps checkout reads local and rechecks feedback before publication', async () => {
+    let local = false;
+    let inspected = false;
+    input.assertLocal = async () => {
+      local = true;
+    };
+    input.assertCurrent = async () => {
+      local = false;
+      if (inspected) throw new Error('feedback-revoked');
+    };
+    const connect = input.connect;
+    input.connect = async () => {
+      const connection = await connect();
+      return {
+        ...connection,
+        async git(argv) {
+          if (argv[0] === 'status') {
+            assert.ok(local);
+            inspected = true;
+          }
+          return connection.git(argv);
+        },
+      };
+    };
+    await assert.rejects(
+      request('publish', { title: 'Fix issue', body: 'Closes #3' }),
+      /feedback-revoked/,
+    );
+    assert.ok(inspected);
+    assert.equal(creates, 0);
+    assert.equal(remote, '');
+  });
+
   it('should trace publication stages without a failing diagnostic sink interrupting the write', async () => {
     const events: string[] = [];
     input.trace = ({ stage, status }) => {

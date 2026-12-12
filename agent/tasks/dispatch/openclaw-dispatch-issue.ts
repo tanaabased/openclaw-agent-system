@@ -340,10 +340,15 @@ export default class OpenClawDispatchIssue {
         : transactionSignal;
       let feedbackEvent:
         NonNullable<OpenClawDispatchRecord['feedback']>['events'][number] | undefined;
-      const assertCurrent = async () => {
+      const checkLocal = async () => {
         signal.throwIfAborted();
         await authority.assertCurrent?.();
         const live = await this.context.validateLocal(manifest, workspace, record, true);
+        signal.throwIfAborted();
+        return live;
+      };
+      const assertCurrent = async () => {
+        const live = await checkLocal();
         if (feedbackEvent) {
           const provider = await this.context.dependencies.feedbackConnect?.(
             { manifest: live.manifest, workspaceDir: workspace },
@@ -580,6 +585,9 @@ export default class OpenClawDispatchIssue {
                 })
               ).selection,
             signal,
+            assertLocal: async () => {
+              await checkLocal();
+            },
             assertCurrent,
             reauthorize: async () => {
               await this.context.validate(

@@ -68,6 +68,7 @@ export default async function openClawDelivery(input: {
     state?: DeliveryAnnouncementState,
   ): Promise<NonNullable<DeliveryAnnouncementState['composition']>>;
   connect(): Promise<OpenClawDeliveryConnection>;
+  assertLocal?(): Promise<void>;
   assertCurrent(): Promise<void>;
   reauthorize(): Promise<void>;
   save(): Promise<void>;
@@ -281,7 +282,11 @@ export default async function openClawDelivery(input: {
   await assertCurrent();
   const connection = await timed('connect', () => input.connect());
   const git = async (argv: string[]) => {
-    await assertCurrent();
+    const localRead =
+      (argv[0] === 'branch' && argv[1] === '--show-current') ||
+      ['status', 'rev-parse', 'check-ref-format'].includes(argv[0] ?? '');
+    if (localRead && input.assertLocal) await timed('validate-local', input.assertLocal);
+    else await assertCurrent();
     if (argv[0] === 'push') await reauthorize();
     return (
       await timed(
