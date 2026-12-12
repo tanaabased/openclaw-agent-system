@@ -628,6 +628,21 @@ function assertCheckoutCustody(
   }
 }
 
+function releaseSettledDestinations(
+  client: DatabaseSync,
+  agentId: string,
+  pending: DispatchEnvelope['retirementEffects'],
+  state: DispatchEnvelope,
+) {
+  for (const receipt of pending ?? []) {
+    if (!receipt.publicationAttempt || state.retirementEffects?.some((v) => v.id === receipt.id))
+      continue;
+    client
+      .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+      .run(JSON.stringify([agentId, 'retired', receipt.id]), receipt.publicationAttempt);
+  }
+}
+
 function readHeader(tx: Transaction, scope: string) {
   const row = tx.select().from(dispatchState).where(eq(dispatchState.scope, scope)).get();
   return row && rememberWriters(dispatchStateValue(row), row.writers);
@@ -1764,6 +1779,8 @@ class SqliteAgentStore extends SqliteDatabase {
           const { records, ...header } = state;
           if (records.length) throw new Error('dispatch-intake-isolation-required');
           checkDispatchBudget(tx, scope, header);
+          if (original && original.resetGeneration === state.resetGeneration)
+            releaseSettledDestinations(db.$client, this.agentId, original.retirementEffects, state);
           const row = { scope, ...dispatchStateRow(header, original) };
           tx.insert(dispatchState)
             .values(row)
@@ -2156,15 +2173,7 @@ class SqliteAgentStore extends SqliteDatabase {
             if (!state) return { result };
             const { records, ...value } = state;
             if (state.resetGeneration === current.resetGeneration) {
-              for (const receipt of pendingPublications) {
-                if (state.retirementEffects?.some((v) => v.id === receipt.id)) continue;
-                db.$client
-                  .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
-                  .run(
-                    JSON.stringify([this.agentId, 'retired', receipt.id]),
-                    receipt.publicationAttempt!,
-                  );
-              }
+              releaseSettledDestinations(db.$client, this.agentId, pendingPublications, state);
             }
             assertCheckoutCustody(
               this.shared,

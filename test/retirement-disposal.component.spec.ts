@@ -270,10 +270,10 @@ describe('agent/retirement disposal', () => {
               { id: unrelated.id },
             );
           await assert.rejects(compete(), /delivery-destination-in-use/);
-          await reopen().transaction(async (state, commit) => {
+          const journal = reopen();
+          await journal.checkpointHeader((await journal.readHeader()).resetGeneration, (state) => {
             assert.deepEqual(state.retirementEffects, expected);
             delete state.retirementEffects;
-            await commit();
           });
           await compete();
           assert.deepEqual(retained, expected);
