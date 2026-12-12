@@ -44,6 +44,22 @@ function bind(root: string, agentId: string, schemas = schemaRoot) {
   );
 }
 
+// Seed old databases from their SQL, without running current row readers against old columns.
+async function seedPrior(root: string, schemas: string, chain: string) {
+  const [directory, filename] =
+    chain === 'migrations'
+      ? (['agents', 'receiver.sqlite'] as const)
+      : (['instance', 'agent-system.sqlite'] as const);
+  await mkdir(join(root, directory), { mode: 0o700 });
+  const path = join(root, directory, filename);
+  await writeFile(path, '', { mode: 0o600 });
+  using client = new DatabaseSync(path);
+  migrateSync(
+    readMigrationFiles({ migrationsFolder: join(schemas, chain) }),
+    drizzle({ client })._.session,
+  );
+}
+
 function sampleDraft(id = 'a'.repeat(64)) {
   return {
     id,
@@ -220,7 +236,7 @@ describe('agent database', () => {
       join(prior, 'migrations', baselineName),
       { recursive: true },
     );
-    await bind(root, 'receiver', prior).agent.install();
+    await seedPrior(root, prior, 'migrations');
     const scope = 'issue-scope';
     const path = '/fixture/checkout';
     const id = 'a'.repeat(64);
@@ -238,7 +254,11 @@ describe('agent database', () => {
     const { agent, installation } = bind(root, 'receiver');
     await installation.install();
     await agent.install();
-    const row = db.prepare('SELECT owner, kind FROM checkout_claims WHERE path=?').get(path);
+    const row = db
+      .prepare(
+        'SELECT owner_key AS owner, operation_kind AS kind FROM checkout_claims WHERE checkout_path=?',
+      )
+      .get(path);
     assert.equal(row?.owner, JSON.stringify([scope, id, 37]));
     assert.equal(row?.kind, 'remove');
     await assert.rejects(
@@ -247,7 +267,11 @@ describe('agent database', () => {
     );
     assert.equal((await agent.install()).status, 'unchanged');
     assert.deepEqual(
-      db.prepare('SELECT owner, kind FROM checkout_claims WHERE path=?').get(path),
+      db
+        .prepare(
+          'SELECT owner_key AS owner, operation_kind AS kind FROM checkout_claims WHERE checkout_path=?',
+        )
+        .get(path),
       row,
     );
     assert.equal((await agent.inspect()).status, 'healthy');
@@ -272,7 +296,7 @@ describe('agent database', () => {
       const [first] = (await readdir(join(schemaRoot, chain))).sort();
       await cp(join(schemaRoot, chain, first!), join(prior, chain, first!), { recursive: true });
       const installed = bind(root, 'receiver', prior)[owner];
-      await installed.install();
+      await seedPrior(root, prior, chain);
       const db = new DatabaseSync(join(root, filename));
       try {
         for (const [name, hash, diagnostic] of [
@@ -308,6 +332,7 @@ describe('agent database', () => {
     const record = { path: '/bin/original', sha256: 'a'.repeat(64) };
     assert.equal(await installation.readCodexLauncher(), undefined);
     await installation.saveCodexLauncher(record);
+    assert.deepEqual(await installation.readCodexLauncher(), record);
     await installation.install();
     assert.deepEqual(await installation.readCodexLauncher(), record);
 
@@ -319,7 +344,10 @@ describe('agent database', () => {
       unknown,
     );
     await assert.rejects(installation.readCodexLauncher(), unknown);
-    assert.equal(db.prepare('SELECT path FROM codex_launchers').get()?.path, record.path);
+    assert.equal(
+      db.prepare('SELECT launcher_path AS path FROM codex_launchers').get()?.path,
+      record.path,
+    );
   });
 
   it('should migrate shared checkout owners without changing retained task data', async () => {
@@ -621,7 +649,7 @@ describe('agent database', () => {
     await agent.install();
     using db = new DatabaseSync(join(root, 'agents/owner.sqlite'));
     db.prepare(
-      'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES (?,?,?,0,0)',
+      'INSERT INTO automation_registrations(scope,id,data,is_removed,position) VALUES (?,?,?,0,0)',
     ).run('test-scope', 'lost-owner', '{}');
     const history = db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all();
     const finding = await agent.inspect();
@@ -643,20 +671,23 @@ describe('agent database', () => {
     const scope = 'project';
     try {
       const insert = db.prepare(
-        "INSERT INTO automation_threads(scope,id,phase,data) VALUES(?,?,?,'{}')",
+        "INSERT INTO automation_threads(scope,thread_key,phase,data) VALUES(?,?,?,'{}')",
       );
       insert.run(scope, 'new', 'creating');
       insert.run(scope, 'saved', 'ready');
       async function checkBlocked() {
-        const before = db.prepare('SELECT * FROM automation_threads ORDER BY id').all();
+        const before = db.prepare('SELECT * FROM automation_threads ORDER BY thread_key').all();
         const finding = await agent.inspect();
         assert.equal(finding.code, 'automation-thread-ownership-invalid');
         assert.match(finding.message, /scope=project, key=saved/);
         await assert.rejects(agent.install(), { code: 'automation-thread-ownership-invalid' });
-        assert.deepEqual(db.prepare('SELECT * FROM automation_threads ORDER BY id').all(), before);
+        assert.deepEqual(
+          db.prepare('SELECT * FROM automation_threads ORDER BY thread_key').all(),
+          before,
+        );
       }
       await checkBlocked();
-      db.exec(`UPDATE automation_threads SET native_id='thread' WHERE id='saved'`);
+      db.exec(`UPDATE automation_threads SET native_thread_id='thread' WHERE thread_key='saved'`);
       await agent.install();
       for (const runtime of ['codex', 'openclaw'] as const) {
         const store = new AutomationThreads(
@@ -678,7 +709,7 @@ describe('agent database', () => {
         );
       }
       db.exec(
-        "UPDATE automation_threads SET phase='materializing',native_id=NULL WHERE id='saved'",
+        "UPDATE automation_threads SET phase='materializing',native_thread_id=NULL WHERE thread_key='saved'",
       );
       await checkBlocked();
     } finally {
@@ -693,10 +724,8 @@ describe('agent database', () => {
         if (name.endsWith('_integrity')) break;
         await cp(join(schemaRoot, chain, name), join(prior, chain, name), { recursive: true });
       }
+      await seedPrior(root, prior, chain);
     }
-    const old = bind(root, 'receiver', prior);
-    await old.installation.install();
-    await old.agent.install();
     const current = bind(root, 'receiver');
     const sharedPath = join(root, 'instance/agent-system.sqlite');
     const agentPath = join(root, 'agents/receiver.sqlite');
@@ -713,6 +742,13 @@ describe('agent database', () => {
       agent.exec(`
         INSERT INTO checkout_claims VALUES ('path','owner','remove');
         INSERT INTO publication_destinations VALUES ('dest','attempt','owner');
+        INSERT INTO direct_entries (scope,kind,id,implementation_target,repository_id,subject_id,data)
+          VALUES ('scope','implementation','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','issue','repo','subject',
+            '{"scope":"local","checkout":{"path":"/work","revision":"rev","dirty":false},
+              "authorization":{"turnId":"turn","inputId":"input"},"scopeSource":{"turnId":"turn","inputId":"input"},
+              "caller":{"turnId":"turn","inputId":"input"}}');
+        INSERT INTO direct_entries (scope,kind,id,attempted_at,archived,data)
+          VALUES ('scope','native-retirement','retire',42.5,1,'{"source":"chat","turnId":"turn","inputId":"input"}');
         INSERT INTO reply_drafts (scope,id,turn_id,input_id,author_login,author_node_id,attempted,receipt_node_id,data)
           VALUES ('scope','draft','turn','input','author','node',1,'receipt','{"privateText":"café"}');
       `);
@@ -734,12 +770,52 @@ describe('agent database', () => {
         current.agent,
         agentPath,
         'UPDATE reply_drafts SET receipt_database_id=42',
-        ['checkout_claims', 'publication_destinations', 'reply_drafts'],
+        ['checkout_claims', 'publication_destinations', 'reply_drafts', 'direct_entries'],
       ],
     ] as const) {
-      function snapshot() {
+      function snapshot(renamed = false) {
         using db = new DatabaseSync(path);
-        return tables.map((table) => db.prepare('SELECT * FROM ' + table).all());
+        const names: Record<string, string> = {
+          instances: 'installation_identity',
+          checkout_custody: 'checkout_owners',
+          publication_destinations: 'publication_claims',
+          direct_entries: 'direct_operations',
+        };
+        const columns: Record<string, Record<string, string>> = {
+          instances: { id: 'instance_id' },
+          checkout_custody: {
+            path: 'checkout_path',
+            agent: 'agent_id',
+            owner: 'owner_key',
+            kind: 'operation_kind',
+          },
+          codex_launchers: { path: 'launcher_path' },
+          google_activations: { home: 'gog_home', value: 'receipt' },
+          checkout_claims: { path: 'checkout_path', owner: 'owner_key', kind: 'operation_kind' },
+          publication_destinations: {
+            destination: 'destination_key',
+            attempt: 'attempt_id',
+            owner: 'owner_key',
+          },
+          direct_entries: {
+            implementation_target: 'implementation_target_url',
+            repository_id: 'repository_node_id',
+            subject_id: 'subject_node_id',
+            archived: 'is_archived',
+          },
+        };
+        return tables.map((table) => {
+          const name = renamed ? (names[table] ?? table) : table;
+          const rows = db.prepare('SELECT * FROM ' + name + ' ORDER BY rowid').all();
+          return rows.map((row) =>
+            Object.fromEntries(
+              Object.entries(row).map(([key, value]) => [
+                renamed ? key : (columns[table]?.[key] ?? key),
+                value,
+              ]),
+            ),
+          );
+        });
       }
       const before = snapshot();
       await assert.rejects(store.install(), /constraint|failed query/i);
@@ -751,7 +827,7 @@ describe('agent database', () => {
       }
       const repaired = snapshot();
       assert.equal((await store.install()).status, 'updated');
-      assert.deepEqual(snapshot(), repaired);
+      assert.deepEqual(snapshot(true), repaired);
       assert.equal((await store.install()).status, 'unchanged');
     }
   });
@@ -763,16 +839,19 @@ describe('agent database', () => {
     using agent = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
     using shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
     for (const [db, statement] of [
-      [shared, "INSERT INTO checkout_custody VALUES (NULL,'agent','owner','prepare')"],
+      [shared, "INSERT INTO checkout_owners VALUES (NULL,'agent','owner','prepare')"],
       [shared, "INSERT INTO codex_launchers VALUES (NULL,'path','digest')"],
       [shared, "INSERT INTO google_activations VALUES (NULL,'{}')"],
       [shared, "INSERT INTO codex_schedule_owners VALUES (NULL,'agent',1)"],
       [agent, "INSERT INTO checkout_claims VALUES (NULL,'owner','remove')"],
-      [agent, "INSERT INTO publication_destinations VALUES (NULL,'attempt','owner')"],
+      [agent, "INSERT INTO publication_claims VALUES (NULL,'attempt','owner')"],
     ] as const)
       assert.throws(() => db.exec(statement), /NOT NULL/);
-    shared.exec("INSERT INTO instances VALUES ('a','first','{}')");
-    assert.throws(() => shared.exec("INSERT INTO instances VALUES ('b','second','{}')"), /UNIQUE/);
+    shared.exec("INSERT INTO installation_identity VALUES ('a','first','{}')");
+    assert.throws(
+      () => shared.exec("INSERT INTO installation_identity VALUES ('b','second','{}')"),
+      /UNIQUE/,
+    );
     assert.throws(
       () => agent.exec("INSERT INTO checkout_claims VALUES ('path','owner','other')"),
       /CHECK/,
@@ -786,8 +865,8 @@ describe('agent database', () => {
     );
     assert.throws(
       () =>
-        agent.exec(`INSERT INTO direct_entries
-      (scope,kind,id,implementation_target,attempted_at,data)
+        agent.exec(`INSERT INTO direct_operations
+      (scope,kind,id,implementation_target_url,attempted_at,data)
       VALUES ('s','native-retirement','r','issue',1,'{}')`),
       /CHECK/,
     );
@@ -844,19 +923,25 @@ describe('agent database', () => {
       ...source,
     };
     try {
-      shared.prepare('INSERT INTO instances (id, display_name, data) VALUES (?, ?, ?)').run(
-        identity.instanceId,
-        identity.displayName,
-        JSON.stringify({
-          version: identity.version,
-          retiredInstanceIds: identity.retiredInstanceIds,
-        }),
-      );
       shared
-        .prepare('INSERT INTO sidebar_placements (scope, name, section_id, data) VALUES (?,?,?,?)')
+        .prepare(
+          'INSERT INTO installation_identity (instance_id, display_name, data) VALUES (?, ?, ?)',
+        )
+        .run(
+          identity.instanceId,
+          identity.displayName,
+          JSON.stringify({
+            version: identity.version,
+            retiredInstanceIds: identity.retiredInstanceIds,
+          }),
+        );
+      shared
+        .prepare(
+          'INSERT INTO codex_sidebar_placements (scope, section_name, section_id, data) VALUES (?,?,?,?)',
+        )
         .run('sidebar', 'Sidebar', 'group', JSON.stringify({ version: 1, pending }));
       a.prepare(
-        `INSERT INTO pickup_enrollments
+        `INSERT INTO issue_pickup_enrollments
         (runtime, scope, enrollment_id, instance_id, timezone, started_at, data) VALUES (?,?,?,?,?,?,?)`,
       ).run(
         'openclaw',
@@ -882,11 +967,11 @@ describe('agent database', () => {
           ['native-retirement', retirement.digest, 'source', `json_set(data, '$.source', '')`],
         ] as const) {
           const get = () =>
-            a.prepare(`SELECT data AS payload FROM direct_entries WHERE id=?`).get(id)!.payload;
+            a.prepare(`SELECT data AS payload FROM direct_operations WHERE id=?`).get(id)!.payload;
           const original = get();
           assert(typeof original === 'string');
           const history = a.prepare('SELECT * FROM __drizzle_migrations').all();
-          a.prepare(`UPDATE direct_entries SET data=${damage} WHERE id=?`).run(id);
+          a.prepare(`UPDATE direct_operations SET data=${damage} WHERE id=?`).run(id);
           const damaged = get();
           const finding = await pair.agent.inspect();
           assert.equal(finding.status, 'blocked');
@@ -895,7 +980,7 @@ describe('agent database', () => {
           await assert.rejects(pair.agent.install(), diagnostic);
           assert.equal(get(), damaged);
           assert.deepEqual(a.prepare('SELECT * FROM __drizzle_migrations').all(), history);
-          a.prepare(`UPDATE direct_entries SET data=? WHERE id=?`).run(original, id);
+          a.prepare(`UPDATE direct_operations SET data=? WHERE id=?`).run(original, id);
         }
       };
       await checkDirectEntries();
@@ -937,8 +1022,8 @@ describe('agent database', () => {
       );
       assert.equal(
         a
-          .prepare('SELECT implementation_target FROM direct_entries WHERE id=?')
-          .get(implementation.id)?.implementation_target,
+          .prepare('SELECT implementation_target_url FROM direct_operations WHERE id=?')
+          .get(implementation.id)?.implementation_target_url,
         'new',
       );
       const [pickup] = (
@@ -1028,7 +1113,7 @@ describe('agent database', () => {
       shared
         .prepare(
           `INSERT INTO assignment_claims
-        (id,instance_id,first_pass,attempted,comment_id,winner_id,cleanup_pending,cleaned,data)
+        (claim_key,instance_id,first_pass_id,attempted,comment_database_id,winner_comment_database_id,cleanup_pending,is_cleaned,data)
         VALUES (?,?,?,?,?,?,?,?,?)`,
         )
         .run(

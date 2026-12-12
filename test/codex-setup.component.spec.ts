@@ -105,7 +105,7 @@ describe('agent/codex-setup', () => {
       using agent = new DatabaseSync(path);
       agent
         .prepare(
-          'INSERT INTO automation_state(scope,workspace,codex_home,agent_id,data) VALUES(?,?,?,?,?)',
+          'INSERT INTO automation_state(scope,workspace_dir,codex_home,agent_id,data) VALUES(?,?,?,?,?)',
         )
         .run(scope, workspace, deps.codexHome, 'emori', JSON.stringify({ version: 1, scope }));
     }
@@ -200,7 +200,7 @@ describe('agent/codex-setup', () => {
     const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
     try {
       db.prepare(
-        'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES(?,?,?,0,0)',
+        'INSERT INTO automation_registrations(scope,id,data,is_removed,position) VALUES(?,?,?,0,0)',
       ).run(scope, 'orphaned-job', '{}');
       const result = await inspectCodexSetup(pluginData, undefined, deps);
       assert.equal(result.automations.status, 'blocked');
@@ -217,7 +217,7 @@ describe('agent/codex-setup', () => {
     await installCodexSetup(pluginData, undefined, deps);
     const db = new DatabaseSync(join(codexStoragePaths(pluginData).agentRoot, 'emori.sqlite'));
     try {
-      db.prepare('INSERT INTO automation_threads(scope,id,phase,data) VALUES(?,?,?,?)').run(
+      db.prepare('INSERT INTO automation_threads(scope,thread_key,phase,data) VALUES(?,?,?,?)').run(
         'saved-scope',
         'saved-thread',
         'ready',

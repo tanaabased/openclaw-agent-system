@@ -678,7 +678,10 @@ try {
         .digest('hex'),
     );
     await run(cli, ['install', '--non-interactive', '--json'], options);
-    assert.deepEqual(savedLauncher(), beforeInstall);
+    assert.deepEqual(
+      database.prepare('SELECT launcher_path AS path, sha256 FROM codex_launchers').get(),
+      beforeInstall,
+    );
     assert.deepEqual(
       database
         .prepare('SELECT name FROM __drizzle_migrations ORDER BY id')
@@ -955,7 +958,10 @@ try {
       readOnly: true,
     });
     try {
-      assert.equal(shared.prepare('SELECT count(*) AS count FROM instances').get()?.count, 1);
+      assert.equal(
+        shared.prepare('SELECT count(*) AS count FROM installation_identity').get()?.count,
+        1,
+      );
       assert.equal(
         shared.prepare('SELECT count(*) AS count FROM assignment_claims').get()?.count,
         0,

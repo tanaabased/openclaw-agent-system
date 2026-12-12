@@ -203,8 +203,8 @@ describe('agent/retirement disposal', () => {
         await save();
       });
       using db = new DatabaseSync(join(root, 'agent-system-storage', 'receiver.sqlite'));
-      const saved = db.prepare('SELECT data FROM direct_entries WHERE id=?').get(unrelated.id)!;
-      const replace = db.prepare('UPDATE direct_entries SET data=? WHERE id=?');
+      const saved = db.prepare('SELECT data FROM direct_operations WHERE id=?').get(unrelated.id)!;
+      const replace = db.prepare('UPDATE direct_operations SET data=? WHERE id=?');
       replace.run('broken', unrelated.id);
       await store.checkpoint(
         async (entries, save) => {

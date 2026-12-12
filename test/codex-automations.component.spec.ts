@@ -1065,14 +1065,16 @@ describe('agent/codex-automations', () => {
         /automation-ownership-invalid/,
       );
       await assert.rejects(projection.confirmOwner(), /automation-ownership-invalid/);
-      const update = db.prepare('UPDATE automation_registrations SET data=? WHERE native_id=?');
+      const update = db.prepare('UPDATE automation_registrations SET data=? WHERE native_job_id=?');
       const sibling = db
-        .prepare('SELECT native_id, data FROM automation_registrations WHERE native_id != ?')
+        .prepare(
+          'SELECT native_job_id, data FROM automation_registrations WHERE native_job_id != ?',
+        )
         .get(active.nativeId)!;
-      assert.equal(update.run('broken', sibling.native_id!).changes, 1);
+      assert.equal(update.run('broken', sibling.native_job_id!).changes, 1);
       await assert.rejects(ownership(), /automation-ownership-invalid/);
       assert.deepEqual(await inspectCodexPickupActivation(pluginData, dependencies), active);
-      update.run(sibling.data!, sibling.native_id!);
+      update.run(sibling.data!, sibling.native_job_id!);
     }
     await checkCodexActivationIsolation(
       codexHome,
@@ -2160,7 +2162,7 @@ describe('agent/codex-automations', () => {
       const stale = await inspectCodexReviewActivation(pluginData, dependencies);
       using db = new DatabaseSync(join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite'));
       db.prepare(
-        "INSERT INTO automation_registrations(scope,id,position,data,removed) VALUES (?,'sibling',99,'broken',0)",
+        "INSERT INTO automation_registrations(scope,id,position,data,is_removed) VALUES (?,'sibling',99,'broken',0)",
       ).run(selected.scope);
       assert.equal(await activation.baseline('receiver'), cutoff);
       await assert.rejects(stale.baseline('receiver'), /automation-journal-busy/);

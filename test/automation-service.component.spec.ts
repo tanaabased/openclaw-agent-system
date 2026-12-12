@@ -2510,7 +2510,7 @@ describe('agent/automation-service', () => {
                 ),
               );
               db.prepare(
-                "INSERT INTO automation_threads(scope,id,phase,native_id,data) VALUES (?,?,'ready','peer','{}')",
+                "INSERT INTO automation_threads(scope,thread_key,phase,native_thread_id,data) VALUES (?,?,'ready','peer','{}')",
               ).run(store.scope, second.key);
             });
           return service.dependencies.request!(method, params);
@@ -2556,7 +2556,7 @@ describe('agent/automation-service', () => {
                 assert.equal(
                   db
                     .prepare(
-                      "UPDATE automation_threads SET native_id='replacement' WHERE scope=? AND id=?",
+                      "UPDATE automation_threads SET native_thread_id='replacement' WHERE scope=? AND thread_key=?",
                     )
                     .run(store.scope, other.key).changes,
                   1,

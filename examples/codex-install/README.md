@@ -184,7 +184,7 @@ node --input-type=module - "$plugin_data/instance/agent-system.sqlite" "$origina
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 const db = new DatabaseSync(process.argv[2], { readOnly: true });
-const row = db.prepare('SELECT display_name FROM instances WHERE id = ?').get(process.argv[3]);
+const row = db.prepare('SELECT display_name FROM installation_identity WHERE instance_id = ?').get(process.argv[3]);
 assert.equal(row.display_name, 'ci-laptop');
 db.close();
 NODE

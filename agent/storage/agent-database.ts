@@ -78,7 +78,7 @@ import { and, eq, gte, getTableColumns, inArray, sql } from 'drizzle-orm';
 import { omit } from 'lodash-es';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { drizzle } from 'drizzle-orm/node-sqlite';
-import { migrateSync } from 'drizzle-orm/sqlite-core';
+import { migrateSync, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import ensurePrivateStateDirectories, {
   assertPrivateDirectory,
@@ -176,7 +176,7 @@ function checkDirectEntries(client: DatabaseSync) {
       throw new AgentSystemLifecycleError(
         'agent-storage',
         group.kind + '-state-invalid',
-        `direct_entries (scope=${group.scope}, kind=${group.kind}, id=${rowId}) has invalid ${field}`,
+        `direct_operations (scope=${group.scope}, kind=${group.kind}, id=${rowId}) has invalid ${field}`,
       );
     }
     const schema =
@@ -537,6 +537,22 @@ function custodyInputs(records: DispatchEnvelope['records']) {
     ]),
   );
 }
+
+// Codex binding and schedule checks can run before Install migrates the database.
+function hasColumn(client: DatabaseSync, table: string, column: string) {
+  return !!client.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column);
+}
+
+const baselineLaunchers = sqliteTable('codex_launchers', {
+  id: text().notNull(),
+  path: text().notNull(),
+  sha256: text().notNull(),
+});
+
+function launcherTable(client: DatabaseSync) {
+  return hasColumn(client, 'codex_launchers', 'path') ? baselineLaunchers : codexLaunchers;
+}
+
 function reserveInstallationCheckout(
   client: DatabaseSync,
   path: string,
@@ -546,13 +562,13 @@ function reserveInstallationCheckout(
 ) {
   client
     .prepare(
-      'INSERT INTO installation.checkout_custody(path,agent,owner,kind) VALUES (?,?,?,?) ON CONFLICT(path) DO NOTHING',
+      'INSERT INTO installation.checkout_owners(checkout_path,agent_id,owner_key,operation_kind) VALUES (?,?,?,?) ON CONFLICT(checkout_path) DO NOTHING',
     )
     .run(path, agent, owner, kind);
   if (
     !client
       .prepare(
-        'SELECT 1 FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?',
+        'SELECT 1 FROM installation.checkout_owners WHERE checkout_path=? AND agent_id=? AND owner_key=? AND operation_kind=?',
       )
       .get(path, agent, owner, kind)
   )
@@ -568,7 +584,7 @@ function releaseInstallationCheckout(
 ) {
   client
     .prepare(
-      'DELETE FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?',
+      'DELETE FROM installation.checkout_owners WHERE checkout_path=? AND agent_id=? AND owner_key=? AND operation_kind=?',
     )
     .run(path, agent, owner, kind);
 }
@@ -613,7 +629,9 @@ function assertCheckoutCustody(
     if (saved?.kind === 'remove' && saved.owner !== owner)
       throw new Error('retirement-worktree-removal-pending');
     const shared = client
-      .prepare('SELECT agent,owner,kind FROM installation.checkout_custody WHERE path=?')
+      .prepare(
+        'SELECT agent_id AS agent,owner_key AS owner,operation_kind AS kind FROM installation.checkout_owners WHERE checkout_path=?',
+      )
       .get(path);
     if (shared?.kind === 'prepare' && shared.agent !== agent)
       throw new Error('retirement-worktree-acquisition-pending');
@@ -647,7 +665,7 @@ function releaseSettledDestinations(
     if (!receipt.publicationAttempt || state.retirementEffects?.some((v) => v.id === receipt.id))
       continue;
     client
-      .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+      .prepare('DELETE FROM publication_claims WHERE owner_key=? AND attempt_id=?')
       .run(JSON.stringify([agentId, 'retired', receipt.id]), receipt.publicationAttempt);
   }
 }
@@ -978,7 +996,7 @@ class SqliteAgentStore extends SqliteDatabase {
           if (
             !db.$client
               .prepare(
-                "INSERT INTO installation.checkout_custody(path,agent,owner,kind) VALUES (?,?,?,'prepare') ON CONFLICT(path) DO NOTHING",
+                "INSERT INTO installation.checkout_owners(checkout_path,agent_id,owner_key,operation_kind) VALUES (?,?,?,'prepare') ON CONFLICT(checkout_path) DO NOTHING",
               )
               .run(path, this.agentId, owner).changes
           )
@@ -1000,7 +1018,7 @@ class SqliteAgentStore extends SqliteDatabase {
             .run();
           db.$client
             .prepare(
-              'DELETE FROM installation.checkout_custody WHERE path=? AND agent=? AND owner=? AND kind=?',
+              'DELETE FROM installation.checkout_owners WHERE checkout_path=? AND agent_id=? AND owner_key=? AND operation_kind=?',
             )
             .run(path, this.agentId, owner, kind);
         },
@@ -1163,12 +1181,15 @@ class SqliteAgentStore extends SqliteDatabase {
       const client = db.$client;
       client.exec('BEGIN');
       const plan = this.migrationPlan(client);
+      const workspace = hasColumn(client, 'automation_state', 'workspace')
+        ? 'workspace'
+        : 'workspace_dir';
       const owner =
         plan.kind !== 'fresh' &&
         client
           .prepare(
             'SELECT 1 FROM automation_state WHERE ' +
-              'agent_id IS NOT NULL OR codex_home IS NOT NULL OR workspace IS NOT NULL LIMIT 1',
+              `agent_id IS NOT NULL OR codex_home IS NOT NULL OR ${workspace} IS NOT NULL LIMIT 1`,
           )
           .get();
       if (owner)
@@ -1466,11 +1487,11 @@ class SqliteAgentStore extends SqliteDatabase {
           for (const { action, publisher, target } of publications) {
             if (action === 'release') {
               tx.run(
-                sql`DELETE FROM installation.reply_publications WHERE publisher = ${publisher} AND target = ${target}`,
+                sql`DELETE FROM installation.reply_publication_claims WHERE publisher_node_id = ${publisher} AND target_key = ${target}`,
               );
             } else {
               const inserted =
-                tx.run(sql`INSERT INTO installation.reply_publications (publisher, target)
+                tx.run(sql`INSERT INTO installation.reply_publication_claims (publisher_node_id, target_key)
                 VALUES (${publisher}, ${target}) ON CONFLICT DO NOTHING`);
               if (action === 'reserve' && !inserted.changes)
                 throw Object.assign(new Error(replyPublicationReserved), {
@@ -1572,7 +1593,9 @@ class SqliteAgentStore extends SqliteDatabase {
                 .get(receipt, d.publicationAttempt!);
             if (pending)
               db.$client
-                .prepare('UPDATE publication_destinations SET owner=? WHERE owner=? AND attempt=?')
+                .prepare(
+                  'UPDATE publication_claims SET owner_key=? WHERE owner_key=? AND attempt_id=?',
+                )
                 .run(
                   JSON.stringify([this.agentId, 'retired', receipt]),
                   owner,
@@ -1580,7 +1603,7 @@ class SqliteAgentStore extends SqliteDatabase {
                 );
             else
               db.$client
-                .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+                .prepare('DELETE FROM publication_claims WHERE owner_key=? AND attempt_id=?')
                 .run(owner, d.publicationAttempt!);
           }
           tx.delete(directEntries).where(key).run();
@@ -1658,7 +1681,7 @@ class SqliteAgentStore extends SqliteDatabase {
               const client = db.$client;
               if (delivery.reconciled) {
                 client
-                  .prepare('DELETE FROM publication_destinations WHERE owner=? AND attempt=?')
+                  .prepare('DELETE FROM publication_claims WHERE owner_key=? AND attempt_id=?')
                   .run(owner, attempt);
               } else {
                 const keys: string[] = [];
@@ -1679,13 +1702,13 @@ class SqliteAgentStore extends SqliteDatabase {
                   keys.push(JSON.stringify(['edit', delivery.pullRequest.pullRequestNodeId]));
                 for (const row of client
                   .prepare(
-                    'SELECT destination FROM publication_destinations WHERE owner=? AND attempt=?',
+                    'SELECT destination_key AS destination FROM publication_claims WHERE owner_key=? AND attempt_id=?',
                   )
                   .all(owner, attempt)) {
                   if (!keys.includes(String(row.destination)))
                     client
                       .prepare(
-                        'DELETE FROM publication_destinations WHERE destination=? AND owner=? AND attempt=?',
+                        'DELETE FROM publication_claims WHERE destination_key=? AND owner_key=? AND attempt_id=?',
                       )
                       .run(String(row.destination), owner, attempt);
                 }
@@ -1695,11 +1718,11 @@ class SqliteAgentStore extends SqliteDatabase {
                   const legacy = client
                     .prepare(
                       `
-                    SELECT 1 FROM direct_entries
+                    SELECT 1 FROM direct_operations
                     WHERE kind='implementation' AND NOT(scope=? AND id=?)
                       AND data->>'$.delivery.publicationAttempt' IS NULL
                       AND ((data->>'$.delivery.creationAttempted'=1 AND data->>'$.delivery.pullRequest' IS NULL
-                        AND json_array('create',repository_id,data->>'$.delivery.binding.branch',data->>'$.delivery.binding.base')=?)
+                        AND json_array('create',repository_node_id,data->>'$.delivery.binding.branch',data->>'$.delivery.binding.base')=?)
                       OR (data->>'$.delivery.contentUpdate' IS NOT NULL AND coalesce(data->>'$.delivery.contentUpdateAttempted',1)=1
                         AND json_array('edit',data->>'$.delivery.pullRequest.pullRequestNodeId')=?))
                     UNION ALL
@@ -1716,13 +1739,13 @@ class SqliteAgentStore extends SqliteDatabase {
                   if (legacy) throw new Error('delivery-destination-in-use');
                   client
                     .prepare(
-                      'INSERT INTO publication_destinations(destination,owner,attempt) VALUES (?,?,?) ON CONFLICT(destination) DO NOTHING',
+                      'INSERT INTO publication_claims(destination_key,owner_key,attempt_id) VALUES (?,?,?) ON CONFLICT(destination_key) DO NOTHING',
                     )
                     .run(destination, owner, attempt);
                   if (
                     !client
                       .prepare(
-                        'SELECT 1 FROM publication_destinations WHERE destination=? AND owner=? AND attempt=?',
+                        'SELECT 1 FROM publication_claims WHERE destination_key=? AND owner_key=? AND attempt_id=?',
                       )
                       .get(destination, owner, attempt)
                   )
@@ -2518,10 +2541,11 @@ class SqliteInstallationStore extends SqliteDatabase {
             )
             .get();
           if (!exists) return;
+          const table = launcherTable(db.$client);
           return tx
-            .select({ path: codexLaunchers.path, sha256: codexLaunchers.sha256 })
-            .from(codexLaunchers)
-            .where(eq(codexLaunchers.id, 'launcher'))
+            .select({ path: table.path, sha256: table.sha256 })
+            .from(table)
+            .where(eq(table.id, 'launcher'))
             .get();
         }),
       );
@@ -2543,9 +2567,10 @@ class SqliteInstallationStore extends SqliteDatabase {
           this.migrationPlan(db.$client, migrations);
           // Binding can precede Install. Prepare only this table, without advancing migration history.
           db.$client.exec(ddl);
-          tx.insert(codexLaunchers)
+          const table = launcherTable(db.$client);
+          tx.insert(table)
             .values({ id: 'launcher', ...record })
-            .onConflictDoUpdate({ target: codexLaunchers.id, set: record })
+            .onConflictDoUpdate({ target: table.id, set: record })
             .run();
         },
         { behavior: 'immediate' },
@@ -2692,13 +2717,13 @@ class SqliteInstallationStore extends SqliteDatabase {
           const aggregate = db.$client
             .prepare(
               `SELECT coalesce(sum(
-            octet_length(json_quote(id)) + 2 +
+            octet_length(json_quote(claim_key)) + 2 +
             octet_length(json_patch(data, json_object(
-              'instanceId', instance_id, 'firstPass', first_pass,
+              'instanceId', instance_id, 'firstPass', first_pass_id,
               'attempted', json(iif(attempted,'true','false')),
-              'commentId', comment_id, 'winnerId', winner_id,
+              'commentId', comment_database_id, 'winnerId', winner_comment_database_id,
               'cleanupPending', json(case cleanup_pending when 1 then 'true' when 0 then 'false' end),
-              'cleaned', json(case cleaned when 1 then 'true' when 0 then 'false' end)
+              'cleaned', json(case is_cleaned when 1 then 'true' when 0 then 'false' end)
             )))
           ),0) as bytes FROM assignment_claims`,
             )

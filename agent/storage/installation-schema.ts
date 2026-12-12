@@ -16,9 +16,9 @@ import type { SidebarState } from '../codex-sidebar-journal.ts';
 import type { GoogleActivationReceipt } from '../../tools/google/store.ts';
 
 export const instances = sqliteTable(
-  'instances',
+  'installation_identity',
   {
-    id: text().notNull(),
+    id: text('instance_id').notNull(),
     displayName: text('display_name').notNull(),
     data: text({ mode: 'json' })
       .$type<Omit<AssignmentClaimState, 'claims' | 'instanceId' | 'displayName'>>()
@@ -26,20 +26,20 @@ export const instances = sqliteTable(
   },
   (table) => [
     primaryKey({ columns: [table.id] }),
-    uniqueIndex('uq_instances_singleton').on(sql`(1)`),
+    uniqueIndex('uq_installation_identity_singleton').on(sql`(1)`),
   ],
 );
 export const assignmentClaims = sqliteTable(
   'assignment_claims',
   {
-    id: text().notNull(),
+    id: text('claim_key').notNull(),
     instanceId: text('instance_id').notNull(),
-    firstPass: text('first_pass').notNull(),
+    firstPass: text('first_pass_id').notNull(),
     attempted: integer({ mode: 'boolean' }).notNull(),
-    commentId: integer('comment_id'),
-    winnerId: integer('winner_id'),
+    commentId: integer('comment_database_id'),
+    winnerId: integer('winner_comment_database_id'),
     cleanupPending: integer('cleanup_pending', { mode: 'boolean' }),
-    cleaned: integer({ mode: 'boolean' }),
+    cleaned: integer('is_cleaned', { mode: 'boolean' }),
     data: text({ mode: 'json' })
       .$type<
         Pick<
@@ -57,10 +57,10 @@ export const assignmentClaims = sqliteTable(
   (table) => [primaryKey({ columns: [table.id] })],
 );
 export const sidebarPlacements = sqliteTable(
-  'sidebar_placements',
+  'codex_sidebar_placements',
   {
     scope: text().notNull(),
-    name: text().notNull(),
+    name: text('section_name').notNull(),
     sectionId: text('section_id'),
     data: text({ mode: 'json' }).$type<Omit<SidebarState, 'sectionId' | 'name'>>().notNull(),
   },
@@ -69,10 +69,10 @@ export const sidebarPlacements = sqliteTable(
 export const managedRepositories = sqliteTable(
   'managed_repositories',
   {
-    root: text().notNull(),
-    id: text().notNull(),
-    source: text().notNull(),
-    path: text().notNull(),
+    root: text('repository_root').notNull(),
+    id: text('repository_id').notNull(),
+    source: text('remote_source').notNull(),
+    path: text('repository_path').notNull(),
     temporaryPath: text('temporary_path'),
   },
   (t) => [primaryKey({ columns: [t.root, t.id] })],
@@ -80,16 +80,16 @@ export const managedRepositories = sqliteTable(
 
 // A checkout path can be shared by several agents in one installation.
 export const checkoutCustody = sqliteTable(
-  'checkout_custody',
+  'checkout_owners',
   {
-    path: text().notNull(),
-    agent: text().notNull(),
-    owner: text().notNull(),
-    kind: text().notNull(),
+    path: text('checkout_path').notNull(),
+    agent: text('agent_id').notNull(),
+    owner: text('owner_key').notNull(),
+    kind: text('operation_kind').notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.path] }),
-    check('ck_checkout_custody_kind', sql`${t.kind} in ('prepare','remove')`),
+    check('ck_checkout_owners_kind', sql`${t.kind} in ('prepare','remove')`),
   ],
 );
 
@@ -97,7 +97,7 @@ export const codexLaunchers = sqliteTable(
   'codex_launchers',
   {
     id: text().notNull(),
-    path: text().notNull(),
+    path: text('launcher_path').notNull(),
     sha256: text().notNull(),
   },
   (t) => [primaryKey({ columns: [t.id] })],
@@ -105,10 +105,10 @@ export const codexLaunchers = sqliteTable(
 
 // One logical GitHub comment for this publishing account, across all local agents.
 export const replyPublications = sqliteTable(
-  'reply_publications',
+  'reply_publication_claims',
   {
-    publisher: text().notNull(),
-    target: text().notNull(),
+    publisher: text('publisher_node_id').notNull(),
+    target: text('target_key').notNull(),
   },
   (table) => [primaryKey({ columns: [table.publisher, table.target] })],
 );
@@ -117,8 +117,8 @@ export const replyPublications = sqliteTable(
 export const googleActivations = sqliteTable(
   'google_activations',
   {
-    home: text().notNull(),
-    value: text({ mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
+    home: text('gog_home').notNull(),
+    value: text('receipt', { mode: 'json' }).$type<GoogleActivationReceipt>().notNull(),
   },
   (t) => [primaryKey({ columns: [t.home] })],
 );
