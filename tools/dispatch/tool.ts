@@ -1,6 +1,7 @@
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 import { Value } from 'typebox/value';
 import { withDispatchInvocation } from '../../agent/tasks/dispatch/dispatch-snapshot-conflict.ts';
+import { storageMigrationFailureCode } from '../../agent/storage/storage-lifecycle.ts';
 import workflowNotice from '../../agent/workflow-notice.ts';
 import contextMaterialTransport from '../../agent/tasks/context/context-material-transport.ts';
 import { dispatchFailurePhase } from '../../agent/tasks/dispatch/dispatch-retry.ts';
@@ -352,6 +353,24 @@ export default function createDispatchTool(input: {
                     },
                   ),
               ).catch((error: unknown) => {
+                const migration = storageMigrationFailureCode(error);
+                if (migration && params.action === 'review' && params.operation === 'scan') {
+                  const notice = workflowNotice({
+                    event: 'failure',
+                    scan: 'Review requests',
+                    changed: true,
+                    code: migration,
+                  });
+                  return {
+                    status: 'failed' as const,
+                    code: migration,
+                    ...workflowFailureScope('openclaw', 'dispatch', params),
+                    notice,
+                    presentation: notice.message,
+                    presentationInstructions:
+                      'Show this update card once, unchanged. Stop this scan until the database is updated.',
+                  };
+                }
                 const failure = {
                   ...workflowFailure(error, openClawDispatchFailureCode(error), 'dispatch'),
                   code: openClawDispatchFailureCode(error),

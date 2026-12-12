@@ -3,6 +3,7 @@ import { nativeInputEvent } from '../agent/openclaw-session-input.ts';
 import AutomationLifecycleAuthority from '../agent/automations/automation-lifecycle-authority.ts';
 import registerAutomationLifecycleHooks from '../core/automation-lifecycle-hook.ts';
 import registerAgentSystemHooks from '../core/register-hooks.ts';
+import { AgentSystemLifecycleError } from '../core/lifecycle-registry.ts';
 import assert from 'node:assert/strict';
 import { ContextMaterialError } from '../agent/tasks/implementation/implementation-material.ts';
 
@@ -490,6 +491,24 @@ describe('tools/dispatch/tool', () => {
         failureDiagnostic: { step: 'dispatch', category: 'error' },
       });
       assert.ok(!JSON.stringify(result).includes('private fixture'));
+    }
+  });
+
+  it('should preserve pending database updates in the fresh review scan presentation', async () => {
+    for (const component of ['agent-storage', 'agent-system-storage']) {
+      const f = fixture();
+      const code = component + '-migrations-pending';
+      f.adapter.service.runModel = async () => {
+        throw new AgentSystemLifecycleError(component, code, 'private database path');
+      };
+      const call = { ...event, params: { action: 'review', operation: 'scan' } };
+      await f.hook(call, coordinator);
+      const result = await f.build().execute(call.toolCallId, call.params);
+      const details = result.details as { code: string; presentation: string };
+      assert.equal(details.code, code);
+      assert.match(details.presentation, /✨ UPDATE REQUIRED[\s\S]*Review requests/);
+      assert.match(details.presentation, /Run Agent System Install/);
+      assert.doesNotMatch(JSON.stringify(result), /private database path|SCAN BLOCKED/);
     }
   });
 

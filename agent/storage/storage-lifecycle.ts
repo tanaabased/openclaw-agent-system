@@ -42,6 +42,12 @@ export function storageMigrationNotice(code?: string) {
   return /^(agent-storage|agent-system-storage)-migrations-pending$/u.test(code ?? '');
 }
 
+export function storageMigrationFailureCode(error: unknown) {
+  return error instanceof AgentSystemLifecycleError && storageMigrationNotice(error.code)
+    ? error.code
+    : undefined;
+}
+
 export interface StorageSchema {
   inspect(migrationOnly?: boolean): Promise<AgentSystemLifecycleFinding>;
   install(): Promise<AgentSystemLifecycleOutcome>;
