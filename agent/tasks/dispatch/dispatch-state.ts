@@ -785,7 +785,9 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await assertCurrent?.();
     await this.contract.persistence.registerOccurrence(before, occurrence);
   }
-  async readOwnerSnapshot(selector: { threadId: string; pending?: boolean } | { id: string }) {
+  async readOwnerSnapshot(
+    selector: { threadId: string; pending?: boolean } | { id: string } | { reviews: true },
+  ) {
     await this.assertManagement();
     const { agentStorage, storageScope } = this.contract.persistence;
     const state: unknown = (await agentStorage.readOwnerSnapshot(storageScope, selector)) ?? {

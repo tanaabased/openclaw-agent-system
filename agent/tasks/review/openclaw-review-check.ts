@@ -37,7 +37,9 @@ export default async function openClawReviewCheck(
     assertNotificationManagement(scope, current.store.agentStorage),
   );
   const journal = current.dispatch(deps.root);
-  const state = await budget.read('review-journal', () => journal.read());
+  const state = await budget.read('review-journal', () =>
+    journal.readOwnerSnapshot({ reviews: true }),
+  );
   const records = state.records.filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy);
   const pending = new Map<string, ReviewAdmission>(
     records.map((r) => [r.issueKey, r.reviewAdmission!]),

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import type {
   OpenClawPluginApi,
@@ -281,8 +283,20 @@ describe('openclaw independent review', () => {
 
     ciPR.state = 'closed';
     ciReads.length = 0;
+    using db = new DatabaseSync(join(f.root, 'storage', f.manifest.agent.id + '.sqlite'));
+    db.exec(
+      "INSERT INTO dispatch_records(scope,id,position,intake_id,data) SELECT scope,'unrelated',999,'assignment','broken' FROM dispatch_records LIMIT 1",
+    );
+    assert.equal(db.prepare('SELECT changes() AS n').get()!.n, 1);
     assert.equal((await openClawReviewCheck(deps, f.manifest, f.root)).changed, true);
     assert.deepEqual(ciReads, [], 'closure wakes the coordinator without a ci read');
+    db.prepare(
+      "UPDATE dispatch_records SET data=json_set(data,'$.reviewAdmission.id','invalid') WHERE id=?",
+    ).run(existing.id);
+    await assert.rejects(
+      openClawReviewCheck(deps, f.manifest, f.root),
+      /dispatch-task-record-invalid/,
+    );
   });
 
   for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first'])

@@ -1985,7 +1985,7 @@ class SqliteAgentStore extends SqliteDatabase {
 
   readOwnerSnapshot(
     scope: string,
-    selector: { threadId: string; pending?: boolean } | { id: string },
+    selector: { threadId: string; pending?: boolean } | { id: string } | { reviews: true },
   ) {
     return this.use(true, (db) =>
       db.transaction((tx) => {
@@ -2009,7 +2009,9 @@ class SqliteAgentStore extends SqliteDatabase {
         let rows = select(
           'id' in selector
             ? eq(dispatchRecords.id, selector.id)
-            : eq(dispatchRecords.threadId, selector.threadId),
+            : 'reviews' in selector
+              ? sql`case when ${dispatchRecords.intakeId} is null then json_type(${dispatchRecords.data},'$.reviewAdmission') is not null else 0 end`
+              : eq(dispatchRecords.threadId, selector.threadId),
         );
         if (
           'threadId' in selector &&
