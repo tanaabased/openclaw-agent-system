@@ -45,7 +45,13 @@ export interface ClaimClient {
   verify(source: ClaimSource): Promise<void>;
   list(source: ClaimSource): Promise<GitHubCanonicalIssueComment[]>;
   create(source: ClaimSource, body: string): Promise<number>;
-  update(source: ClaimSource, commentId: number, previousBody: string, body: string): Promise<void>;
+  update(
+    source: ClaimSource,
+    commentId: number,
+    previousBody: string,
+    body: string,
+    beforePatch: () => Promise<void>,
+  ): Promise<void>;
   remove(source: ClaimSource, commentId: number, previousBody: string): Promise<void>;
 }
 
@@ -380,10 +386,11 @@ export async function acceptAssignmentClaim(input: {
     if (current.body !== body) {
       // Only the worker which commits this transition may issue the edit.
       if (record.acceptanceEditPending) throw new Error('claim-acceptance-unconfirmed');
-      await input.assertReserved?.();
-      record.acceptanceEditPending = true;
-      await save();
-      await input.client.update(input.source, current.databaseId, current.body, body);
+      await input.client.update(input.source, current.databaseId, current.body, body, async () => {
+        await input.assertReserved?.();
+        record.acceptanceEditPending = true;
+        await save();
+      });
     }
     if (record.acceptanceEditPending) {
       delete record.acceptanceEditPending;

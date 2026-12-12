@@ -262,14 +262,6 @@ export default async function openClawReview(
         },
       );
     };
-    // A previous edit may have landed even if retirement now excludes its review from routing.
-    if (coordinator && !input.target && input.operation === 'next') {
-      const pending = state.records.find((entry) => entry.claimAcceptancePending);
-      if (pending) {
-        await finishAcceptance(pending);
-        return { status: 'reconciled', target: reviewTarget(pending) };
-      }
-    }
     const binding = {
       scope: journal.scope,
       workspaceDir: current.workspace,
@@ -677,6 +669,26 @@ export default async function openClawReview(
     )
       throw new Error('review-coordinator-required');
     const obstacles: ReviewObstacle[] = [];
+    // A previous edit may have landed even if retirement now excludes its review from routing.
+    if (coordinator && !target && input.operation === 'next') {
+      for (const pending of state.records) {
+        if (!pending.claimAcceptancePending) continue;
+        try {
+          await finishAcceptance(pending);
+          return { status: 'reconciled', target: reviewTarget(pending) };
+        } catch (error) {
+          signal.throwIfAborted();
+          recordReviewRead(
+            obstacles,
+            deferred,
+            error,
+            'review-claim-acceptance-failed',
+            undefined,
+            reviewTarget(pending),
+          );
+        }
+      }
+    }
     const waiting: ReviewNoticeItem[] = [];
     const observationBudget =
       !target && coordinator
@@ -712,6 +724,7 @@ export default async function openClawReview(
     const perAdmission = observationBudget?.itemAllowance(candidates.length) ?? 0;
     for (const record of ordered) {
       attempted++;
+      if (!target && record.claimAcceptancePending) continue;
       const slice = observationBudget?.fork(perAdmission);
       try {
         const admission = record.reviewAdmission!;

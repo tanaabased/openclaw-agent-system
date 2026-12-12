@@ -613,7 +613,8 @@ export default function openclawDispatchFixture(options: { discover?: boolean } 
         });
         return 1;
       },
-      async update(_source, id, previous, body) {
+      async update(_source, id, previous, body, beforePatch) {
+        await beforePatch();
         assert.equal((await record()).sessionCreation?.verified, true);
         assert.equal(comments[0]!.databaseId, id);
         assert.equal(comments[0]!.body, previous);

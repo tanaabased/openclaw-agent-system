@@ -216,6 +216,29 @@ describe('openclaw independent review', () => {
       'reuse the fresh settled scan for routing',
     );
 
+    await journal.transaction(async (state, save) => {
+      const pending = state.records.find((r) => r.id === existing.id)!;
+      pending.claimId = 1;
+      pending.claimAcceptancePending = {
+        commentId: 1,
+        sessionId: pending.sessionCreation!.sessionId!,
+      };
+      await save();
+    });
+    const peer = await call('next');
+    assert.equal(peer.status, 'routing-required');
+    assert.equal(
+      'target' in peer && peer.target,
+      `https://github.com/owner/repo/pull/${ciPR.number}`,
+    );
+    assert.ok((await f.record(reviewer)).claimAcceptancePending);
+    await journal.transaction(async (state, save) => {
+      const pending = state.records.find((r) => r.id === existing.id)!;
+      delete pending.claimId;
+      delete pending.claimAcceptancePending;
+      await save();
+    });
+
     const nextHead = '7'.repeat(40);
     ciPR.pullRequest.headSha = nextHead;
     secondRunning = true;

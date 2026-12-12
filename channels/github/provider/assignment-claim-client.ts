@@ -111,8 +111,15 @@ export default class GitHubAssignmentClaimClient implements ClaimClient {
     return `${githubRepositoryEndpoint(source.owner, source.repository)}/issues/comments/${commentId}`;
   }
 
-  async update(source: ClaimSource, commentId: number, previousBody: string, body: string) {
+  async update(
+    source: ClaimSource,
+    commentId: number,
+    previousBody: string,
+    body: string,
+    beforePatch: () => Promise<void>,
+  ) {
     const endpoint = await this.#current(source, commentId, previousBody);
+    await beforePatch();
     await this.#api.request(
       ['--method', 'PATCH', endpoint, '--input', '-'],
       'claim update',

@@ -17,6 +17,8 @@ import {
   type ClaimSource,
 } from '../agent/tasks/dispatch/assignment-claim.ts';
 import type AssignmentClaimStore from '../agent/tasks/dispatch/assignment-claim-store.ts';
+import GitHubAssignmentClaimClient from '../channels/github/provider/assignment-claim-client.ts';
+import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
 import { claimBody, parseAssignmentClaim } from '../channels/github/provider/assignment-claim.ts';
 import type { GitHubCanonicalIssueComment } from '../channels/github/provider/comment-admission.ts';
 
@@ -92,7 +94,8 @@ describe('agent/assignment-claim', () => {
         if (responseLost) throw new Error('lost-response');
         return id;
       },
-      async update(_source, id, previous, body) {
+      async update(_source, id, previous, body, beforePatch) {
+        await beforePatch();
         const comment = comments.find((entry) => entry.databaseId === id)!;
         assert.equal(comment.body, previous);
         comment.body = body;
@@ -634,6 +637,48 @@ describe('agent/assignment-claim', () => {
     assert.throws(() => stores[0]!.rename('bad<!--name'), /instance-name-invalid/u);
   });
 
+  it('retries a failed comment read but never repeats an uncertain acceptance patch', async () => {
+    await pass(0, 'first');
+    await pass(0, 'second');
+    let failRead = true;
+    let patches = 0;
+    const github = new GitHubAssignmentClaimClient(
+      new GitHubWorkEventClient({
+        identity: { login: 'receiver', nodeId: source.receivingNodeId },
+        async execute(argv) {
+          if (argv.includes('PATCH')) {
+            patches++;
+            throw new Error('patch reply lost');
+          }
+          if (failRead) throw new Error('comment unavailable');
+          return {
+            exitCode: 0,
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+            stdout:
+              'HTTP/2 200\n\n' +
+              JSON.stringify({
+                ...comments[0],
+                bodyLength: comments[0]!.body.length,
+                issueUrl: 'https://api.github.com/repos/owner/repo/issues/1',
+              }),
+          };
+        },
+      }),
+    );
+    github.verify = client.verify;
+    github.list = client.list;
+    const accept = () =>
+      acceptAssignmentClaim({ store: stores[0]!, client: github, source, nativeReceipt: 'chat' });
+    await assert.rejects(accept(), /issue comment/);
+    assert.equal(patches, 0);
+    failRead = false;
+    await assert.rejects(accept(), /claim update/);
+    await assert.rejects(accept(), /claim-acceptance-unconfirmed/);
+    assert.equal(patches, 1);
+  });
+
   it('allows another claim while an acceptance edit is pending but fences its chat and identity', async () => {
     await pass(0, 'first');
     await pass(0, 'second');
@@ -641,7 +686,8 @@ describe('agent/assignment-claim', () => {
     const identity = await peer.identity();
     const update = client.update.bind(client);
     let edits = 0;
-    client.update = async (...args) => {
+    client.update = async (target, id, previous, body, beforePatch) => {
+      await beforePatch();
       edits++;
       await assert.rejects(
         acceptAssignmentClaim({
@@ -665,7 +711,7 @@ describe('agent/assignment-claim', () => {
       const other = { ...source, issueNodeId: 'other', assignmentEventId: 'another-event' };
       await claimManualAssignment({ store: peer, client, source: other, requestId: 'independent' });
       assert.ok((await peer.read())!.claims[assignmentClaimKey(other)]?.commentId);
-      await update(...args);
+      await update(target, id, previous, body, async () => {});
     };
     await acceptAssignmentClaim({ store: stores[0]!, client, source, nativeReceipt: 'same-chat' });
     assert.equal(edits, 1);
