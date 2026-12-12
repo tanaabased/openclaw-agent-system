@@ -11,7 +11,6 @@ env:
 
 jobs:
   lint:
-    if: github.event.pull_request.number != 919
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code

@@ -23,11 +23,11 @@ jobs:
       fail-fast: false
       matrix:
         example:
-          # - openclaw-automation-prompt
-          # - openclaw-automation-command
+          - openclaw-automation-prompt
+          - openclaw-automation-command
           - openclaw-automation-command-chat
-          # - openclaw-automation-recovery
-          # - codex-automations
+          - openclaw-automation-recovery
+          - codex-automations
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
