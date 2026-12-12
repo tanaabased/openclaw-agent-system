@@ -205,7 +205,10 @@ export default class OpenClawDispatchContext {
     await assertNotificationManagement(current.store.location.scope, current.store.agentStorage);
     const journal = current.dispatch(this.dependencies.root);
     const tasks = taskId ? await journal.readOwnerSnapshot({ id: taskId }) : await journal.read();
-    const admitted = managedIssueState(await current.store.read(), tasks.records);
+    const ids = taskId
+      ? tasks.records.flatMap((record) => (record.intakeId ? [record.intakeId] : []))
+      : undefined;
+    const admitted = managedIssueState(await current.store.read(ids), tasks.records);
     if (!admitted) throw new Error('dispatch-intake-activation-required');
     const selected = current.selected ?? retainedIntakePolicy(manifest, admitted, 'openclaw');
     return {

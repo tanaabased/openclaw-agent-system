@@ -260,12 +260,10 @@ export default class IntakeRecordStore {
   async admissions(owners: readonly { intakeId?: string }[]) {
     const ids = [...new Set(owners.flatMap((owner) => (owner.intakeId ? [owner.intakeId] : [])))];
     if (!ids.length) return [];
-    return (
-      this.validate(await this.agentStorage.readIntake(this.location.scope, ids))?.records ?? []
-    );
+    return (await this.read(ids))?.records ?? [];
   }
-  async read(): Promise<IntakeState | undefined> {
-    return this.validate(await this.agentStorage.readIntake(this.location.scope));
+  async read(ids?: string[]): Promise<IntakeState | undefined> {
+    return this.validate(await this.agentStorage.readIntake(this.location.scope, ids));
   }
   private validate(value: unknown): IntakeState | undefined {
     if (value === undefined) return;
