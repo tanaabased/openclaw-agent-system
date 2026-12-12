@@ -49,6 +49,8 @@ openclaw config set plugins.entries.codex.config.codexDynamicToolsLoading direct
 openclaw config set plugins.entries.codex.config.appServer.command "$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat/codex-hook-trace.mjs"
 openclaw config set plugins.entries.codex.config.appServer.args '["-c","openai_base_url=\"http://127.0.0.1:4010/v1\"","app-server","--listen","stdio://"]' --strict-json
 openclaw config set plugins.entries.agent-system.hooks.allowConversationAccess true --strict-json
+# Publish the Codex model before boot so a model reload cannot race the reporting chat's effort patch.
+openclaw config set agents.entries.command-chat-codex-tanaabot "$(jq -nc --arg workspace "$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat/codex" '{workspace:$workspace,name:"Command Chat Codex Tanaabot",identity:{name:"Command Chat Codex Tanaabot"},model:{primary:"openai/gpt-5.5"},models:{"openai/gpt-5.5":{agentRuntime:{id:"codex"}}},thinkingDefault:"medium"}')" --strict-json
 OPENCLAW_LOG_LEVEL=debug openclaw-gateway start
 for runtime in openclaw codex; do
   workspace="$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat"

@@ -37,7 +37,12 @@ openclaw config get agents.entries.memory-embeddings.memory.search --json | jq -
 if grep -Fq synthetic-memory-credential "$OPENCLAW_CONFIG_PATH"; then exit 1; fi
 
 # should retrieve through the gateway after resolving the installed embedding credential
-openclaw memory index --agent memory-embeddings
+if ! openclaw memory index --agent memory-embeddings; then
+  # Distinguish installed helper resolution from host integration without logging values.
+  plugin_dir=$(openclaw plugins inspect agent-system --json | jq -er '.plugin.rootDir')
+  node "$GITHUB_WORKSPACE/examples/openclaw-memory-embeddings/check-provider.mjs" "$plugin_dir"
+  exit 1
+fi
 openclaw-gateway start
 openclaw-fixture-gateway memory.search --params '{"agentId":"memory-embeddings","query":"cobalt astrolabes","maxResults":5}' --json | jq -e '.agentId == "memory-embeddings" and .provider == "openai" and any(.results[]; .path == "memory/observatory.md")'
 
