@@ -3,11 +3,12 @@ import feedbackDiscoveryOwner from './tasks/feedback/feedback-discovery-owner.ts
 /** Apply a scan only to its original owner in the same reset generation. */
 export default async function discoveryCheckpoint<R extends { id: string; feedback?: unknown }>(
   store: {
-    checkpoint<T>(
+    checkpointFeedback(
+      id: string,
       generation: string | undefined,
-      change: (state: { records: R[] }) => T,
+      change: (record: R | undefined) => void,
       signal?: AbortSignal,
-    ): Promise<T>;
+    ): Promise<void>;
   },
   scan: {
     id: string;
@@ -19,10 +20,10 @@ export default async function discoveryCheckpoint<R extends { id: string; feedba
   signal?: AbortSignal,
 ) {
   await assertCurrent?.();
-  await store.checkpoint(
+  await store.checkpointFeedback(
+    scan.id,
     scan.resetGeneration,
-    (state) => {
-      const record = state.records.find((entry) => entry.id === scan.id);
+    (record) => {
       if (!record || feedbackDiscoveryOwner(record) !== scan.before)
         throw new Error('discovery-checkpoint-changed');
       record.feedback = structuredClone(scan.feedback);

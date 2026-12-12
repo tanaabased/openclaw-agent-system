@@ -94,7 +94,8 @@ export async function reconcileStoredRetirementEffects<R extends SharedDispatchR
   providers: Omit<Parameters<typeof reconcileRetirementEffects>[0], 'effects' | 'save'>,
   signal: AbortSignal,
 ) {
-  const snapshot = await store.transaction(async (state) => state, { signal });
+  signal.throwIfAborted();
+  const snapshot = await store.readHeader();
   return reconcileRetirementSnapshot(
     store,
     snapshot.resetGeneration,
@@ -120,7 +121,7 @@ export async function reconcileRetirementSnapshot<R extends SharedDispatchRecord
       effects,
       save: () =>
         workflowFailureStep('retirement-effect-checkpoint', () =>
-          store.checkpoint(
+          store.checkpointHeader(
             generation,
             (state) => {
               const pending = state.retirementEffects;

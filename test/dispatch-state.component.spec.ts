@@ -1,3 +1,5 @@
+import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
+import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import { seedDispatchRows, readDispatchRows } from './dispatch-record-fixture.ts';
 import { reconcileStoredRetirementEffects } from '../agent/tasks/retirement/reconcile-retirement-effects.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
@@ -109,6 +111,28 @@ describe('agent/shared dispatch state', () => {
     assert.deepEqual(dispatchState[0]?.data.openclawOccurrence, occurrence);
     assert.equal(dispatchState[0]?.data.discoveryRevision, 1);
     assert.ok(dispatchState[0]?.data.checked);
+  });
+
+  it('checkpoints feedback without decoding sibling tasks', async () => {
+    const journal = openclawStore(scope);
+    const record = pending();
+    await seedState(journal, {
+      ...(await journal.read()),
+      records: [record, pending('c'.repeat(64))],
+    });
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.prepare("UPDATE dispatch_records SET data='broken' WHERE id <> ?").run(record.id);
+    const feedback = { baseline: {}, events: [] };
+    await discoveryCheckpoint(journal, {
+      id: record.id,
+      resetGeneration: 'initial',
+      before: feedbackDiscoveryOwner(record),
+      feedback,
+    });
+    assert.deepEqual(
+      (await journal.readOwnerSnapshot({ id: record.id })).records[0]?.feedback,
+      feedback,
+    );
   });
 
   it('keeps lifecycle observations through unrelated retry notes but rejects a changed owner', async () => {
@@ -435,6 +459,10 @@ describe('agent/shared dispatch state', () => {
       /notification-reset-stale-operation/,
     );
     assert.deepEqual((await store.read()).retirementEffects, [receipt]);
+    using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
+    db.exec("UPDATE dispatch_records SET data='broken'");
+    await observe(async () => true);
+    assert.equal((await store.readHeader()).retirementEffects, undefined);
   });
 
   it('should register a scan without the journal lock and preserve an overlapping record checkpoint', async () => {

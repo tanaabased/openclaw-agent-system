@@ -872,7 +872,52 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     return value;
   }
 
+  async checkpointFeedback(
+    id: string,
+    generation: string | undefined,
+    change: (record: R | undefined) => void,
+    signal?: AbortSignal,
+  ) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    await agentStorage.updateTasks(
+      storageScope,
+      this.scope,
+      [id],
+      (_id, row) => {
+        signal?.throwIfAborted();
+        const record = row as R | undefined;
+        if (record && !this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
+        change(record);
+        if (record && !this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
+      },
+      { generation },
+    );
+  }
+  async checkpointHeader<T>(
+    generation: string | undefined,
+    change: (header: Pick<DispatchState<R>, 'retirementEffects' | 'discoveryRun'>) => T,
+    signal?: AbortSignal,
+  ) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    let result!: T;
+    await agentStorage.changeObservation(storageScope, this.scope, (stored) => {
+      signal?.throwIfAborted();
+      const current = normalizeDispatchPickup(stored);
+      this.validateEnvelope(current);
+      if (current.resetGeneration !== generation)
+        throw new Error('notification-reset-stale-operation');
+      const next = structuredClone(current);
+      result = change(next);
+      if (isDeepStrictEqual(current, next)) return undefined;
+      this.validateEnvelope(next);
+      return { ...next, records: [] };
+    });
+    return result;
+  }
   async readHeader() {
+    await this.assertManagement();
     const { agentStorage, storageScope } = this.contract.persistence;
     const header = await agentStorage.readDispatchHeader(storageScope);
     const value = normalizeDispatchPickup({

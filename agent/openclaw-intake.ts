@@ -216,7 +216,7 @@ export default class OpenClawIntake {
       throw new IntakeError('intake-github-identity-mismatch');
     await store.identities.resolve(selected.policy, client, 'assignment');
     const journal = dispatch(store.location.root);
-    const resetGeneration = await journal.transaction(async (state) => state.resetGeneration);
+    const resetGeneration = (await journal.readHeader()).resetGeneration;
     const digest = issuePickupPolicyDigest(selected.policy);
     return pickupStore.prepare({
       policy: selected.policy,

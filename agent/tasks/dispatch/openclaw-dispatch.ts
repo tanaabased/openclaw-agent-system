@@ -889,7 +889,7 @@ export default class OpenClawDispatch {
             (record.feedback?.discoveryPending ||
               Object.keys(record.feedback?.discovery ?? {}).length > 0),
         )) &&
-      (await current.journal.checkpoint(
+      (await current.journal.checkpointHeader(
         snapshot.resetGeneration,
         (state) => {
           if (state.discoveryRun && sameIntakeRun(state.discoveryRun, caller)) return false;

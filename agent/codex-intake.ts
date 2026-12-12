@@ -464,7 +464,7 @@ export async function prepareCodexPickupEnrollment(
     AbortSignal.timeout(30_000),
   )) as IssuePickupClient;
   const journal = current.journal;
-  const resetGeneration = await journal.transaction(async (state) => state.resetGeneration);
+  const resetGeneration = (await journal.readHeader()).resetGeneration;
   const digest = issuePickupPolicyDigest(policy);
   return store.prepare({
     policy,
