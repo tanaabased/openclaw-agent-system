@@ -14,7 +14,7 @@ export default async function reconcileCodexRetirementEffects(
 ) {
   const current = await selectCodexTaskContext(pluginData, deps);
   const store = current.journal;
-  if (!(await store.read()).retirementEffects?.length) return;
+  if (!(await store.readHeader()).retirementEffects?.length) return;
   if (operator) {
     const caller = deps.threadId ?? process.env.CODEX_THREAD_ID;
     if (!caller) throw new Error('dispatch-native-caller-required');

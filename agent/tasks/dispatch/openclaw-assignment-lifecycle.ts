@@ -54,7 +54,7 @@ export default async function reconcileOpenClawLifecycle(input: {
   const read = <T>(operation: string, run: () => Promise<T>) =>
     input.budget ? input.budget.read(operation, run) : run();
   const selectScope = async (live: AgentManifest) => {
-    if (!input.reviewOwner) return service.scope(live, workspace);
+    if (!input.reviewOwner) return service.scope(live, workspace, undefined, input.targetId);
     const current = await selectOpenClawTaskContext(
       service.dependencies.taskContext,
       live,
@@ -76,7 +76,7 @@ export default async function reconcileOpenClawLifecycle(input: {
       manifest.github?.notifications?.issueAssignment?.allowed ?? [];
   const feedbackBudget = input.budget ?? new DiscoveryBudget();
   const now = (service.dependencies.now ?? Date.now)();
-  const snapshot = await current.journal.read();
+  const snapshot = await current.journal.read(input.targetId);
   if (
     !snapshot.records.some(
       (record) =>
@@ -876,7 +876,7 @@ export default async function reconcileOpenClawLifecycle(input: {
             );
           if (outcome === 'reset') throw new Error('notification-reset-stale-operation');
           if (outcome !== 'settled' || failure) break;
-          const after = await current.journal.read();
+          const after = await current.journal.read(expected.id);
           if (after.resetGeneration !== snapshot.resetGeneration)
             throw new Error('notification-reset-stale-operation');
           const live = after.records.find(

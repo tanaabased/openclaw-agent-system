@@ -711,10 +711,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     this.validateEnvelope(state);
     return state;
   }
-  private async snapshot() {
-    const raw = await this.readEnvelope();
-    return { raw, state: this.project(raw) };
-  }
   async recordRetirement(before: DispatchState<R>, selected: R, caller: string) {
     return this.changeCheckpoint(
       before,
@@ -984,8 +980,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     }
     return (await this.read()).records.filter((record) => record.threadId === threadId);
   }
-  async read(): Promise<DispatchState<R>> {
-    return (await this.snapshot()).state;
+  async read(lifecycleId?: string): Promise<DispatchState<R>> {
+    return this.project(await this.readEnvelope(lifecycleId));
   }
   retainRetirementEffects(state: DispatchState<R>, effects: RetirementEffect[]) {
     if (!effects.length) return;

@@ -44,7 +44,7 @@ export default async function reconcileCodexLifecycle(
     deps.readCleanupConfiguration ?? (() => codexCleanupConfiguration(pluginData));
   const configuration = await readConfiguration();
   const store = current.journal;
-  const snapshot = await store.read();
+  const snapshot = await store.read(manual?.id);
   const intakeState = await current.store.read();
   const retained = managedIssueState(intakeState, snapshot.records);
   if (!retained?.records.length) return;

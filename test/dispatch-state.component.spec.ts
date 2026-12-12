@@ -389,6 +389,10 @@ describe('agent/shared dispatch state', () => {
     await seedState(store, { ...(await store.read()), records: [task, pending('c'.repeat(64))] });
     using db = new DatabaseSync(join(root, 'agent-system-storage', 'openclaw.sqlite'));
     db.prepare("UPDATE dispatch_records SET data='broken' WHERE id <> ?").run(task.id);
+    assert.deepEqual(
+      (await store.read(task.id)).records.map((record) => record.id),
+      [task.id],
+    );
     await store.exclusive(
       async (state, save) => {
         await store.dispose(state, state.records[0]!);
