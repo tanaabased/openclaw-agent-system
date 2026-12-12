@@ -1809,11 +1809,12 @@ class SqliteAgentStore extends SqliteDatabase {
     return this.use(true, (db) => db.transaction((tx) => readDispatch(tx, scope)));
   }
 
-  updateTask(
+  updateTasks(
     scope: string,
     journalScope: string,
-    id: string,
-    change: (record: DispatchEnvelope['records'][number]) => void,
+    ids: string[],
+    change: (id: string, record: DispatchEnvelope['records'][number] | undefined) => void,
+    expected?: { generation?: string },
   ) {
     return this.use(false, (db) =>
       db.transaction(
@@ -1827,29 +1828,38 @@ class SqliteAgentStore extends SqliteDatabase {
               .get()
           )
             throw new Error('notification-reset-in-progress');
-          const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
-          const row = tx.select().from(dispatchRecords).where(key).get();
-          if (!row) return;
           const header = readHeader(tx, scope);
-          if (
-            !header ||
-            header.scope !== journalScope ||
-            header.version !== 4 ||
-            row.data.id !== id
-          )
-            throw new Error('dispatch-state-invalid');
-          const before = dispatchRecordValue(row);
-          const next = structuredClone(before);
-          change(next);
-          if (
-            next.id !== id ||
-            next.worktree !== before.worktree ||
-            !isDeepStrictEqual(next.retirement, before.retirement)
-          )
-            throw new Error('dispatch-task-isolation-required');
-          if (isDeepStrictEqual(next, before)) return;
-          tx.update(dispatchRecords).set(dispatchRecordRow(next, before)).where(key).run();
-          checkDispatchBudget(tx, scope, header);
+          if (expected && (header?.resetGeneration ?? 'initial') !== expected.generation)
+            throw new Error('notification-reset-stale-operation');
+          let changed = false;
+          for (const id of new Set(ids)) {
+            const key = and(eq(dispatchRecords.scope, scope), eq(dispatchRecords.id, id));
+            const row = tx.select().from(dispatchRecords).where(key).get();
+            if (!row) {
+              change(id, undefined);
+              continue;
+            }
+            if (
+              !header ||
+              header.scope !== journalScope ||
+              header.version !== 4 ||
+              row.data.id !== id
+            )
+              throw new Error('dispatch-state-invalid');
+            const before = dispatchRecordValue(row);
+            const next = structuredClone(before);
+            change(id, next);
+            if (
+              next.id !== id ||
+              next.worktree !== before.worktree ||
+              !isDeepStrictEqual(next.retirement, before.retirement)
+            )
+              throw new Error('dispatch-task-isolation-required');
+            if (isDeepStrictEqual(next, before)) continue;
+            changed = true;
+            tx.update(dispatchRecords).set(dispatchRecordRow(next, before)).where(key).run();
+          }
+          if (changed && header) checkDispatchBudget(tx, scope, header);
         },
         { behavior: 'immediate' },
       ),

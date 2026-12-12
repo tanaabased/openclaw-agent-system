@@ -163,11 +163,12 @@ export interface BoundStorage {
       claimCheckoutPreparation(path: string, owner: string): Promise<void>;
       releaseCheckout(path: string, owner: string, kind: 'prepare' | 'remove'): Promise<void>;
       readDispatch(scope: string): Promise<DispatchEnvelope | undefined>;
-      updateTask(
+      updateTasks(
         scope: string,
         journalScope: string,
-        id: string,
-        change: (record: DispatchEnvelope['records'][number]) => void,
+        ids: string[],
+        change: (id: string, record: DispatchEnvelope['records'][number] | undefined) => void,
+        expected?: { generation?: string },
       ): Promise<void>;
       changeDispatchRecord(
         scope: string,

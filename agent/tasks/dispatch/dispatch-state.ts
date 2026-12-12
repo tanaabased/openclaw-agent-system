@@ -162,6 +162,39 @@ export type SharedDispatchRecord = Static<TObject<typeof dispatchRecordPropertie
   request?: unknown;
 };
 // Compare custody and pending effects, not scheduling or activity observations.
+// A poll observes membership and native activity. Retry diagnostics and
+// publication receipts do not change which session was inspected.
+function observationInputs(record: SharedDispatchRecord) {
+  return [
+    'id',
+    'issueKey',
+    'sourceThreadId',
+    'intakeId',
+    'threadId',
+    'request',
+    'worktree',
+    'reset',
+    'retirement',
+    'cleanupPending',
+    'supersededBy',
+    'predecessorId',
+    'assignmentObservation',
+    'feedbackReactivation',
+    'manualIssue',
+    'reviewAdmission',
+    ...(record.reviewAdmission
+      ? ['context', 'reviewInput', 'reviewObservation', 'reviewPublication']
+      : []),
+    'sessionCreation',
+    'receiptThreadId',
+    'claimAcceptancePending',
+    'nativeTurns',
+    'nativeInactive',
+    'lifecyclePending',
+    'lifecycleCheckedAt',
+  ].map((key) => record[key as keyof SharedDispatchRecord]);
+}
+
 export function dispatchOwner(record: SharedDispatchRecord) {
   return [
     record.id,
@@ -690,7 +723,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   async checkpointFailure(id: string, change: (record: R) => void) {
     await this.assertManagement();
     const { agentStorage, storageScope } = this.contract.persistence;
-    await agentStorage.updateTask(storageScope, this.scope, id, (value) => {
+    await agentStorage.updateTasks(storageScope, this.scope, [id], (_id, value) => {
+      if (!value) return;
       const target = value as R;
       if (!this.validRecord(target)) throw new Error('dispatch-task-record-invalid');
       if (target.retirement || target.reset) throw snapshotGuard('record-retiring-or-reset');
@@ -908,18 +942,29 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     await save?.();
     const generation = baseline.resetGeneration;
     const observed = await observe();
-    if (observed.length)
-      await this.checkpoint(
-        generation,
-        (latest) => {
-          const byId = new Map(latest.records.map((record) => [record.id, record]));
-          for (const { record, value } of observed) {
-            const live = byId.get(record.id);
-            apply(live, !!live && isDeepStrictEqual(live, record), value);
-          }
+    if (observed.length) {
+      await this.assertManagement();
+      const { agentStorage, storageScope } = this.contract.persistence;
+      const selected = new Map(observed.map((entry) => [entry.record.id, entry]));
+      await agentStorage.updateTasks(
+        storageScope,
+        this.scope,
+        [...selected.keys()],
+        (id, row) => {
+          signal?.throwIfAborted();
+          const live = row as R | undefined;
+          const { record, value } = selected.get(id)!;
+          if (live && !this.validRecord(live)) throw new Error('dispatch-task-record-invalid');
+          apply(
+            live,
+            !!live && isDeepStrictEqual(observationInputs(live), observationInputs(record)),
+            value,
+          );
+          if (live && !this.validRecord(live)) throw new Error('dispatch-task-record-invalid');
         },
-        signal,
+        { generation },
       );
+    }
     await save?.();
   }
 

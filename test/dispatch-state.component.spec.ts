@@ -111,6 +111,30 @@ describe('agent/shared dispatch state', () => {
     assert.ok(dispatchState[0]?.data.checked);
   });
 
+  it('keeps lifecycle observations through unrelated retry notes but rejects a changed owner', async () => {
+    const store = openclawStore(scope);
+    const record = pending();
+    await seedState(store, { ...(await store.read()), records: [record] });
+    for (const ownerChanged of [false, true]) {
+      const before = await store.read();
+      await store.checkpointObservedRecords(
+        before,
+        async () => {
+          await store.transaction(async (state, save) => {
+            if (ownerChanged) state.records[0]!.sourceThreadId = 'replacement';
+            else state.records[0]!.blocker = 'transient';
+            await save();
+          });
+          return [{ record: before.records[0]!, value: ownerChanged ? 20 : 10 }];
+        },
+        (live, unchanged, value) => {
+          if (live && unchanged) live.lifecycleCheckedAt = value;
+        },
+      );
+      assert.equal((await store.read()).records[0]?.lifecycleCheckedAt, 10);
+    }
+  });
+
   it('records a failure without decoding a damaged sibling task', async () => {
     const journal = openclawStore(scope);
     await seedState(journal, {
@@ -424,7 +448,7 @@ describe('agent/shared dispatch state', () => {
         async () => {
           assert.equal((await peer.read()).records[0]!.intakeReportedAt, 1);
           await peer.transaction(async (latest, commit) => {
-            latest.records[1]!.blocker = 'peer update';
+            latest.records[1]!.sourceThreadId = 'replacement-owner';
             await commit();
           });
           return state.records.map((record) => ({ record, value: 2 }));
@@ -439,7 +463,7 @@ describe('agent/shared dispatch state', () => {
         state.records.map((r) => r.lifecycleCheckedAt),
         [2, undefined],
       );
-      assert.equal(state.records[1]!.blocker, 'peer update');
+      assert.equal(state.records[1]!.sourceThreadId, 'replacement-owner');
     });
   });
 
