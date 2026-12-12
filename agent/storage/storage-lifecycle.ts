@@ -159,7 +159,7 @@ export interface BoundStorage {
         checkpoint: DiscoveryCheckpoint,
       ): Promise<DispatchEnvelope['discoveryProgress']>;
       listIntakeScopes(): Promise<string[]>;
-      readIntake(scope: string): Promise<IntakeState | undefined>;
+      readIntake(scope: string, ids?: string[]): Promise<IntakeState | undefined>;
       readOwnerSnapshot(
         scope: string,
         selector: { threadId: string; pending?: boolean } | { id: string },

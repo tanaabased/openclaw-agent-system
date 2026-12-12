@@ -3,6 +3,7 @@ import composeResponseBlocks from '../channels/github/presentation/response-bloc
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { Value } from 'typebox/value';
 import {
@@ -1194,6 +1195,33 @@ describe('agent/openclaw task-continuation', () => {
       assert.equal(fixtureState.sends().length, 1);
       assert.deepEqual((await fixtureState.record()).request, before.request);
     });
+
+  it('reads managed assessment context without decoding unrelated dispatch or intake rows', async () => {
+    const input = await fixtureState.next();
+    await fixtureState.prepare(input);
+    await fixtureState.assess(input.id);
+    using db = new DatabaseSync(
+      join(fixtureState.root, 'storage', fixtureState.manifest.agent.id + '.sqlite'),
+    );
+    for (const table of ['dispatch_records', 'intake_records']) {
+      db.exec(
+        `INSERT INTO ${table}(scope,id,position,data) SELECT scope,'unrelated',999,'broken' FROM ${table} LIMIT 1`,
+      );
+      assert.equal(db.prepare('SELECT changes() AS n').get()!.n, 1);
+    }
+    await openClawEntryContext(
+      {
+        manifest: fixtureState.manifest,
+        workspace: fixtureState.root,
+        caller: fixtureState.assessor(input.id),
+        action: { action: 'assessment', operation: 'context' },
+        operator: false,
+        authority: {},
+        dependencies: fixtureState.service.dependencies,
+      },
+      async (entry) => assert.ok(entry.currentTarget),
+    );
+  });
 
   it('should reject a competing issue owner outside an indexed thread lookup before supplying context', async () => {
     const input = await fixtureState.next();

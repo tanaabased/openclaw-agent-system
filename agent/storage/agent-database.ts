@@ -725,12 +725,12 @@ function readDispatch(tx: Transaction, scope: string) {
   return readDispatchRows(tx, scope).current;
 }
 
-function readIntake(tx: Transaction, scope: string) {
+function readIntake(tx: Transaction, scope: string, ids?: string[]) {
   const state = tx.select().from(intakeState).where(eq(intakeState.scope, scope)).get();
   const records = tx
     .select()
     .from(intakeRecords)
-    .where(eq(intakeRecords.scope, scope))
+    .where(and(eq(intakeRecords.scope, scope), ids && inArray(intakeRecords.id, ids)))
     .orderBy(intakeRecords.position)
     .all();
   if (
@@ -1705,8 +1705,8 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  readIntake(scope: string) {
-    return this.use(true, (db) => db.transaction((tx) => readIntake(tx, scope)));
+  readIntake(scope: string, ids?: string[]) {
+    return this.use(true, (db) => db.transaction((tx) => readIntake(tx, scope, ids)));
   }
 
   changeIntake<T>(

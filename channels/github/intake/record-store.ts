@@ -257,6 +257,13 @@ export default class IntakeRecordStore {
   ) {
     this.identities = new GitHubIdentityCache(location, agentStorage);
   }
+  async admissions(owners: readonly { intakeId?: string }[]) {
+    const ids = [...new Set(owners.flatMap((owner) => (owner.intakeId ? [owner.intakeId] : [])))];
+    if (!ids.length) return [];
+    return (
+      this.validate(await this.agentStorage.readIntake(this.location.scope, ids))?.records ?? []
+    );
+  }
   async read(): Promise<IntakeState | undefined> {
     return this.validate(await this.agentStorage.readIntake(this.location.scope));
   }

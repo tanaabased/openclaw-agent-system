@@ -83,8 +83,7 @@ export default async function openClawReply(input: {
             draft.feedback.eventId,
           );
       }
-      const admission =
-        record && taskAdmission(record, (await current.store.read())?.records ?? []);
+      const admission = record && taskAdmission(record, await current.store.admissions([record]));
       defaultTarget =
         admission &&
         (matched
@@ -181,8 +180,7 @@ export default async function openClawReply(input: {
         );
         const retained = record?.feedback?.events.find((entry) => entry.id === source.eventId);
         const event = source;
-        const admitted =
-          record && taskAdmission(record, (await current.store.read())?.records ?? []);
+        const admitted = record && taskAdmission(record, await current.store.admissions([record]));
         const fresh = await readManifest();
         const policy = record?.reviewAdmission
           ? reviewPolicy(fresh, 'openclaw', true)
@@ -232,7 +230,7 @@ export default async function openClawReply(input: {
         const state = purpose
           ? await journal.read()
           : await journal.readOwnerSnapshot({ threadId: caller.sessionKey });
-        const admitted = await current.store.read();
+        const admitted = await current.store.admissions(state.records);
         if (purpose || feedback) {
           const owners = state.records.filter((record) => record.threadId === caller.sessionKey);
           if (owners.length > 1) throw new Error('reply-managed-owner-ambiguous');
@@ -246,7 +244,7 @@ export default async function openClawReply(input: {
               replyOwnerContext({
                 record,
                 conversation: Boolean(feedback),
-                intake: taskAdmission(record, admitted?.records ?? []),
+                intake: taskAdmission(record, admitted),
                 caller: caller.sessionKey,
                 incarnation: record.sessionCreation?.sessionId,
                 custodyInvalid:

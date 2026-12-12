@@ -62,7 +62,7 @@ async function codexReplyScoped(
           deps.continuationNative ?? codexContinuationNative(connection.request),
         );
         if (!match && input.target) {
-          const admitted = (await current.store.read())?.records ?? [];
+          const admitted = await current.store.admissions(records);
           const selected = records.flatMap((record) => {
             const issue = record.threadId === caller && taskAdmission(record, admitted);
             return issue
@@ -96,7 +96,7 @@ async function codexReplyScoped(
             (!record.worktree && record.request.target.type !== 'projectless')
           )
             return;
-          const admission = taskAdmission(record, (await current.store.read())?.records ?? []);
+          const admission = taskAdmission(record, await current.store.admissions([record]));
           defaultTarget = admission && taskTarget(admission);
           if (record.reset || record.supersededBy || record.retirement)
             throw new Error('reply-managed-context-invalid');
@@ -124,7 +124,10 @@ async function codexReplyScoped(
           if (!native || native.id !== caller) throw new Error('reply-managed-context-invalid');
           return { inputId: inputItem.id };
         }
-        const admission = taskAdmission(match.record, (await current.store.read())?.records ?? []);
+        const admission = taskAdmission(
+          match.record,
+          await current.store.admissions([match.record]),
+        );
         defaultTarget =
           admission &&
           feedbackTarget(
@@ -198,7 +201,7 @@ async function codexReplyScoped(
         const retained = record?.feedback?.events.find((entry) => entry.id === source.eventId);
         const event = source;
         const fresh = await selectCodexTaskContext(pluginData, deps);
-        const admitted = record && taskAdmission(record, (await fresh.store.read())?.records ?? []);
+        const admitted = record && taskAdmission(record, await fresh.store.admissions([record]));
         if (
           !record ||
           !retained ||
@@ -234,7 +237,7 @@ async function codexReplyScoped(
         const state = purpose
           ? await journal.read()
           : await journal.readOwnerSnapshot({ threadId: caller });
-        const admitted = await current.store.read();
+        const admitted = await current.store.admissions(state.records);
         if (purpose || feedback) {
           const owners = state.records.filter((record) => record.threadId === caller);
           if (owners.length > 1) throw new Error('reply-managed-owner-ambiguous');
@@ -263,7 +266,7 @@ async function codexReplyScoped(
               replyOwnerContext({
                 record,
                 conversation: Boolean(feedback),
-                intake: taskAdmission(record, admitted?.records ?? []),
+                intake: taskAdmission(record, admitted),
                 caller,
                 custodyInvalid: !record.request,
                 delivery: record.delivery,
