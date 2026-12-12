@@ -753,6 +753,7 @@ describe('openclaw independent review', () => {
         provider.getReviewRoutingContext = async (...args) => {
           await journal.transaction(async (state, save) => {
             state.records.find((r) => !r.reviewAdmission)!.lifecycleCheckedAt = 123;
+            state.records.find((r) => r.reviewAdmission)!.lifecycleCheckedAt = 456;
             await save();
           });
           return routingContext(...args);
@@ -989,7 +990,7 @@ describe('openclaw independent review', () => {
         assert.equal(f.sends().length, 1);
         assert.equal((await check()).changed, false);
         const owner = (await f.record()).threadId!;
-        const publish = (operation: 'publish' | 'reconcile') =>
+        const publish = (operation: 'context' | 'publish' | 'reconcile') =>
           f.service.runModel(
             f.manifest,
             f.root,
@@ -1008,6 +1009,13 @@ describe('openclaw independent review', () => {
                 : {}),
             },
           );
+        const connect = deps.connect;
+        deps.connect = async () => {
+          await journal.exclusive(async () => {}, false, 'assignment-lifecycle');
+          throw new Error('context-read-unlocked');
+        };
+        await assert.rejects(publish('context'), /context-read-unlocked/);
+        deps.connect = connect;
         const originalHead = pr.headSha;
         pr.headSha = ci.head = 'c'.repeat(40);
         assert.equal((await publish('publish')).status, 'review-superseded');
@@ -1021,6 +1029,7 @@ describe('openclaw independent review', () => {
             await journal.transaction(async (state, save) => {
               const selected = state.records.find((r) => r.threadId === owner)!;
               selected.lifecycleCheckedAt = (selected.lifecycleCheckedAt ?? 0) + 1;
+              selected.nativeInactive = !selected.nativeInactive;
               if (change === 'owner') selected.sessionCreation!.sessionId = 'replacement-session';
               if (change === 'peers') {
                 for (const [index, prefix] of ['d', 'e'].entries()) {

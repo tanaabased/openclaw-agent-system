@@ -1,3 +1,4 @@
+import { dispatchOwner } from '../dispatch/dispatch-state.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { DispatchSnapshotConflict } from '../dispatch/dispatch-snapshot-conflict.ts';
 import type { OpenClawDispatchState } from '../dispatch/openclaw-dispatch-state.ts';
@@ -61,6 +62,11 @@ import managedGroupName from '../../../utils/managed-group-name.ts';
 import observeIssueActivity from '../../openclaw-session-activity.ts';
 import deliverOpenClawTaskInput from '../context/openclaw-task-input.ts';
 import { assertNotificationManagement } from '../../notification-reset-state.ts';
+
+const reviewOwner = (record: OpenClawDispatchState['records'][number]) => [
+  dispatchOwner(record),
+  record.nativeTurns?.filter((entry) => entry.role === 'review'),
+];
 
 class ReviewCapacityTaken extends Error {}
 
@@ -134,7 +140,7 @@ export default async function openClawReview(
         {
           signal: authority.signal,
           reconcile: (before, _proposed, latest) => {
-            if (!isDeepStrictEqual(select(before), select(latest)))
+            if (!isDeepStrictEqual(reviewOwner(select(before)), reviewOwner(select(latest))))
               throw new Error('review-target-unavailable');
           },
         },
@@ -256,7 +262,7 @@ export default async function openClawReview(
       );
     };
     // A previous edit may have landed even if retirement now excludes its review from routing.
-    if (observing && input.operation === 'next') {
+    if (coordinator && !input.target && input.operation === 'next') {
       const pending = state.records.find((entry) => entry.claimAcceptancePending);
       if (pending) {
         await finishAcceptance(pending);
@@ -283,7 +289,7 @@ export default async function openClawReview(
           state.resetGeneration,
           (latest) => {
             const selected = latest.records.filter(select);
-            if (!isDeepStrictEqual(selected, expected))
+            if (!isDeepStrictEqual(selected.map(reviewOwner), expected.map(reviewOwner)))
               throw new DispatchSnapshotConflict({ records: expected }, { records: selected });
             update(latest);
           },
@@ -320,7 +326,7 @@ export default async function openClawReview(
       const check = (latest: OpenClawDispatchState) => {
         const live = latest.records.find((r) => r.id === record.id);
         const reset = latest.resetGeneration !== state.resetGeneration;
-        if (reset || !live || !isDeepStrictEqual(live, expected))
+        if (reset || !live || !isDeepStrictEqual(reviewOwner(live), reviewOwner(expected)))
           throw new ReviewCheckpointConflict(
             reset ? 'notification-reset-stale-operation' : 'private-state-snapshot-conflict',
             'review-next',
@@ -334,63 +340,38 @@ export default async function openClawReview(
       };
       // Reserve an unstarted review before taking the native creation path.
       const firstHandoff = !record.request && stage === 'review-action';
-      if (
-        stage === 'review-acceptance' ||
-        stage === 'review-creation' ||
-        firstHandoff ||
-        (record.request &&
-          record.sessionCreation?.verified &&
-          (!record.claimId || record.claimAccepted))
-      ) {
-        return journal.transaction(
-          async (latest, commit) => {
-            const live = structuredClone(check(latest));
-            const current = async () => {
-              await fresh();
-              check(await journal.read());
-            };
-            await current();
-            return action(
-              latest,
-              live,
-              async () => {
-                latest.records[latest.records.findIndex((r) => r.id === live.id)] =
-                  structuredClone(live);
-                await commit();
-                expected = structuredClone(live);
-              },
-              current,
-            );
-          },
-          {
-            signal,
-            reconcile: (_before, _proposed, latest) => {
-              check(latest);
-              if (
-                firstHandoff &&
-                record.reviewAdmission?.origin.kind === 'request' &&
-                openClawCapacity(latest, policy.maxConcurrentItems, latest.issuePickup).available <
-                  1
-              )
-                throw new ReviewCapacityTaken();
-            },
-          },
-        );
-      }
-      return journal.exclusive(
-        async (latest, commit, held) => {
-          const live = check(latest);
-          const assertCurrent = async () => {
-            held.throwIfAborted();
+      return journal.transaction(
+        async (latest, commit) => {
+          const live = structuredClone(check(latest));
+          const current = async () => {
             await fresh();
-            held.throwIfAborted();
+            check(await journal.read());
           };
-          await assertCurrent();
-          return action(latest, live, commit, assertCurrent);
+          await current();
+          return action(
+            latest,
+            live,
+            async () => {
+              latest.records[latest.records.findIndex((r) => r.id === live.id)] =
+                structuredClone(live);
+              await commit();
+              expected = structuredClone(live);
+            },
+            current,
+          );
         },
-        true,
-        'review-next',
-        signal,
+        {
+          signal,
+          reconcile: (_before, _proposed, latest) => {
+            check(latest);
+            if (
+              firstHandoff &&
+              record.reviewAdmission?.origin.kind === 'request' &&
+              openClawCapacity(latest, policy.maxConcurrentItems, latest.issuePickup).available < 1
+            )
+              throw new ReviewCapacityTaken();
+          },
+        },
       );
     };
     const retain = async (admission: ReviewAdmission) => {
@@ -1105,34 +1086,34 @@ export default async function openClawReview(
         : { presentation: await scanCard(obstacles, waiting) }),
     });
   };
-  const operation =
-    input.operation === 'scan'
-      ? 'review-scan'
-      : input.operation === 'next'
-        ? 'review-next'
-        : 'review-dispatch';
-  if (
-    coordinator &&
-    ((['next', 'scan'].includes(input.operation) && !input.target) ||
-      (input.operation === 'prepare' && !!input.target))
-  )
-    return journal.transaction((state, save, signal) => run(state, save, signal, true), {
-      signal: authority.signal,
-    });
-  if (!input.target && ['publish', 'reconcile'].includes(input.operation)) {
+  if (!input.target && ['context', 'publish', 'reconcile'].includes(input.operation)) {
     // GitHub reads need no dispatch lock. Compare the exact owner at each checkpoint,
     // including the attempted reservation under the submission fence.
     const owners = (state: OpenClawDispatchState) =>
-      state.records
-        .filter((record) => record.threadId === caller.sessionKey)
-        .map((record) => ({ ...record, lifecycleCheckedAt: undefined }));
-    return journal.transaction(run, {
-      signal: authority.signal,
-      reconcile: (before, _proposed, latest) => {
-        if (!isDeepStrictEqual(owners(before), owners(latest)))
-          throw new DispatchSnapshotConflict(before, latest);
+      state.records.filter((record) => record.threadId === caller.sessionKey).map(dispatchOwner);
+    return journal.transaction(
+      async (state, save, signal) => {
+        const result = await run(state, save, signal);
+        if (input.operation === 'context') {
+          const latest = await journal.read();
+          if (
+            state.resetGeneration !== latest.resetGeneration ||
+            !isDeepStrictEqual(owners(state), owners(latest))
+          )
+            throw new Error('review-owner-changed');
+        }
+        return result;
       },
-    });
+      {
+        signal: authority.signal,
+        reconcile: (before, _proposed, latest) => {
+          if (!isDeepStrictEqual(owners(before), owners(latest)))
+            throw new DispatchSnapshotConflict(before, latest);
+        },
+      },
+    );
   }
-  return journal.exclusive(run, true, operation, authority.signal);
+  return journal.transaction((state, save, signal) => run(state, save, signal, true), {
+    signal: authority.signal,
+  });
 }
