@@ -1072,6 +1072,36 @@ class SqliteAgentStore extends SqliteDatabase {
   readonly read = this.records.read;
   readonly write = this.records.write;
 
+  saveAutomationThread(row: AgentRows['automationThreads'], maximumBytes: number) {
+    return this.use(false, (db) =>
+      db.transaction(
+        (tx) => {
+          assertPrivateStateLocksHeld();
+          const table = automationThreads;
+          tx.insert(table)
+            .values(row)
+            .onConflictDoUpdate({ target: [table.scope, table.id], set: row })
+            .run();
+          const { bytes } = tx
+            .select({
+              bytes: sql<number>`sum(octet_length(json_patch(${table.data},json_object('key',${table.id},'phase',${table.phase},'nativeId',${table.nativeId},'generation',${table.generation},'retiredId',${table.retiredId})))+1)`,
+            })
+            .from(table)
+            .where(eq(table.scope, row.scope))
+            .get()!;
+          if (
+            Buffer.byteLength(JSON.stringify({ version: 1, scope: row.scope, records: [] })) +
+              Number(bytes) -
+              1 >
+            maximumBytes
+          )
+            throw new Error('automation thread ownership exceeds its size limit');
+        },
+        { behavior: 'immediate' },
+      ),
+    );
+  }
+
   replacePathProjection(value: AgentRows['pathProjections']['data']) {
     return this.use(false, (db) =>
       db.transaction((tx) => {

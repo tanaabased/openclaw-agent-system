@@ -134,6 +134,10 @@ export interface BoundStorage {
         row: { scope: string; id: string; value: GitHubIdentity },
         validate: (entries: Record<string, GitHubIdentity>) => void,
       ): Promise<void>;
+      saveAutomationThread(
+        row: AgentRows['automationThreads'],
+        maximumBytes: number,
+      ): Promise<void>;
       replacePathProjection(value: AgentRows['pathProjections']['data']): Promise<void>;
       listReportIds(
         selection: 'all' | 'recoverable' | { completedBefore: string },

@@ -74,11 +74,16 @@ describe('agent/automation-threads', () => {
     it(`preserves both destinations across overlapping ${runtime} registration handoffs`, async () => {
       const f = fixture(runtime);
       const handoff = (id: string, selected?: (target: string) => Promise<void>) =>
-        withRegistrationThread(storage.agent, runtime, async () => {
-          const target = (await f.store.resolve(jobs('Activity', [id]), true)).get(id)!.id;
-          await selected?.(target);
-          return target;
-        });
+        withRegistrationThread(
+          storage.agent,
+          runtime,
+          async () => {
+            const target = (await f.store.resolve(jobs('Activity', [id]), true)).get(id)!.id;
+            await selected?.(target);
+            return target;
+          },
+          [automationThreadSelection(jobs('Activity', [id])[0]!, runtime)!.key],
+        );
       const held = Promise.withResolvers<string>();
       const release = Promise.withResolvers<void>();
       const first = handoff('first', async (target) => {
@@ -87,8 +92,12 @@ describe('agent/automation-threads', () => {
       });
       const target = await Promise.race([first, held.promise]);
       const distinct = handoff('second');
+      try {
+        assert.notEqual(await distinct, target);
+      } finally {
+        release.resolve();
+      }
       const same = handoff('first');
-      release.resolve();
       await Promise.all([first, distinct, same]);
       assert.equal(await same, target);
       assert.notEqual(await distinct, target);

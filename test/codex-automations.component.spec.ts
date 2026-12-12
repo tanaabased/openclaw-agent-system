@@ -2502,8 +2502,11 @@ describe('agent/codex-automations', () => {
     const plan = await inspect();
     await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
     const selected = await readCodexAutomationSnapshot(pluginData, deps());
-    await withRegistrationThread(selected.agentStorage, selected.scope, () =>
-      cancelCodexAutomation(pluginData, plan.digest, deps()),
+    await withRegistrationThread(
+      selected.agentStorage,
+      selected.scope,
+      () => cancelCodexAutomation(pluginData, plan.digest, deps()),
+      ['unrelated'],
     );
     assert.equal((await inspect()).status, 'requires-native-app-sync');
   });

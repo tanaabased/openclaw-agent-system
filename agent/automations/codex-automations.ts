@@ -859,10 +859,13 @@ async function withJournal<T>(
   selected: Awaited<ReturnType<typeof snapshot>>,
   run: () => Promise<T>,
 ) {
-  const bindsThread = selected.jobs.some(
-    (job) => job.runtimes.includes('codex') && automationThreadSelection(job, 'codex'),
-  );
-  return bindsThread ? withRegistrationThread(selected.agentStorage, selected.scope, run) : run();
+  const keys = selected.jobs.flatMap((job) => {
+    const target = job.runtimes.includes('codex') && automationThreadSelection(job, 'codex');
+    return target ? [target.key] : [];
+  });
+  return keys.length
+    ? withRegistrationThread(selected.agentStorage, selected.scope, run, keys)
+    : run();
 }
 
 /** explicit install/sync records verified deletion of undeclared jobs and completed migration copies. */

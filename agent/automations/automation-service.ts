@@ -408,7 +408,10 @@ export default class AutomationService {
     beforeUpdate: () => Promise<void>,
   ) {
     const { context, store } = await this.scope(manifest, workspace);
-    return store.withLock(true, async () => {
+    const job = openclawIntakeJobs(manifest).find(({ id }) => id === expected.id);
+    if (!job) throw new Error('notification-reset-coordinator-missing');
+    const selection = automationThreadSelection(job, 'openclaw');
+    return store.withLock(selection ? [selection.key] : [], async () => {
       const { native } = await this.resolveOwned(manifest, workspace, expected.id);
       if (
         native.id !== expected.nativeId ||
@@ -421,8 +424,6 @@ export default class AutomationService {
         }) !== expected.hash
       )
         throw new Error('notification-reset-automation-changed');
-      const job = openclawIntakeJobs(manifest).find(({ id }) => id === expected.id);
-      if (!job) throw new Error('notification-reset-coordinator-missing');
       context.threads = await this.threads(context, store).syncSchedules([job]);
       const target = context.threads.get(job.id)?.id;
       if (!target || target === expected.sessionKey)
@@ -972,7 +973,10 @@ export default class AutomationService {
     const outcomes: AgentSystemLifecycleOutcome[] = [];
     const warnings: AgentSystemLifecycleWarning[] = [];
     try {
-      const bindsThread = declarations.some((job) => automationThreadSelection(job, 'openclaw'));
+      const bindsThread = declarations.flatMap((job) => {
+        const selected = automationThreadSelection(job, 'openclaw');
+        return selected ? [selected.key] : [];
+      });
       return await store.withLock(bindsThread, async () => {
         const ledger = await store.read();
         const initialHash = automationHash(ledger);

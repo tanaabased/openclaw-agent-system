@@ -218,24 +218,18 @@ export default class AutomationThreads {
       const ledger = await this.read();
       const save = async (record: ThreadRecord) => {
         const { key, nativeId, generation, retiredId, phase, ...value } = record;
-        const contents = JSON.stringify(ledger);
-        if (Buffer.byteLength(contents) > maximumBytes)
-          throw new Error('automation thread ownership exceeds its size limit');
-        await this.agentStorage.write([
+        await this.agentStorage.saveAutomationThread(
           {
-            table: 'automationThreads',
-            action: 'save',
-            row: {
-              scope: ledger.scope,
-              id: key,
-              nativeId: nativeId ?? null,
-              generation: generation ?? null,
-              retiredId: retiredId ?? null,
-              phase,
-              data: value,
-            },
+            scope: ledger.scope,
+            id: key,
+            nativeId: nativeId ?? null,
+            generation: generation ?? null,
+            retiredId: retiredId ?? null,
+            phase,
+            data: value,
           },
-        ]);
+          maximumBytes,
+        );
       };
       const names = automationThreadNames(jobs, this.options.runtime);
       const prepared = new Map<
@@ -667,7 +661,11 @@ export default class AutomationThreads {
       }
     };
     if (!apply || !selected.length) return resolve();
-    const path = this.agentStorage.workflowLockPath('automation-threads', this.options.scope);
-    return withAutomationThreadLock(path, resolve);
+    return withAutomationThreadLock(
+      this.agentStorage,
+      this.options.scope,
+      selected.map(({ selection }) => selection.key),
+      resolve,
+    );
   }
 }

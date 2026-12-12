@@ -143,7 +143,7 @@ export default class AutomationStore {
     await this.storage.write(ledger, expected);
     this.snapshots.set(ledger, JSON.parse(JSON.stringify(ledger)));
   }
-  async withLock<T>(bindsThread: boolean, run: () => Promise<T>): Promise<T> {
-    return bindsThread ? withRegistrationThread(this.agentStorage, this.scope, run) : run();
+  async withLock<T>(keys: string[], run: () => Promise<T>): Promise<T> {
+    return keys.length ? withRegistrationThread(this.agentStorage, this.scope, run, keys) : run();
   }
 }
