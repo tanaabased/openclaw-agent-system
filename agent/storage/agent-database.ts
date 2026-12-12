@@ -664,9 +664,9 @@ function checkDispatchBudget(
   scope: string,
   header: Omit<DispatchEnvelope, 'records'>,
 ) {
-  const parts = dispatchRecordFields.map(([column, path]) => {
+  const parts = dispatchRecordFields.map(([column, , , child]) => {
     const field = dispatchRecords[column];
-    const key = path.split('.').at(-1)!;
+    const key = child ?? column;
     return sql`case when ${field} is null then 0 else ${key.length + 4}+octet_length(json_quote(${field})) end`;
   });
   const extra = tx
