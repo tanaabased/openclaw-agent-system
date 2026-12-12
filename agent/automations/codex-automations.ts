@@ -715,9 +715,14 @@ export async function replaceCodexNotificationCoordinator(
   jobId = intakeAutomationId,
 ) {
   const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
+  const targets = initial.jobs.filter(({ id }) => id === jobId);
+  return withJournal({ ...initial, jobs: targets }, async () => {
     const selected = await snapshot(pluginData, dependencies);
-    if (selected.rebound) throw new CodexAutomationError('automation-binding-changed');
+    if (
+      selected.rebound ||
+      automationHash(selected.jobs.filter(({ id }) => id === jobId)) !== automationHash(targets)
+    )
+      throw new CodexAutomationError('automation-binding-changed');
     if (selected.ledger.pending || selected.scope !== initial.scope)
       throw new Error('notification-reset-automation-operation-pending');
     if (before.definition.kind !== 'heartbeat')

@@ -1122,7 +1122,16 @@ describe('agent/codex-automations', () => {
     assert.ok(resetBefore && resetBefore.definition.kind === 'heartbeat');
     conversations.get(resetBefore.definition.targetThreadId)!.archived = true;
     await rm(join(codexHome, 'automations', saved.id), { recursive: true });
-    const resetCreate = await replaceCoordinator(resetBefore, dependencies, 'github-issue-pickup');
+    const snapshot = await readCodexAutomationSnapshot(pluginData, dependencies);
+    const unrelated = snapshot.jobs.find(
+      (job) => job.id !== 'github-issue-pickup' && automationThreadSelection(job, 'codex'),
+    )!;
+    const resetCreate = await withRegistrationThread(
+      snapshot.agentStorage,
+      snapshot.scope,
+      () => replaceCoordinator(resetBefore, dependencies, 'github-issue-pickup'),
+      [automationThreadSelection(unrelated, 'codex')!.key],
+    );
     assert.ok(
       resetCreate.status === 'native-action' && resetCreate.request.tool === 'automation_update',
     );
