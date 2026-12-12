@@ -284,7 +284,10 @@ export default async function openClawDelivery(input: {
   const git = async (argv: string[]) => {
     const localRead =
       (argv[0] === 'branch' && argv[1] === '--show-current') ||
-      ['status', 'rev-parse', 'check-ref-format'].includes(argv[0] ?? '');
+      (argv[0] === 'remote' && argv[1] === 'get-url') ||
+      (argv[0] === 'merge-base' && argv[1] === '--is-ancestor') ||
+      (argv[0] === 'rev-list' && argv[1] === '--count') ||
+      ['status', 'rev-parse', 'check-ref-format', 'for-each-ref'].includes(argv[0] ?? '');
     if (localRead && input.assertLocal) await timed('validate-local', input.assertLocal);
     else await assertCurrent();
     if (argv[0] === 'push') await reauthorize();
@@ -493,11 +496,20 @@ export default async function openClawDelivery(input: {
     observationScope: connection.account.observationScope,
     credentialFingerprint: connection.account.credentialFingerprint,
     async execute(...args) {
-      await assertCurrent();
-      // The fixed provider uses explicit REST methods for writes; its GraphQL lookup is read-only.
+      // Only fixed REST inspections can use local authority. GraphQL includes the link mutation.
       const argv = args[0];
-      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(argv[argv.indexOf('--method') + 1] ?? ''))
-        await reauthorize();
+      const method = argv.indexOf('--method');
+      const inspection =
+        !argv.includes('graphql') &&
+        args[1] === undefined &&
+        (method >= 0
+          ? argv[method + 1] === 'GET'
+          : !argv.some((arg) =>
+              ['-X', '--input', '-f', '-F', '--field', '--raw-field'].includes(arg),
+            ));
+      if (inspection && input.assertLocal) await timed('validate-local', input.assertLocal);
+      else await assertCurrent();
+      if (!inspection && method >= 0 && argv[method + 1] !== 'GET') await reauthorize();
       return timed('github-request', () => connection.account.execute(...args));
     },
   });
@@ -568,19 +580,12 @@ export default async function openClawDelivery(input: {
     if (!previous) throw new Error('delivery-reconciliation-required');
     if (previous.reconciled) await provider.inspect(publication);
     else {
-      const remote = (await git(['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])).split(
-        /\s/u,
-      )[0];
-      // reconciliation never pushes newer local work or recreates an uncertain PR.
-      if (remote !== head) throw new Error('delivery-publication-required');
       await publishIssueDelivery({
+        requirePublishedHead: true,
         delivery: previous,
         publication: { ...publication, headSha: head },
         provider,
         git,
-        push: async () => {
-          throw new Error('delivery-publication-required');
-        },
         authorize: async () => {
           await assertCurrent();
           await reauthorize();

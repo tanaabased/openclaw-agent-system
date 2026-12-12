@@ -324,6 +324,41 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
+  it('should keep inspections local and refresh feedback at each publication effect', async () => {
+    let local: boolean | undefined;
+    input.assertLocal = async () => {
+      local = true;
+    };
+    input.assertCurrent = async () => {
+      local = false;
+    };
+    const connect = input.connect;
+    input.connect = async () => {
+      const connection = await connect();
+      return {
+        ...connection,
+        async git(argv) {
+          if (['remote', 'rev-list'].includes(argv[0]!)) assert.equal(local, true);
+          if (argv[0] === 'push') assert.equal(local, false);
+          local = undefined;
+          return connection.git(argv);
+        },
+        account: {
+          ...connection.account,
+          async execute(...args) {
+            const [argv] = args;
+            const write = argv.includes('POST') || argv.includes('graphql');
+            assert.equal(local, !write);
+            local = undefined;
+            return connection.account.execute(...args);
+          },
+        },
+      };
+    };
+    await request('publish', { title: 'Fix issue', body: 'Closes #3' });
+    assert.equal(creates, 1);
+    assert.equal(linkWrites, 1);
+  });
   it('keeps checkout reads local and rechecks feedback before publication', async () => {
     let local = false;
     let inspected = false;

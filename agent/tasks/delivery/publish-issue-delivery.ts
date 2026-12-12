@@ -19,6 +19,7 @@ export default async function publishIssueDelivery(input: {
   provider: Pick<IssueDeliveryProvider, 'inspect' | 'publish'>;
   git(argv: string[]): Promise<string>;
   reconcileMarkedCreate?: boolean;
+  requirePublishedHead?: boolean;
   push?(head: string, ref: string, remotes: string[]): Promise<void>;
   authorize(): Promise<void>;
   beforeCreate?(): Promise<void>;
@@ -34,6 +35,9 @@ export default async function publishIssueDelivery(input: {
   let head = publication.headSha;
   const remoteHead =
     (await git(['ls-remote', '--heads', 'origin', ref])).trim().split(/\s/u)[0] ?? '';
+  // Reconciliation must never publish local commits or advance a different remote head.
+  if (input.requirePublishedHead && remoteHead !== head)
+    throw new Error('delivery-publication-required');
   if (publication.adoptedPullRequest && !remoteHead)
     throw new Error('delivery-source-branch-missing');
   if (remoteHead && remoteHead !== head) {
