@@ -56,12 +56,12 @@ async function runCodexContinuationScoped(
   const retry = input.action === 'retry' || retryDenied;
   if (!caller) throw new Error('continuation-caller-required');
   const store = current.journal;
-  const localOwner = (await store.read()).records.find(
-    (record) =>
-      record.id === input.id &&
-      record.threadId === caller &&
-      !['next', 'reconcile'].includes(input.action),
-  );
+  const localOwner =
+    input.id && input.action !== 'next' && input.action !== 'reconcile'
+      ? (await store.readOwnerSnapshot({ id: input.id })).records.find(
+          (record) => record.id === input.id && record.threadId === caller,
+        )
+      : undefined;
   const activation = localOwner
     ? { sourceThreadId: localOwner.sourceThreadId }
     : await (deps.activation ?? inspectCodexDispatchActivation)(
@@ -246,7 +246,7 @@ async function runCodexContinuationScoped(
         schedule,
         authorizeSchedule: async () => {
           const live = await selectCodexTaskContext(pluginData, deps);
-          const record = (await store.read()).records.find((entry) => entry.id === input.id);
+          const record = (await store.readOwnerSnapshot({ id: input.id! })).records[0];
           const admitted =
             record && dispatchAdmission(record, (await live.store.read())?.records ?? []);
           if (!admitted) throw new Error('continuation-admission-missing');

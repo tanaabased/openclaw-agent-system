@@ -50,9 +50,7 @@ export default async function openClawReply(input: {
     let feedback: ReplyDraft['feedback'];
     let defaultTarget: string | undefined;
     const nativeInput = async () => {
-      const records = (await journal.read()).records.filter(
-        (record) => record.threadId === caller.sessionKey,
-      );
+      const records = (await journal.readOwnerSnapshot({ threadId: caller.sessionKey })).records;
       if (records.length > 1) throw new Error('reply-managed-owner-ambiguous');
       const record = records[0];
       const readNativeInput = () =>
@@ -177,7 +175,7 @@ export default async function openClawReply(input: {
       message: turn.message,
       feedback,
       authorizeFeedback: async (source, target) => {
-        const state = await journal.read();
+        const state = await journal.readOwnerSnapshot({ id: source.ownerId });
         const record = state.records.find(
           (entry) => entry.id === source.ownerId && entry.threadId === caller.sessionKey,
         );
@@ -231,7 +229,9 @@ export default async function openClawReply(input: {
       resolveSkill: (id) =>
         openClawSkill(request, { agentId: manifest.agent.id, key: caller.sessionKey }, id),
       managed: async (target, purpose) => {
-        const state = await journal.read();
+        const state = purpose
+          ? await journal.read()
+          : await journal.readOwnerSnapshot({ threadId: caller.sessionKey });
         const admitted = await current.store.read();
         if (purpose || feedback) {
           const owners = state.records.filter((record) => record.threadId === caller.sessionKey);

@@ -54,7 +54,7 @@ async function codexReplyScoped(
     let defaultTarget: string | undefined;
     const nativeInput = () =>
       codexReplyInput(connection.request, caller, async (turnId, items) => {
-        const records = (await journal.read()).records;
+        const records = (await journal.readOwnerSnapshot({ threadId: caller })).records;
         let match = await codexFeedbackInput(
           records,
           caller,
@@ -191,7 +191,7 @@ async function codexReplyScoped(
       ...turn,
       feedback,
       authorizeFeedback: async (source, target) => {
-        const state = await journal.read();
+        const state = await journal.readOwnerSnapshot({ id: source.ownerId });
         const record = state.records.find(
           (entry) => entry.id === source.ownerId && entry.threadId === caller,
         );
@@ -231,7 +231,9 @@ async function codexReplyScoped(
           throw new Error('reply-native-input-changed');
       },
       managed: async (target, purpose) => {
-        const state = await journal.read();
+        const state = purpose
+          ? await journal.read()
+          : await journal.readOwnerSnapshot({ threadId: caller });
         const admitted = await current.store.read();
         if (purpose || feedback) {
           const owners = state.records.filter((record) => record.threadId === caller);
