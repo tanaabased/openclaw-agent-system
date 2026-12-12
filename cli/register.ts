@@ -20,7 +20,7 @@ import instanceCommand from './instance.ts';
 import type AssignmentClaimStore from '../agent/tasks/dispatch/assignment-claim-store.ts';
 import { writeCommandChunk } from '../api/command-output.ts';
 import { withCodexSetupSignal as withCommandSignal } from '../agent/lifecycle/codex-setup.ts';
-import runAgentSystemTool, { type RunAgentSystemToolOptions } from './tool.ts';
+import runAgentSystemTool from './tool.ts';
 import setCredentialsAgentSystem from './credentials-set.ts';
 import unsetCredentialsAgentSystem from './credentials-unset.ts';
 import validateCredentialsAgentSystem from './credentials-validate.ts';
@@ -80,7 +80,6 @@ export interface RegisterAgentSystemCliOptions {
   boundCommands?: BoundCommandService;
   backupService?: WorkspaceBackupService;
   commandAuthority?: Pick<AgentCommandAuthority, 'resolve' | 'classify'>;
-  resolveOperatorCommand?: RunAgentSystemToolOptions['resolveOperatorCommand'];
   cacheGatewayRequest?: OpCacheGatewayRequest;
   completeOneShot?: (code: number) => Promise<void>;
   cwd?: () => string;
@@ -572,7 +571,6 @@ export default function registerAgentSystemCli(
         runAgentSystemTool({
           signal,
           invocationMode: shim ?? 'operator',
-          resolveOperatorCommand: options.resolveOperatorCommand,
           manifestService: options.manifestService,
           ...(commandAuthority
             ? {

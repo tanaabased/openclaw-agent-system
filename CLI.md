@@ -921,13 +921,6 @@ and cannot change through directory changes. Host fallback applies when no agent
 manifest is found or a valid active-agent command leaves its admitted directories.
 Another known agent's workspace remains denied for that active agent.
 
-Managed tools can reuse the local Gateway's runtime and credential cache. An
-operator running a noninteractive command can use this path with
-`operator.admin` on the same installation. Without a running Gateway, the
-command still runs locally with the same managed identity. A command that
-inherits a terminal keeps its local descriptors. A failed bound command is
-never retried locally or switched to host credentials.
-
 Managed setup and command automations pass their remaining configured execution
 budget to CLI descendants, including time already spent preparing the request.
 Direct Git metadata probes have a 30-second allowance, local repository work two

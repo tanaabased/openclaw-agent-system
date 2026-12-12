@@ -132,7 +132,6 @@ import WorkspaceGitignoreService from '../paths/workspace-gitignore-service.ts';
 import WorkspaceBackupService from '../agent/backup/backup-service.ts';
 import readLifecycleConfig from './read-lifecycle-config.ts';
 import resolvePackageDirectory from './package-directory.ts';
-import { operatorCommandResolver, registerOperatorCommand } from './operator-command.ts';
 import registerOpCache from './register-op-cache.ts';
 import { requestOpCacheGateway } from '../cli/credentials-cache.ts';
 
@@ -997,8 +996,6 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   registerLifecycleApprovalHook(api, lifecycleApproval);
   toolRegistry.registerTools(api, toolRuntime);
   toolRegistry.registerTrustedPolicies(api, manifestService);
-  const installation = { state: api.runtime.state.resolveStateDir(), packageDir };
-  registerOperatorCommand(api, commandAuthority, installation);
   registerAgentCommandAuthority(api, {
     authority: commandAuthority,
     launcherDirectory: join(packageDir, 'bin'),
@@ -1175,11 +1172,6 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
         storage,
       ),
       commandAuthority,
-      resolveOperatorCommand: operatorCommandResolver(
-        commandAuthority,
-        manifestService,
-        installation,
-      ),
       credentialInput: opCredentialInput,
       credentialManager,
       doctorService: operatorDoctor,

@@ -61,7 +61,7 @@ export default async function executeBoundTool(
     owner.toolRuntime,
     input.argv,
     {
-      source: binding.operator ? 'command' : 'agent-command',
+      source: 'agent-command',
       executionDeadline: owner.executionDeadline,
       ...(streams ? { stdinStream: streams.input, writeOutput: streams.output } : {}),
       ...(owner.inspect ? { configurationMode: 'inspect' as const } : {}),
