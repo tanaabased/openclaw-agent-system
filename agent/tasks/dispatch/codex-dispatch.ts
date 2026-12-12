@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { taskResponse } from '../response/task-response.ts';
 import codexReview from '../review/codex-review.ts';
 import { realpath } from 'node:fs/promises';
@@ -401,8 +402,11 @@ async function executeCodexDispatch(
     action === 'report'
       ? await withNative(current, deps, (host) => host.occurrence(caller))
       : undefined;
+  const checks = codexCommit(current.policy.policy.maxConcurrentItems, undefined, 'dispatch');
+  const resource = operatorAction || childAction ? 'task:' + String(input.id) : 'intake:' + caller;
+  const options = { ...checks, resource, wait: waitForLock };
   return store
-    .exclusive(async (state, save, signal) => {
+    .scoped(options, async (state, save, signal) => {
       if (reportOccurrence && dispatchState.resetGeneration !== state.resetGeneration)
         throw new Error('notification-reset-stale-operation');
       if (
@@ -686,7 +690,7 @@ async function executeCodexDispatch(
         }
       }
       throw new Error('dispatch-action-invalid');
-    }, waitForLock)
+    })
     .then(async (result) => {
       if (
         operatorRetire &&

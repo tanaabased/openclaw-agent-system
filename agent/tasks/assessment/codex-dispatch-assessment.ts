@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { realpath } from 'node:fs/promises';
 import assessmentMaterial from './assessment-material.ts';
 import { assessmentPresentationRequest } from './assessment-render.ts';
@@ -154,7 +155,7 @@ export async function handoffDispatch(
   };
   if (!input.apply && input.digest === undefined)
     return store.transaction((state) => handoff(state));
-  return store.exclusive(handoff);
+  return store.transaction(handoff, codexCommit(undefined, String(input.id), 'dispatch'));
 }
 export async function assessDispatch(
   action: string,

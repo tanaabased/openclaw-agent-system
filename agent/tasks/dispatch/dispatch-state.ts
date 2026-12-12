@@ -1013,6 +1013,32 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       signal,
     );
   }
+  // Only another caller competing for the same native operation must wait.
+  async scoped<T>(
+    options: NonNullable<Parameters<DispatchStore<R>['transaction']>[1]> & {
+      resource: string;
+      wait?: boolean;
+    },
+    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    return withDispatchLock(
+      agentStorage.workflowLockPath('dispatch', JSON.stringify([storageScope, options.resource])),
+      this.contract.runtime,
+      'dispatch-commit',
+      options.wait ?? true,
+      options.signal,
+      (guard) =>
+        this.transaction(run, {
+          ...options,
+          signal: guard.signal,
+          reconcile: (before, proposed, current) => {
+            guard.assertHeld();
+            options.reconcile?.(before, proposed, current);
+          },
+        }),
+    );
+  }
   async runPickup<T>(
     input: { selection?: unknown; cancel?: string },
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,

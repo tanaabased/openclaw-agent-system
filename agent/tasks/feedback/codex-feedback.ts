@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
 import { resolve } from 'node:path';
 import { Type } from 'typebox';
@@ -190,7 +191,8 @@ async function runCodexFeedbackScoped(
       if (fresh.sourceThreadId !== activation!.sourceThreadId)
         throw new Error('feedback-schedule-owner-changed');
     }
-    const response = await store.exclusive(async (state, save, signal) => {
+    const checks = codexCommit(undefined, undefined, 'feedback');
+    const response = await store.transaction(async (state, save, signal) => {
       if (applyFeedbackScans(state.records, scans)) await save();
       if (input.action === 'next') {
         let policyObserved = false;
@@ -598,7 +600,7 @@ async function runCodexFeedbackScoped(
         }
       }
       return { status: 'idle' };
-    }, input.action !== 'next');
+    }, checks);
     if (input.action === 'context' && response.status === 'verified')
       return feedbackContextMaterial(
         response,

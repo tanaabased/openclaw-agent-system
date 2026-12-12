@@ -1,3 +1,5 @@
+import { dispatchOwner } from '../dispatch/dispatch-state.ts';
+import codexCommit from '../../codex-commit.ts';
 import { isDeepStrictEqual } from 'node:util';
 import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
 import {
@@ -221,7 +223,10 @@ export default async function codexReview(
         const latest = await journal.read();
         if (
           latest.resetGeneration !== state.resetGeneration ||
-          !isDeepStrictEqual(candidates, possibleOwners(latest))
+          !isDeepStrictEqual(
+            candidates.map(dispatchOwner),
+            possibleOwners(latest).map(dispatchOwner),
+          )
         )
           throw new Error('review-owner-changed');
         return context;
@@ -294,7 +299,8 @@ export default async function codexReview(
       };
     }
     let observeRetiredReviews: (() => Promise<void>) | undefined;
-    const result = await journal.exclusive(async (state, save, signal) => {
+    const checks = codexCommit(policy.maxConcurrentItems, undefined, 'review');
+    const result = await journal.transaction(async (state, save, signal) => {
       const now = Date.now();
       const selected = input.target
         ? state.records.filter(
@@ -384,7 +390,26 @@ export default async function codexReview(
         const owned = currentOwner.record;
         if (!owned.request) throw new Error('review-native-creation-unverified');
         await ownerPath(currentOwner);
-        return publishOwnedReview(owned, input, turnId, client, policy, () => fresh(signal), save);
+        return publishOwnedReview(
+          owned,
+          input,
+          turnId,
+          client,
+          policy,
+          () => fresh(signal),
+          save,
+          (submit) =>
+            journal.exclusive(
+              async (_state, _save, held) => {
+                await fresh(held);
+                held.throwIfAborted();
+                return submit();
+              },
+              true,
+              'review-dispatch',
+              signal,
+            ),
+        );
       }
       if (input.operation === 'publish') throw new Error('review-native-owner-required');
       if (input.operation === 'retire') {
@@ -854,8 +879,8 @@ export default async function codexReview(
           : {}),
         ...(obstacles.length ? { obstacles } : {}),
       };
-    });
-    // Receipt housekeeping must not hide a handoff the locked action already prepared.
+    }, checks);
+    // Receipt housekeeping must not hide a handoff the action already prepared.
     if (observeRetiredReviews) {
       try {
         await observeRetiredReviews();

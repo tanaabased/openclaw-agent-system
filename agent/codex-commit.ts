@@ -1,3 +1,4 @@
+import { dispatchOwner } from './tasks/dispatch/dispatch-state.ts';
 import { isDeepStrictEqual } from 'node:util';
 
 import { snapshotGuard } from '../core/merge-state-snapshot.ts';
@@ -8,11 +9,22 @@ import type { DispatchState } from './tasks/dispatch/codex-dispatch-state.ts';
 export default function codexCommit(
   limit?: number,
   ownerId?: string,
-  operation?: 'delivery' | 'continuation',
+  operation?: 'delivery' | 'continuation' | 'dispatch' | 'review' | 'feedback',
 ) {
   // Task-local effects do not own intake counters or native activity observations.
   const effectState = (record: DispatchState['records'][number] | undefined) => {
     if (operation === undefined || !record) return record;
+    if (operation === 'review') return dispatchOwner(record);
+    if (operation === 'dispatch' || operation === 'feedback')
+      return [
+        dispatchOwner(record),
+        record.issueMode,
+        record.progression,
+        record.implementationDecision,
+        record.nativeWork,
+        record.delivery?.binding,
+        record.pullRequestLink,
+      ];
     const effect = { ...record };
     delete effect.capacityObservation;
     delete effect.nativeInactive;

@@ -2333,7 +2333,7 @@ describe('agent/codex dispatch', () => {
     assert.equal((await fixtureState.request('reconcile', { id: prepared.id })).status, 'created');
   });
 
-  it('should suppress an overlapping poll while the first owns the dispatch journal', async () => {
+  it('should isolate a stalled poll while suppressing duplicate intake', async () => {
     fixtureState.deps.activation = async () => ({
       sourceThreadId: 'intake-thread',
       nativeId: 'native-intake',
@@ -2353,8 +2353,13 @@ describe('agent/codex dispatch', () => {
     };
     const first = fixtureState.next();
     await started;
-    assert.equal((await fixtureState.next()).status, 'busy');
-    release();
+    try {
+      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+      await journal.exclusive(async () => {}, false, 'review-dispatch');
+      assert.equal((await fixtureState.next()).status, 'busy');
+    } finally {
+      release();
+    }
     assert.equal((await first).status, 'routing-required');
   });
 
@@ -2393,7 +2398,7 @@ describe('agent/codex dispatch', () => {
     }
   });
 
-  it('should leave reporting unconsumed when the bounded journal wait is exhausted', async () => {
+  it('should report once when the unrelated journal lease is unavailable', async () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
     await fixtureState.request('reconcile', {
@@ -2401,7 +2406,6 @@ describe('agent/codex dispatch', () => {
       receipt: { threadId: 'issue-thread' },
     });
     await fixtureState.next();
-    const before = await fixtureState.readDispatchState();
     const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
     const lockPath = current.journal.contract.persistence.lockPath;
     const lock = properLockfile.lock;
@@ -2413,8 +2417,7 @@ describe('agent/codex dispatch', () => {
       return lock(path, options);
     };
     try {
-      assert.deepEqual(await fixtureState.report(), { status: 'busy', changed: false });
-      assert.deepEqual(await fixtureState.readDispatchState(), before);
+      assert.equal((await fixtureState.report()).status, 'report');
     } finally {
       properLockfile.lock = lock;
     }
@@ -2424,7 +2427,7 @@ describe('agent/codex dispatch', () => {
     assert.deepEqual(await fixtureState.report(), recovered);
   });
 
-  it('should wait for the journal lease for context and leave it untouched when formatting', async () => {
+  it('should read context and format without taking the journal lease', async () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
     const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
@@ -2446,7 +2449,7 @@ describe('agent/codex dispatch', () => {
           .status,
         'verified',
       );
-      refuse = true;
+      assert.equal(refuse, true);
       assert.equal(
         (await fixtureState.renderAssessment(fixtureState.result, { threadId: 'issue-thread' }))
           .status,
