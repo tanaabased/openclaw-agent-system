@@ -1005,6 +1005,46 @@ class SqliteAgentStore extends SqliteDatabase {
           assertPrivateStateLocksHeld();
           if (owner) advanceScheduleOwner(db.$client, 'installation', owner);
           const current = readScheduleHeader(tx, scope);
+          // An existing OpenClaw registration can advance without parsing its siblings.
+          // Bound the scope-wide byte budget with stored payload lengths plus escaped IDs
+          // and room for the fixed scalar fields. Near the limit use exact serialization below.
+          const prior = before[0];
+          const nextRecord = records[0];
+          if (
+            runtime === 'openclaw' &&
+            prior &&
+            nextRecord &&
+            before.length === 1 &&
+            records.length === 1 &&
+            prior.id === nextRecord.id &&
+            isDeepStrictEqual(current, expectedHeader) &&
+            isDeepStrictEqual(current, header)
+          ) {
+            const row = readRegistrationRows(tx, scope, { id: prior.id })[0];
+            if (!row || !isDeepStrictEqual(registrationRecord(row), prior))
+              throw new ErrorType('automation-journal-busy');
+            if (isDeepStrictEqual(prior, nextRecord)) return;
+            const t = automationRegistrations;
+            const siblings = tx
+              .select({
+                bytes: sql<number>`coalesce(sum(length(cast(${t.data} as blob)) +
+                length(cast(json_quote(${t.id}) as blob)) +
+                length(cast(json_quote(${t.nativeId}) as blob)) + 256),0)`.mapWith(Number),
+              })
+              .from(t)
+              .where(and(eq(t.scope, scope), sql`${t.id} != ${prior.id}`))
+              .get()!;
+            if (
+              siblings.bytes + Buffer.byteLength(JSON.stringify({ ...header, records })) + 1 <=
+              maximumLedgerBytes
+            ) {
+              tx.update(t)
+                .set(registrationRow(scope, nextRecord, row.position))
+                .where(and(eq(t.scope, scope), eq(t.id, prior.id)))
+                .run();
+              return;
+            }
+          }
           const stored = readRegistrationRows(tx, scope);
           const saved = stored.map(registrationRecord);
           if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');

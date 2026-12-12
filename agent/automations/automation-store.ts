@@ -108,6 +108,15 @@ export default class AutomationStore {
   async recordsForNativeId(id: string) {
     return (await this.readSelected(id)).records;
   }
+  async updateReviewBaseline(
+    expected: AutomationRecord,
+    baseline: NonNullable<AutomationRecord['reviewBaseline']>,
+  ) {
+    const before: AutomationLedger = { version: 1, scope: this.scope, records: [expected] };
+    const next = { ...before, records: [{ ...expected, reviewBaseline: baseline }] };
+    if (!Value.Check(ledgerSchema, next)) throw new AutomationError('automation-ownership-invalid');
+    await this.storage.write(next, before);
+  }
   async record(id: string) {
     return (await this.readSelected({ id })).records[0];
   }

@@ -107,6 +107,9 @@ describe('agent/automation-service', () => {
     );
     db.exec("UPDATE automation_registrations SET data='broken' WHERE id='other'");
     assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'another-account'), now);
+    now += 1000;
+    assert.equal(await restarted.reviewRequestBaseline(manifest, root, 'replacement'), now);
+    assert.equal((await store.record(id))?.reviewBaseline?.login, 'replacement');
   });
   it('should inject the installed prompt and reject stale, changed and cross-session bindings', async () => {
     manifest.automations = jobs([

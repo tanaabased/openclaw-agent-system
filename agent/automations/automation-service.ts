@@ -310,27 +310,16 @@ export default class AutomationService {
 
   async reviewRequestBaseline(manifest: AgentManifest, workspace: string, login: string) {
     const { store } = await this.scope(manifest, workspace);
-    // Routine scans need only this schedule. Upgrades re-read under the ledger's write contract.
-    const saved = await store.record(reviewAutomationId);
-    if (!saved?.nativeId || saved.removed || saved.retired)
+    const record = await store.record(reviewAutomationId);
+    if (!record?.nativeId || record.removed || record.retired)
       throw new AutomationError('review-request-activation-required');
-    if (saved.reviewBaseline?.login === login.toLowerCase()) return saved.reviewBaseline.at;
-    const ledger = await store.read();
-    const record = ledger.records.find(
-      (entry) =>
-        entry.id === reviewAutomationId && !entry.removed && !entry.retired && entry.nativeId,
-    );
-    if (!record) throw new AutomationError('review-request-activation-required');
     const baseline = reviewBaseline(
       login,
       record.reviewBaseline,
       (this.dependencies.now ?? Date.now)(),
       'upgrade',
     );
-    if (baseline !== record.reviewBaseline) {
-      record.reviewBaseline = baseline;
-      await store.write(ledger);
-    }
+    if (baseline !== record.reviewBaseline) await store.updateReviewBaseline(record, baseline);
     return baseline.at;
   }
 
