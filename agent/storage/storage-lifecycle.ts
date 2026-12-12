@@ -113,6 +113,7 @@ interface ScheduleLedgerStorage {
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
     owner?: InstallationRows['codexScheduleOwners'],
+    checkpoint?: 'review-baseline',
   ): Promise<void>;
 }
 

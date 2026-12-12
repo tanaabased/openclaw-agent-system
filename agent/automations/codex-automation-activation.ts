@@ -109,18 +109,20 @@ export async function inspectCodexReviewActivation(
         activationAt === undefined ? 'upgrade' : 'activation',
       );
       if (baseline !== record.reviewBaseline) {
-        // Only an upgrade needs a writable plan. Never save a one-job projection.
-        const full = await readCodexAutomationSnapshot(pluginData, dependencies);
-        const live = full.ledger.records.find((entry) => entry.id === reviewAutomationId);
+        const fresh = await readCodexAutomationSnapshot(
+          pluginData,
+          dependencies,
+          reviewAutomationId,
+        );
+        const live = fresh.ledger.records.find((entry) => entry.id === reviewAutomationId);
         if (
-          full.scope !== selected.scope ||
+          fresh.scope !== selected.scope ||
           !live ||
-          full.ledger.pending?.action.manifestId === reviewAutomationId ||
+          fresh.ledger.pending?.action.manifestId === reviewAutomationId ||
           automationHash(live) !== automationHash(record)
         )
           throw new CodexAutomationError('automation-journal-busy');
-        live.reviewBaseline = baseline;
-        await full.writeLedger(full.ledger);
+        await fresh.updateReviewBaseline(baseline);
         record.reviewBaseline = baseline;
       }
       return baseline.at;

@@ -2123,7 +2123,19 @@ describe('agent/codex-automations', () => {
       await writeFile(savedPath, stringify(saved));
       const cutoff = unchanged ? created : now;
       const activation = await inspectCodexReviewActivation(pluginData, dependencies);
+      const stale = await inspectCodexReviewActivation(pluginData, dependencies);
+      using db = new DatabaseSync(join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite'));
+      db.prepare(
+        "INSERT INTO automation_registrations(scope,id,position,data,removed) VALUES (?,'sibling',99,'broken',0)",
+      ).run(selected.scope);
       assert.equal(await activation.baseline('receiver'), cutoff);
+      await assert.rejects(stale.baseline('receiver'), /automation-journal-busy/);
+      assert.equal(
+        db
+          .prepare("DELETE FROM automation_registrations WHERE id='sibling' AND data='broken'")
+          .run().changes,
+        1,
+      );
       now += 1000;
       const restarted = await inspectCodexReviewActivation(pluginData, dependencies);
       assert.equal(await restarted.baseline('receiver'), cutoff);

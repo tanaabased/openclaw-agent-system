@@ -991,6 +991,7 @@ class SqliteAgentStore extends SqliteDatabase {
     ledger: RegistrationLedger,
     expected: RegistrationLedger,
     owner?: InstallationRows['codexScheduleOwners'],
+    checkpoint?: 'review-baseline',
   ) {
     const { records, ...header } = JSON.parse(JSON.stringify(ledger)) as RegistrationLedger;
     const { records: before, ...expectedHeader } = expected;
@@ -1005,13 +1006,13 @@ class SqliteAgentStore extends SqliteDatabase {
           assertPrivateStateLocksHeld();
           if (owner) advanceScheduleOwner(db.$client, 'installation', owner);
           const current = readScheduleHeader(tx, scope);
-          // An existing OpenClaw registration can advance without parsing its siblings.
+          // Single-registration checkpoints never replace the full schedule plan.
           // Bound the scope-wide byte budget with stored payload lengths plus escaped IDs
           // and room for the fixed scalar fields. Near the limit use exact serialization below.
           const prior = before[0];
           const nextRecord = records[0];
           if (
-            runtime === 'openclaw' &&
+            (runtime === 'openclaw' || checkpoint) &&
             prior &&
             nextRecord &&
             before.length === 1 &&
@@ -1045,6 +1046,11 @@ class SqliteAgentStore extends SqliteDatabase {
               return;
             }
           }
+          if (
+            checkpoint &&
+            (!isDeepStrictEqual(current, expectedHeader) || !isDeepStrictEqual(current, header))
+          )
+            throw new ErrorType('automation-journal-busy');
           const stored = readRegistrationRows(tx, scope);
           const saved = stored.map(registrationRecord);
           if (!current && saved.length) throw new ErrorType('automation-ownership-invalid');
@@ -1054,7 +1060,7 @@ class SqliteAgentStore extends SqliteDatabase {
           let merged: RegistrationLedger['records'][number][] = records;
           if (!isDeepStrictEqual(saved, before)) {
             // A Codex handoff authorizes one action from a plan over the whole ledger.
-            if (runtime === 'codex') throw conflict();
+            if (runtime === 'codex' && !checkpoint) throw conflict();
             // OpenClaw checkpoints one job at a time. Keep other reconcilers' edits,
             // but never grant a second writer the same job reservation.
             const latest = new Map(saved.map((r) => [r.id, r]));
