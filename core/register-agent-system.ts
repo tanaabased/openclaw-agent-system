@@ -61,6 +61,7 @@ import {
 } from '../agent/automations/automation-gateway.ts';
 import { AutomationError } from '../agent/automations/automation-errors.ts';
 import BoundCommandService from '../agent/bound-command-service.ts';
+import { createGatewayToolExecutor } from '../agent/execute-bound-tool.ts';
 import AgentCommandAuthority from '../agent/command-authority.ts';
 import AgentDoctorService from '../agent/lifecycle/doctor-service.ts';
 import AgentEnvironmentService, { resolveWorkspaceEnvironment } from '../environment/service.ts';
@@ -886,20 +887,6 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     opEnvironmentService,
   });
   environmentServiceRef.current = environmentService;
-  const commandAuthority = new AgentCommandAuthority({
-    ...(currentUid === undefined ? {} : { currentUid }),
-    manifestService,
-    async resolveCodexAgentId({ codexHome, openClawStateDir }) {
-      const config = api.runtime.config.current() as OpenClawConfig;
-      return resolveCodexCommandAgentId({
-        agentIds: listAgentIds(config),
-        codexHome,
-        ...(openClawStateDir === undefined ? {} : { openClawStateDir }),
-        resolveAgentDir: (agentId) => api.runtime.agent.resolveAgentDir(config, agentId),
-        resolveStateDir: () => api.runtime.state.resolveStateDir(),
-      });
-    },
-  });
   const doctorService = new AgentDoctorService({
     lifecycleRegistry,
     toolRegistry,
@@ -914,6 +901,21 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     excludedExecutableDirectories: excludedToolExecutableDirectories,
     logger: lifecycleLogger,
     manifestService,
+  });
+  const commandAuthority = new AgentCommandAuthority({
+    ...(currentUid === undefined ? {} : { currentUid }),
+    manifestService,
+    executeCommand: createGatewayToolExecutor({ toolRegistry, toolRuntime }),
+    async resolveCodexAgentId({ codexHome, openClawStateDir }) {
+      const config = api.runtime.config.current() as OpenClawConfig;
+      return resolveCodexCommandAgentId({
+        agentIds: listAgentIds(config),
+        codexHome,
+        ...(openClawStateDir === undefined ? {} : { openClawStateDir }),
+        resolveAgentDir: (agentId) => api.runtime.agent.resolveAgentDir(config, agentId),
+        resolveStateDir: () => api.runtime.state.resolveStateDir(),
+      });
+    },
   });
   const setupCommands: SetupCommandService = new SetupCommandService({
     baseEnvironment: process.env,

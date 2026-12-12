@@ -5,6 +5,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import AgentCommandAuthority from '../agent/command-authority.ts';
+import { createGatewayToolExecutor } from '../agent/execute-bound-tool.ts';
 import BoundCommandService from '../agent/bound-command-service.ts';
 import SetupCommandService, {
   type SetupCommandServiceDependencies,
@@ -532,6 +533,36 @@ describe('agent/setup-command-service', function () {
     }
     assert.deepEqual(environmentCalls, []);
     assert.deepEqual(requests, []);
+  });
+
+  it('should recheck warm gateway policy before credentials and deny lifecycle commands', async () => {
+    const authority = new AgentCommandAuthority({
+      rootDir: authorityRoot,
+      manifestService: dependencies.manifestService,
+      executeCommand: createGatewayToolExecutor(dependencies),
+    });
+    await authority.start();
+    try {
+      const binding = await authority.resolve(authority.issue('emori'), workspaceDir);
+      assert.ok(binding?.executeCommand);
+      const command = { command: 'gh', argv: ['--version'] };
+      const result = await binding.executeCommand(command);
+      assert.equal(result.exitCode, 0);
+      assert.ok(!result.stdout.includes('agent-private-token'));
+      assert.deepEqual(environmentCalls, ['emori']);
+      assert.equal(requests.length, 1);
+      loaded = { ...loaded, manifest: { ...loaded.manifest, github: undefined } };
+      const rejected = await binding.executeCommand(command);
+      assert.equal(rejected.exitCode, 1);
+      assert.match(rejected.stderr, /capability_not_configured|tool_unavailable/u);
+      const lifecycle = await binding.executeCommand({ command: 'lifecycle', argv: ['install'] });
+      assert.equal(lifecycle.exitCode, 1);
+      assert.match(lifecycle.stderr, /operator-command-denied/u);
+      assert.deepEqual(environmentCalls, ['emori']);
+      assert.equal(requests.length, 1);
+    } finally {
+      await authority.stop();
+    }
   });
 
   it('should apply tool policy before resolving credentials', async () => {

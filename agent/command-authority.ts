@@ -124,7 +124,7 @@ export interface AgentCommandAuthorityDependencies {
   resolveCodexAgentId?(context: CodexCommandContext): Promise<string | undefined>;
   rootDir?: string;
   socketTimeoutMs?: number;
-  /** Only an explicit setup owner supplies execution; Gateway authorities remain binding-only. */
+  /** Only a runtime owner with a bound tool registry may offer command execution. */
   executeCommand?(
     command: AgentBoundCommand,
     binding: AgentCommandBinding,
@@ -490,7 +490,7 @@ export default class AgentCommandAuthority {
     if (!isCommand(command) || Buffer.byteLength(request) > maximumCommandMessageBytes)
       throw this.#unresolved();
     const socket = createConnection(socketPath);
-    // The issuing setup scope owns the shorter execution deadline and closes this socket on expiry.
+    // The tool runtime or its enclosing setup scope owns the shorter execution deadline.
     socket.setTimeout(3_601_000, () => socket.destroy());
     let detachInput: (() => void) | undefined;
     const abort = () => socket.destroy();
