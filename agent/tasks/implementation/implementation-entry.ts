@@ -36,9 +36,7 @@ export default async function implementationEntry(
     deps.sessionStorage,
   );
   const selectedTarget = input.target ?? deps.currentTarget;
-  const candidates = (await store.inspect()).filter((entry) =>
-    selectedTarget ? entry.target.toLowerCase() === selectedTarget.toLowerCase() : true,
-  );
+  const candidates = await store.inspect(selectedTarget ? { target: selectedTarget } : undefined);
   if (candidates.length > 1)
     throw new Error('implementation-target-selection-required: select the issue URL');
   const retained = candidates[0];
@@ -103,7 +101,9 @@ export default async function implementationEntry(
     )
       throw new Error('delivery-content-update-uncertain: reconcile the original PR edit');
     if (input.deliveryOperation === 'prepare' || input.deliveryOperation === 'present') {
-      const entry = (await store.inspect()).find((record) => record.id === retained.id);
+      const entry = (await store.inspect({ id: retained.id })).find(
+        (record) => record.id === retained.id,
+      );
       if (!entry) throw new Error('implementation-entry-unavailable');
       return implementationEntryDelivery({ entry, action: input, deps });
     }
@@ -140,7 +140,7 @@ export default async function implementationEntry(
     if (await deps.managed({ repository, number: locator.number }))
       throw new Error('implementation-managed-context-changed');
     await deps.assertCurrent();
-    const entry = (await store.inspect()).find(
+    const entry = (await store.inspect({ target: canonical })).find(
       (record) => record.target === canonical && record.id === retained?.id,
     );
     checkBinding(entry);

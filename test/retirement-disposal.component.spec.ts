@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { sqliteDispatchPersistence } from '../agent/storage/dispatch-backend.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import assert from 'node:assert/strict';
@@ -201,6 +202,18 @@ describe('agent/retirement disposal', () => {
         entries.push(entry, unrelated);
         await save();
       });
+      using db = new DatabaseSync(join(root, 'agent-system-storage', 'receiver.sqlite'));
+      const saved = db.prepare('SELECT data FROM direct_entries WHERE id=?').get(unrelated.id)!;
+      const replace = db.prepare('UPDATE direct_entries SET data=? WHERE id=?');
+      replace.run('broken', unrelated.id);
+      await store.checkpoint(
+        async (entries, save) => {
+          assert.deepEqual(entries, [entry]);
+          await save();
+        },
+        { id: entry.id },
+      );
+      replace.run(String(saved.data), unrelated.id);
       const retirement = {
         digest: 'pending',
         source: 'operator',

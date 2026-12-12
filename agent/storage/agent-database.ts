@@ -1370,8 +1370,35 @@ class SqliteAgentStore extends SqliteDatabase {
     });
   }
 
-  async readDirectEntries(scope: string, kind: AgentRows['directEntries']['kind']) {
-    const rows = await this.read({ directEntries: { scope, kind } });
+  async readDirectEntries(
+    scope: string,
+    kind: AgentRows['directEntries']['kind'],
+    selection?: { id: string } | { target: string },
+  ) {
+    if (selection && 'target' in selection)
+      return this.use(true, (db) =>
+        db.transaction((tx) => {
+          const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, kind));
+          return tx
+            .select({ id: directEntries.id, target: directEntries.implementationTarget })
+            .from(directEntries)
+            .where(key)
+            .all()
+            .filter((r) => r.target?.toLowerCase() === selection.target.toLowerCase())
+            .map((r) =>
+              directValue(
+                tx
+                  .select()
+                  .from(directEntries)
+                  .where(and(key, eq(directEntries.id, r.id)))
+                  .get()!,
+              ),
+            );
+        }),
+      );
+    const rows = await this.read({
+      directEntries: { scope, kind, ...(selection ? { id: selection.id } : {}) },
+    });
     return rows.directEntries.map(directValue);
   }
 
@@ -1447,14 +1474,28 @@ class SqliteAgentStore extends SqliteDatabase {
         (tx) => {
           assertPrivateStateLocksHeld();
           const key = and(eq(directEntries.scope, scope), eq(directEntries.kind, kind));
-          const saved = tx.select().from(directEntries).where(key).all();
           if (selection) {
             const next = entries.find((v) => 'id' in v && v.id === selection.id);
             if (kind !== 'implementation' || !next || !('id' in next))
               throw new Error('implementation-state-invalid');
             const previous = expected.find((v) => 'id' in v && v.id === selection.id);
-            const row = saved.find((v) => v.id === selection.id);
-            if (selection.requireSole && saved.some((v) => v.id !== selection.id))
+            const row = tx
+              .select()
+              .from(directEntries)
+              .where(and(key, eq(directEntries.id, selection.id)))
+              .get();
+            const others = tx
+              .select({
+                id: directEntries.id,
+                implementationTarget: directEntries.implementationTarget,
+                repositoryId: directEntries.repositoryId,
+                subjectId: directEntries.subjectId,
+                bytes: sql<number>`octet_length(${directEntries.data})`.mapWith(Number),
+              })
+              .from(directEntries)
+              .where(and(key, sql`${directEntries.id} <> ${selection.id}`))
+              .all();
+            if (selection.requireSole && others.length)
               throw new Error('implementation-target-selection-required: select the issue URL');
             if (
               !isDeepStrictEqual(
@@ -1463,17 +1504,23 @@ class SqliteAgentStore extends SqliteDatabase {
               )
             )
               throw new Error('implementation-entry-conflict');
-            const others = saved.filter((v) => v.id !== selection.id);
             if (
               others.some(
                 (v) => v.implementationTarget?.toLowerCase() === next.target.toLowerCase(),
               )
             )
               throw new Error('implementation-entry-conflict');
+            // Joining the two object bodies saves one byte, offset by the array comma.
+            const retainedBytes = others.reduce(
+              (sum, { id, implementationTarget: target, repositoryId, subjectId, bytes }) =>
+                sum +
+                bytes +
+                Buffer.byteLength(JSON.stringify({ id, target, repositoryId, subjectId })),
+              0,
+            );
             if (
-              Buffer.byteLength(
-                JSON.stringify({ scope, entries: [...others.map(directValue), next] }),
-              ) > maximumDirectEntryBytes
+              retainedBytes + Buffer.byteLength(JSON.stringify({ scope, entries: [next] })) >
+              maximumDirectEntryBytes
             )
               throw new Error('The direct implementation entries exceeds its size limit.');
             const delivery = next.delivery;
@@ -1564,6 +1611,7 @@ class SqliteAgentStore extends SqliteDatabase {
             else tx.insert(directEntries).values(value).run();
             return;
           }
+          const saved = tx.select().from(directEntries).where(key).all();
           // Another observer can confirm the very same archive while the native call returns.
           const completed = entries[0];
           if (

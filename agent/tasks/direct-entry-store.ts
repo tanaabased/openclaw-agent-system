@@ -37,23 +37,23 @@ export class DirectEntryStore<S extends typeof implementationEntriesSchema | typ
     );
     this.scope = automationHash(binding);
   }
-  private async validated() {
+  private async validated(selection?: { id: string } | { target: string }) {
     const state = {
       scope: this.scope,
-      entries: await this.storage.readDirectEntries(this.scope, this.kind),
+      entries: await this.storage.readDirectEntries(this.scope, this.kind, selection),
     };
     if (!Value.Check(this.schema, state) || state.scope !== this.scope)
       throw new Error(`${this.kind}-state-invalid`);
     return state;
   }
-  async inspect() {
-    return (await this.validated()).entries;
+  async inspect(selection?: { id: string } | { target: string }) {
+    return (await this.validated(selection)).entries;
   }
   async checkpoint<T>(
     run: (entries: Static<S>, save: () => Promise<void>) => Promise<T>,
     selection?: DirectEntrySelection,
   ) {
-    const state = await this.validated();
+    const state = await this.validated(selection);
     let expected = structuredClone(state.entries);
     return run(state.entries, async () => {
       if (!Value.Check(this.schema, state)) throw new Error(`${this.kind}-state-invalid`);
