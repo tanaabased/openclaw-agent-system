@@ -896,7 +896,9 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   }
   async checkpointHeader<T>(
     generation: string | undefined,
-    change: (header: Pick<DispatchState<R>, 'retirementEffects' | 'discoveryRun'>) => T,
+    change: (
+      header: Pick<DispatchState<R>, 'retirementEffects' | 'discoveryRun' | 'openclawOccurrence'>,
+    ) => T,
     signal?: AbortSignal,
   ) {
     await this.assertManagement();

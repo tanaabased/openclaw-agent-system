@@ -746,8 +746,12 @@ export default class OpenClawDispatch {
       input.action === 'delivery';
     const feedbackChild = input.action === 'feedback' && input.operation !== 'reconcile';
     const childAction = input.action === 'context' || workAction || feedbackChild;
+    const taskId =
+      childAction && 'id' in input && input.action !== 'feedback' && input.action !== 'delivery'
+        ? input.id
+        : undefined;
     let current = await workflowFailureStep('dispatch-scope', () =>
-      this.scope(manifest, workspace),
+      this.scope(manifest, workspace, undefined, taskId),
     );
     const retained =
       'id' in input && input.id
@@ -790,7 +794,7 @@ export default class OpenClawDispatch {
       await reconcileOpenClawLifecycle({ service: this, manifest, workspace, authority });
     }
     if (input.action === 'next' && caller.jobId) {
-      const snapshot = await current.journal.read();
+      const snapshot = await current.journal.readHeader();
       if (!snapshot.discoveryRun || !sameIntakeRun(snapshot.discoveryRun, caller)) {
         const startedAt = await this.dependencies.occurrenceStartedAt?.(
           manifest,
@@ -844,37 +848,33 @@ export default class OpenClawDispatch {
           await authority.assertCurrent?.();
           current = await this.scope(manifest, workspace);
         }
-        await current.journal.transaction(
-          async (state, save) => {
-            await authority.assertCurrent?.();
-            state.discoveryRun = {
+        await authority.assertCurrent?.();
+        await current.journal.checkpointHeader(
+          snapshot.resetGeneration,
+          (latest) => {
+            if (
+              !isDeepStrictEqual(latest.openclawOccurrence, snapshot.openclawOccurrence) ||
+              (!operator &&
+                (!latest.openclawOccurrence ||
+                  !sameIntakeRun(latest.openclawOccurrence, caller))) ||
+              (!isDeepStrictEqual(latest.discoveryRun, snapshot.discoveryRun) &&
+                !(latest.discoveryRun && sameIntakeRun(latest.discoveryRun, caller)))
+            )
+              throw new Error('dispatch-occurrence-mismatch');
+            latest.discoveryRun = {
               sessionKey: caller.sessionKey,
               sessionId: caller.sessionId,
               runId: caller.runId,
             };
-            await save();
           },
-          {
-            signal: authority.signal,
-            reconcile: (_before, _proposed, latest) => {
-              // Check the pre-discovery snapshot, not just the state at the start of save.
-              if (latest.resetGeneration !== snapshot.resetGeneration)
-                throw new Error('notification-reset-stale-operation');
-              if (
-                !isDeepStrictEqual(latest.openclawOccurrence, snapshot.openclawOccurrence) ||
-                (!operator &&
-                  (!latest.openclawOccurrence ||
-                    !sameIntakeRun(latest.openclawOccurrence, caller))) ||
-                (!isDeepStrictEqual(latest.discoveryRun, snapshot.discoveryRun) &&
-                  !(latest.discoveryRun && sameIntakeRun(latest.discoveryRun, caller)))
-              )
-                throw new Error('dispatch-occurrence-mismatch');
-            },
-          },
+          authority.signal,
         );
       }
     }
-    const snapshot = await current.journal.read();
+    const snapshot =
+      input.action === 'next' && !caller.jobId
+        ? await current.journal.read()
+        : await current.journal.readHeader();
     const issueRecords = snapshot.records.filter(hasIssueTarget(current.admitted.records));
     const discoverFeedback =
       input.action === 'next' &&
@@ -932,13 +932,7 @@ export default class OpenClawDispatch {
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {
       signal: authority.signal,
-      ...(childAction &&
-      'id' in input &&
-      !retained?.predecessorId &&
-      input.action !== 'delivery' &&
-      input.action !== 'feedback'
-        ? { taskId: input.id }
-        : {}),
+      taskId: retained?.predecessorId ? undefined : taskId,
       reconcile: preserveOpenClawProgress,
       validate: (before, after) => {
         const newlyReserved = after.records.some(
