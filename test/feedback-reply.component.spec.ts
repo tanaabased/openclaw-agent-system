@@ -349,6 +349,41 @@ describe('agent/feedback-reply', () => {
       assert.equal(writes, 1);
     });
   }
+  it('allows unrelated reply drafts during selection but rejects a newly ambiguous input', async () => {
+    const store = new ReplyStore(deps.binding, deps.sessionStorage);
+    await call('compose', { target: url, privateText: 'First answer.' });
+    const edit = () =>
+      store.edit(
+        async (drafts, save) => {
+          const selected = drafts[0]!;
+          await feedbackReply(
+            {
+              action: 'reply',
+              operation: 'compose',
+              target: url,
+              privateText: 'Different answer.',
+            },
+            { ...deps, turnId: 'other', inputId: 'other' },
+          );
+          selected.publicText = 'First candidate.';
+          await save();
+        },
+        { turnId: deps.turnId, inputId: deps.inputId },
+      );
+    await edit();
+    await assert.rejects(
+      store.edit(
+        async (drafts, save) => {
+          assert.equal(drafts.length, 1);
+          await call('compose', { target: url, privateText: 'Ambiguous answer.' });
+          drafts[0]!.publicText = 'Changed candidate.';
+          await save();
+        },
+        { turnId: deps.turnId, inputId: deps.inputId },
+      ),
+      /reply-draft-conflict/,
+    );
+  });
   it('should reject a stale draft edit while a second connection publishes and records the receipt', async () => {
     const first = await sqliteAgentFixture(root, deps.binding.agentId);
     const second = await sqliteAgentFixture(root, deps.binding.agentId);

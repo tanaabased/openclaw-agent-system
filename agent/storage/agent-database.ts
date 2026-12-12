@@ -22,7 +22,7 @@ import {
 } from './recovery-rows.ts';
 import { implementationEntriesSchema } from '../tasks/implementation/implementation-entry-state.ts';
 import { entriesSchema as retirementEntriesSchema } from '../tasks/retirement/native-retirement.ts';
-import type { ReplyDraft } from '../tasks/feedback/reply-store.ts';
+import type { ReplyDraft, ReplyInput } from '../tasks/feedback/reply-store.ts';
 import {
   dispatchStorageBytes,
   dispatchStorageViolation,
@@ -1280,9 +1280,22 @@ class SqliteAgentStore extends SqliteDatabase {
     );
   }
 
-  async readReplies(scope: string) {
-    const { replyDrafts } = await this.read({ replyDrafts: { scope } });
-    return replyDrafts.sort((a, b) => a.id.localeCompare(b.id)).map(draftValue);
+  async readReplies(scope: string, input?: ReplyInput) {
+    return this.use(true, (db) =>
+      db
+        .select()
+        .from(replyDrafts)
+        .where(
+          and(
+            eq(replyDrafts.scope, scope),
+            input &&
+              and(eq(replyDrafts.turnId, input.turnId), eq(replyDrafts.inputId, input.inputId)),
+          ),
+        )
+        .all()
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(draftValue),
+    );
   }
 
   saveReplies(
@@ -1291,6 +1304,7 @@ class SqliteAgentStore extends SqliteDatabase {
     changed: ReplyDraft[],
     removed: string[],
     checkSelection: boolean,
+    input?: ReplyInput,
   ) {
     // Attach only for a send, definite rejection or provider receipt. SQLite commits
     // the draft and the installation-wide claim together before control returns to GitHub.
@@ -1314,13 +1328,24 @@ class SqliteAgentStore extends SqliteDatabase {
       db.transaction(
         (tx) => {
           assertPrivateStateLocksHeld();
-          // Selection, update deduplication and retirement all depend on the whole session.
+          // Recheck the original selection for ambiguity, then only the reserved rows.
           const ids = [...changed.map(({ id }) => id), ...removed];
           const scopeKey = eq(replyDrafts.scope, scope);
           const rows = tx
             .select()
             .from(replyDrafts)
-            .where(checkSelection ? scopeKey : and(scopeKey, inArray(replyDrafts.id, ids)))
+            .where(
+              and(
+                scopeKey,
+                checkSelection
+                  ? input &&
+                      and(
+                        eq(replyDrafts.turnId, input.turnId),
+                        eq(replyDrafts.inputId, input.inputId),
+                      )
+                  : inArray(replyDrafts.id, ids),
+              ),
+            )
             .all();
           const expectedCount = checkSelection
             ? expected.size

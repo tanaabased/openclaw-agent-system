@@ -1,4 +1,4 @@
-import type { ReplyDraft as Draft } from '../tasks/feedback/reply-store.ts';
+import type { ReplyDraft as Draft, ReplyInput } from '../tasks/feedback/reply-store.ts';
 import type { NotificationResetRecord } from '../notification-reset-state.ts';
 import type { DirectEntry, DirectEntrySelection } from './local-operation-rows.ts';
 import type { PickupEnrollment } from '../issue-pickup-enrollment.ts';
@@ -63,13 +63,14 @@ type DirectRow = AgentRows['directEntries'];
 export interface SessionStorage {
   workflowLockPath(family: AgentLockFamily, scope: string): string;
   hasReplyPublication(draft: Pick<Draft, 'authorNodeId' | 'publication'>): Promise<boolean>;
-  readReplies(scope: string): Promise<Draft[]>;
+  readReplies(scope: string, input?: ReplyInput): Promise<Draft[]>;
   saveReplies(
     scope: string,
     expected: ReadonlyMap<string, string>,
     changed: Draft[],
     removed: string[],
     checkSelection: boolean,
+    input?: ReplyInput,
   ): Promise<void>;
   readDirectEntries(
     scope: string,
