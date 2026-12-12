@@ -947,14 +947,17 @@ export default class IssueDeliveryProvider {
     }
     const issueEndpoint = `repos/${repository}/issues/${number}`;
     const pullEndpoint = `repos/${repository}/pulls/${number}`;
-    const current = identities(
-      await this.#github(
-        github,
-        ['api', issueEndpoint, '--jq', '[.assignees[]|{login,nodeId:.node_id}]'],
-        input.signal,
-      ),
-      'pull request assignees',
-    );
+    const current =
+      recipients.length === 0
+        ? []
+        : identities(
+            await this.#github(
+              github,
+              ['api', issueEndpoint, '--jq', '[.assignees[]|{login,nodeId:.node_id}]'],
+              input.signal,
+            ),
+            'pull request assignees',
+          );
     const currentLogins = new Set(current.map(({ login }) => login.toLowerCase()));
     const missingAssignees = recipients.filter(
       ({ login }) => !currentLogins.has(login.toLowerCase()),
@@ -1025,7 +1028,9 @@ export default class IssueDeliveryProvider {
         ),
         'requested reviewers',
       );
-      const reviewed = await this.#completedReviewers(github, pullEndpoint, input.signal);
+      const reviewed = missingReviewers.every(({ login }) => requested.has(login.toLowerCase()))
+        ? new Set<string>()
+        : await this.#completedReviewers(github, pullEndpoint, input.signal);
       for (const { login } of missingReviewers) {
         if (!requested.has(login.toLowerCase()) && !reviewed.has(login.toLowerCase()))
           throw new Error(`GitHub did not request review from ${login} on pull request ${number}.`);
