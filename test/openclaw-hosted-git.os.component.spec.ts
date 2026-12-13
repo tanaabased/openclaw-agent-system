@@ -30,7 +30,7 @@ describe('openclaw hosted git startup compatibility', () => {
       await preserveHostedGitPrecedence('2026.11.13', () => root);
       assert.equal(resolveGit(), gatewayGit);
 
-      for (const version of ['2026.11.12', '2026.12.8']) {
+      for (const version of ['2026.11.12', '2026.12.8', '2026.12.9']) {
         await chmod(gatewayGit, 0o751);
         await preserveHostedGitPrecedence(version, () => root);
         assert.equal(resolveGit(), managedGit);

@@ -10,7 +10,7 @@ references for product behavior.
 - Bun from [.bun-version](./.bun-version) for installs, scripts, and builds
 - Node.js from [.node-version](./.node-version) for tests and OpenClaw
 - Homebrew dependencies from [Brewfile](./Brewfile)
-- OpenClaw 2026.12.8 for development (minimum Gateway version: 2026.11.12)
+- OpenClaw 2026.12.9 for development (minimum Gateway version: 2026.11.12)
 - A configured `tanaabot` agent with usable model authentication only for the recommended live DevGuard workflow
 
 OpenClaw does not support running the Gateway under Bun. Agent System bundles application code for Node.js. OpenClaw supplies the SDK. The package includes the TypeBox declarations used by the public manifest API.

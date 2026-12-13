@@ -713,8 +713,8 @@ configuration reference for cleanup before deleting the final managed agent.
 Before applying setup or agent settings, Install checks the OpenClaw host and shared
 Codex prerequisite only when the workspace declares
 [`agent.runtime: codex`](./MANIFEST.md#agent) or this agent has an effective
-Codex runtime binding. The plugin version is pinned in Agent System's
-the release metadata for the running OpenClaw version. It installs a missing plugin,
+Codex runtime binding. Agent System selects the [pinned plugin version](./README.md#version-compatibility)
+for the running OpenClaw host. It installs a missing plugin,
 enables a matching disabled installation, and reuses a matching installation across
 agents in the same profile. Codex remains a separate OpenClaw-managed
 package and owns its app-server dependency. Setup-skip flags do not skip this
@@ -727,11 +727,11 @@ silently replace it. Failures report exit details and a failure category without
 upstream output.
 
 After reviewing the shared installation, an operator can explicitly select the
-declared release through OpenClaw. Use `2026.12.1` for hosts from `2026.12.1` through `2026.12.7`, or `2026.11.12` for earlier supported hosts:
+declared release through OpenClaw. This example uses OpenClaw `2026.12.9`.
 
 ```sh
 openclaw plugins inspect codex --json
-openclaw plugins install npm:@openclaw/codex@2026.12.8 --force --pin --accept-capabilities
+openclaw plugins install npm:@openclaw/codex@2026.12.9 --force --pin --accept-capabilities
 ```
 
 `--skip-setup` skips both phases regardless of consent; combining the two phase

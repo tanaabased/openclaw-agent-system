@@ -25,10 +25,10 @@ const job = (id: string) => ({
   state: {},
 });
 describe('agent/automation-gateway', () => {
-  const staleInstance = () =>
+  const staleInstance = (plugin = 'codex') =>
     Object.assign(
       new Error(
-        'PluginInstanceUnavailableError: Plugin codex was reloaded or disabled; use its current tools.',
+        `PluginInstanceUnavailableError: Plugin ${plugin} was reloaded or disabled; use its current tools.`,
       ),
       {
         name: 'GatewayClientRequestError',
@@ -76,9 +76,7 @@ describe('agent/automation-gateway', () => {
         adds++;
         if (adds === 1) {
           if (committed) jobs.push(saved);
-          const error = staleInstance();
-          error.message = error.message.replace('Plugin codex', 'Plugin agent-system');
-          throw error;
+          throw staleInstance('agent-system');
         }
         jobs.push(saved);
         return saved;
@@ -111,9 +109,7 @@ describe('agent/automation-gateway', () => {
           if (adds === 2 && ending === 'denied') throw new Error('permission denied');
           if (adds === 2 && ending === 'committed') jobs.push(saved);
           if (adds <= 2) {
-            const error = staleInstance();
-            error.message = error.message.replace('Plugin codex', 'Plugin agent-system');
-            throw error;
+            throw staleInstance('agent-system');
           }
           jobs.push(saved);
           return saved;
@@ -139,6 +135,22 @@ describe('agent/automation-gateway', () => {
         assert.equal(lists, ending === 'deadline' ? 2 : 1);
       }
     });
+
+  it('should never retry unguarded activations or other patches during plugin reload', async () => {
+    for (const params of [
+      { id: 'reports', patch: { enabled: true } },
+      { id: 'reports', expectedConfigRevision: 'v1', patch: { enabled: false } },
+      { id: 'reports', expectedConfigRevision: 'v1', patch: { enabled: true, name: 'new' } },
+    ]) {
+      let calls = 0;
+      const request = createAutomationGateway(async () => {
+        calls++;
+        throw staleInstance('agent-system');
+      });
+      await assert.rejects(request('cron.update', params), { code: 'automation-gateway-rejected' });
+      assert.equal(calls, 1);
+    }
+  });
 
   for (const method of ['sessions.resolve', 'sessions.list'] as const)
     it(`should recover the same stale ${method} read with capped backoff and no reload`, async () => {

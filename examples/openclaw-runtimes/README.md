@@ -89,6 +89,10 @@ until [[ -r "$wrapper" && ! -x "$wrapper" ]]; do
 done
 test -x "$wrapper.openclaw" || fail_wrapper_check 'legacy wrapper missing or not executable after restart'
 
+# should reuse the shared codex plugin after gateway startup
+cd "$GITHUB_WORKSPACE/examples/openclaw-runtimes/codex"
+openclaw agent-system install --skip-setup --yes --json | jq -e '.outcomes | any(.code == "codex-plugin-unchanged" and .status == "unchanged")'
+
 # should retain codex native execution identity path and operator boundaries
 openclaw agent \
   --agent runtime-codex \
