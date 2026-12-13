@@ -1162,6 +1162,20 @@ describe('agent/openclaw-delivery', () => {
     assert.equal(pushes, 1);
     assert.equal(creates, 1);
   });
+  it('should push a new commit without reading or restoring a removed closing link', async () => {
+    await publish();
+    await request('link');
+    linked = false;
+    input.resolveRecipients = async () => {
+      throw new Error('unexpected recipient lookup');
+    };
+    failLink = true;
+    head = 'b'.repeat(40);
+    await publish();
+    assert.equal(remote, head);
+    assert.equal(linked, false);
+    assert.equal(linkWrites, 1);
+  });
   it('should prepare a new commit on the retained delivery without changing its receipt', async () => {
     await publish();
     const retained = structuredClone(record.delivery!);
@@ -1398,6 +1412,7 @@ describe('agent/openclaw-delivery', () => {
       assert.equal(record.delivery!.pushedHead, retained.pushedHead);
       input.record = record = structuredClone(record);
       input.connect = connect;
+      failLink = true;
       await publish();
       assert.equal(record.delivery!.id, retained.id);
       assert.deepEqual(record.delivery!.pullRequest, retained.pullRequest);

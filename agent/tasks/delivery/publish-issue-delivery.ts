@@ -10,6 +10,7 @@ interface DeliveryState {
   contentUpdate?: IssueDeliveryInput['contentUpdate'];
   contentUpdateAttempted?: boolean;
   reconciled: boolean;
+  commitOnly?: true;
 }
 
 /** both native hosts resume the same publication, preserving receipts after partial failure. */
@@ -134,7 +135,11 @@ export default async function publishIssueDelivery(input: {
   await authorize();
   if (delivery.pendingPush?.head === head)
     operation.previousHeadSha = delivery.pendingPush.previousHead;
-  await provider.publish(operation);
+  if (delivery.commitOnly && delivery.pullRequest && !delivery.contentUpdate) {
+    // verify the exact pr and new head without restoring metadata removed by collaborators.
+    await provider.inspect(operation);
+  } else await provider.publish(operation);
+  delete delivery.commitOnly;
   delete delivery.pendingPush;
   delete delivery.contentUpdate;
   delete delivery.contentUpdateAttempted;

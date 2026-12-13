@@ -2092,6 +2092,27 @@ describe('agent/codex-delivery', () => {
     assert.equal(creates, 1);
     assert.ok(!gitCalls.some((argv) => argv.includes('push')));
   });
+  it('should leave closing links and recipients alone on a commit-only push', async () => {
+    const configured = structuredClone(manifest);
+    configured.github['issue-assignment'].reviewers = [
+      { login: 'reviewer', 'node-id': 'U_reviewer' },
+    ];
+    await writeFile(join(workspace, 'agent.yaml'), JSON.stringify(configured));
+    await publish();
+    await request('link');
+    assert.deepEqual(requestedReviewers, ['reviewer']);
+    requestedReviewers = [];
+    assignedRecipients = [];
+    providerLink = false;
+    failRecipient = true;
+    head = 'b'.repeat(40);
+    await publish();
+    assert.equal(remote, head);
+    assert.equal(linkReads, 0);
+    assert.equal(providerLink, false);
+    assert.deepEqual(assignedRecipients, []);
+    assert.deepEqual(requestedReviewers, []);
+  });
   it('should update the same pr when collaborator work is incorporated', async () => {
     await store.exclusive(async (state, save) => {
       const record = state.records[0]!;
@@ -2297,7 +2318,9 @@ describe('agent/codex-delivery', () => {
       assert.equal(remote, head);
       assert.equal((await store.read()).records[0]!.delivery!.pushedHead, retained.pushedHead);
       deps.git = git;
+      providerLink = false;
       await publish();
+      assert.equal(providerLink, false);
       const recovered = (await store.read()).records[0]!.delivery!;
       assert.equal(recovered.id, retained.id);
       assert.deepEqual(recovered.pullRequest, retained.pullRequest);

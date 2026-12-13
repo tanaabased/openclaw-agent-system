@@ -60,6 +60,7 @@ import {
   prepareDeliverySuccessor,
   selectDeliveryDestination,
   deliveryContentUpdate,
+  isCommitOnlyDelivery,
 } from './delivery-preparation.ts';
 import selectFeedbackStage from '../feedback/feedback-stage.ts';
 import bindIssuePullRequest from './issue-pr-binding.ts';
@@ -795,7 +796,9 @@ async function runCodexDeliveryScoped(
           ? { repository, operation: input.action }
           : undefined,
       );
-      if (!adoptedPullRequest && !adopted)
+      const commitOnly = isCommitOnlyDelivery(previous, input);
+      const needsRecipients = !adoptedPullRequest && !adopted && !commitOnly;
+      if (needsRecipients)
         await current.store.identities.resolve(
           current.manifest.github?.notifications,
           connected.client,
@@ -810,7 +813,7 @@ async function runCodexDeliveryScoped(
                 Boolean(record.manualIssue),
               )
             : undefined;
-      if (!adoptedPullRequest && !adopted)
+      if (needsRecipients)
         resolvePullRequestRecipients(
           recipients ?? (intake.assignment ? undefined : []),
           intake.assignment?.actor,
@@ -879,6 +882,7 @@ async function runCodexDeliveryScoped(
               }
             : {}),
         reconciled: false,
+        ...(commitOnly ? { commitOnly: true as const } : {}),
         attached: previous?.attached ?? false,
         notices: previous?.notices ?? [],
       };
