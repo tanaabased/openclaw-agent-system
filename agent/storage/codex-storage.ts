@@ -2,7 +2,7 @@ import { bindInstallationStore, defaultStorageBackend } from './backend.ts';
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { codexPackageRoot } from '../codex-paths.ts';
 import CodexSidebarJournal from '../codex-sidebar-journal.ts';
 import { bindPickupStore } from './pickup-backend.ts';
 import type { SqliteInstallation } from './storage-lifecycle.ts';
@@ -24,14 +24,7 @@ export function codexStoragePaths(pluginData: string) {
     verifyCodexScheduleSource: true,
     agentRoot: join(pluginData, 'agent-system-storage'),
     installationRoot: resolve(pluginData, 'instance'),
-    schemaRoot: fileURLToPath(
-      new URL(
-        import.meta.url.endsWith('/codex/codex-runtime.js')
-          ? '../agent/storage/'
-          : '../../agent/storage/',
-        import.meta.url,
-      ),
-    ),
+    schemaRoot: join(codexPackageRoot, 'agent/storage'),
   };
 }
 

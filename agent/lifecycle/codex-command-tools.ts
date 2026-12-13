@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { codexPackageRoot } from '../codex-paths.ts';
 
 import BoundToolRuntime from '../../api/bound-runtime.ts';
 import createToolCliRunner from '../../api/cli-runner.ts';
@@ -74,9 +74,8 @@ export async function codexCommandTools(
   assertScope?: () => Promise<void>,
 ) {
   const manifest = selected.manifest.manifest;
-  const packageDir = fileURLToPath(new URL('../../', import.meta.url));
   const exclusions = excludedToolExecutableDirectories(manifest, selected.workspaceDir, [
-    join(packageDir, 'bin'),
+    join(codexPackageRoot, 'bin'),
     codexShimDirectory(pluginData),
   ]);
   const base = dependencies.baseEnvironment ?? process.env;
@@ -154,7 +153,7 @@ export async function codexCommandTools(
     sqliteInstallation: codexStorageLocation(pluginData, manifest),
     environmentService: { loadForWorkspace: loadEnvironment('gog') },
   });
-  const ssh = createGitSshResources(packageDir, {
+  const ssh = createGitSshResources(codexPackageRoot, {
     ...shared,
     baseEnvironment: { ...baseEnvironment, PATH: paths.childPath },
     homeDirectory: homedir(),
