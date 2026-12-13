@@ -82,6 +82,7 @@ export const dispatchRecordProperties = {
         turnId: Type.Optional(text),
         draft: reviewDraftSchema,
         authorLogin: Type.Optional(text),
+        coveredRequest: Type.Optional(hash),
         attempted: Type.Boolean(),
         rejected: Type.Optional(Type.Boolean()),
         receipt: Type.Optional(

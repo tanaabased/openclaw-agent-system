@@ -49,6 +49,7 @@ import reviewRouteAvailable from './openclaw-review-route.ts';
 import observeReview, {
   observeReviewCI,
   observeReviewTarget,
+  reviewObserved,
   type ReviewDiscoveryReads,
 } from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
@@ -779,7 +780,7 @@ export default async function openClawReview(
         const fingerprint = observed.fingerprint!;
         if (
           record.sessionCreation?.verified &&
-          record.reviewObservation === fingerprint &&
+          reviewObserved(record, observed) &&
           !record.nativeTurns?.some((e) => e.role === 'review')
         ) {
           if (target) return { status: 'unchanged', target: url };

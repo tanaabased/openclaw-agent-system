@@ -49,7 +49,7 @@ import routingInstructions, {
   routingInstructionsReference,
 } from '../../models/routing-instructions.ts';
 import { admitReview, reviewKey } from './review-admission.ts';
-import observeReview from './review-observation.ts';
+import observeReview, { reviewObserved } from './review-observation.ts';
 import reviewClaimSource from './review-claim-source.ts';
 import workflowFailure from '../workflow-failure.ts';
 import reviewContext, {
@@ -637,7 +637,7 @@ export default async function codexReview(
               ) {
                 pending.reviewObservation = fingerprint;
                 await save();
-              } else if (pending.reviewObservation !== fingerprint) {
+              } else if (!reviewObserved(pending, observed)) {
                 if (observed.status === 'ready' && observed.item.itemType === 'pull-request') {
                   const attempt = {
                     id: automationHash([pending.id, fingerprint, turnId]),

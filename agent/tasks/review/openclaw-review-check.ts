@@ -12,6 +12,7 @@ import { reviewReadOrder, reviewWorkReads } from './review-read-order.ts';
 import {
   observeReviewCI,
   observeReviewTarget,
+  reviewObserved,
   type ReviewDiscoveryReads,
 } from './review-observation.ts';
 import { reviewKey, type ReviewAdmission } from './review-admission.ts';
@@ -167,7 +168,7 @@ export default async function openClawReviewCheck(
       if (
         observed.status === 'ready' &&
         (!r?.sessionCreation?.verified ||
-          observed.fingerprint !== r.reviewObservation ||
+          !reviewObserved(r, observed) ||
           r.nativeTurns?.some((t) => t.role === 'review' && t.turn.status === 'attempted'))
       )
         return result(true);

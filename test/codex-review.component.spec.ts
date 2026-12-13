@@ -27,6 +27,7 @@ describe('agent/tasks/review native first review', () => {
   let loseSubmission: boolean;
   let authorized: boolean;
   let requestAt: number;
+  let requestId: string;
   let assignedIssue: typeof f.fixture.item;
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
@@ -39,6 +40,7 @@ describe('agent/tasks/review native first review', () => {
     writes = 0;
     loseSubmission = false;
     authorized = true;
+    requestId = 'E_review';
     requestAt = Date.parse('2020-01-01T00:00:00Z');
     await writeFile(
       join(f.workspace, 'agent.yaml'),
@@ -104,7 +106,7 @@ describe('agent/tasks/review native first review', () => {
         }),
         reviewRequests: {
           latest: async () => ({
-            nodeId: 'E_review',
+            nodeId: requestId,
             databaseId: 33,
             event: authorized ? 'review_requested' : 'review_request_removed',
             createdAt: new Date(requestAt).toISOString(),
@@ -114,7 +116,7 @@ describe('agent/tasks/review native first review', () => {
           current: async () =>
             authorized
               ? {
-                  nodeId: 'E_review',
+                  nodeId: requestId,
                   databaseId: 33,
                   event: 'review_requested',
                   createdAt: new Date(requestAt).toISOString(),
@@ -584,11 +586,14 @@ describe('agent/tasks/review native first review', () => {
     await start();
     const thread = 'issue-thread';
     assert.equal((await call('context', {}, thread)).status, 'verified');
+    requestId = 'E_changed_checks';
     ci = { ...ci, state: 'settled', passing: true, changeFingerprint: 'successful-rerun' };
     const draft = { event: 'APPROVE', body: 'Reviewed the unchanged revision.', comments: [] };
     assert.equal((await call('publish', { draft }, thread)).status, 'published');
     assert.equal(writes, 1);
     assert.equal(reviews[0]?.commitId, ci.head);
+    Object.assign(f.native!, { status: 'idle', turnEnded: true });
+    assert.equal((await call('next', { projects: f.projects })).status, 'evidence-prepared');
   });
 
   it('should distinguish a retained validation failure from an unconfirmed provider write', async () => {
@@ -779,6 +784,7 @@ describe('agent/tasks/review native first review', () => {
       'nativeHandoff' in next && JSON.stringify(next.nativeHandoff).includes('issue-thread'),
     );
     Object.assign(f.native!, { turnId: 'updated-turn', status: 'active', turnEnded: false });
+    requestId = 'E_during_review';
     assert.equal(
       (await publish('APPROVE', 'The new result resolves the finding.')).status,
       'published',
@@ -796,6 +802,9 @@ describe('agent/tasks/review native first review', () => {
     });
     assert.equal((await call('reconcile', { target })).status, 'reconciled');
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
+    requestId = 'E_after_review';
+    assert.equal((await call('reconcile', {}, 'issue-thread')).status, 'reconciled');
+    assert.equal((await call('next', { projects: f.projects })).status, 'evidence-prepared');
   });
 
   it('should honor operator model selections without requiring a request or activating a schedule', async () => {
