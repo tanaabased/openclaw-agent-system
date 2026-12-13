@@ -2,7 +2,7 @@ import type { DispatchRequest } from '../../../credentials/session-dispatch.ts';
 import { nativeObject } from '../../../utils/native-object.ts';
 import { completeOpenClawMessage, openClawHistoryPages } from '../../openclaw-history.ts';
 import type { DispatchCaller } from '../../openclaw-session-create.ts';
-import { resultValue } from '../context/openclaw-native-material.ts';
+import { nestedCall, nestedToolResult, resultValue } from '../context/openclaw-native-material.ts';
 import { taskResponse } from './task-response.ts';
 
 export default function openClawResponse(
@@ -30,7 +30,31 @@ export default function openClawResponse(
     } catch {
       failure = true;
     }
+    const dispatch = ['agent_system_dispatch'];
+    const nestedParents = new Set<string>();
+    const outputs: { parent?: unknown; value: unknown }[] = [];
     for (const partial of pages.flat()) {
+      const child = nestedCall(partial, dispatch);
+      if (child && child.runId === caller.runId) {
+        if (
+          nativeObject(partial.__openclaw) &&
+          partial.__openclaw.runId !== undefined &&
+          partial.__openclaw.runId !== caller.runId
+        )
+          continue;
+        foundRun = true;
+        try {
+          const result = await nestedToolResult(request, caller, partial, dispatch, child);
+          if (!result) continue;
+          const value = resultValue(result);
+          if (!nativeObject(value)) continue;
+          if (typeof child.parentToolCallId === 'string') nestedParents.add(child.parentToolCallId);
+          outputs.push({ value });
+        } catch {
+          failure = true;
+        }
+        continue;
+      }
       if (!nativeObject(partial.__openclaw) || partial.__openclaw.runId !== caller.runId) continue;
       foundRun = true;
       if (
@@ -43,7 +67,7 @@ export default function openClawResponse(
       try {
         const message = await completeOpenClawMessage(request, caller, partial);
         const value = resultValue(message);
-        if (message.toolName === 'agent_system_dispatch') yield value;
+        if (message.toolName === 'agent_system_dispatch') outputs.push({ value });
         else if (
           nativeObject(value) &&
           nativeObject(value.tool) &&
@@ -51,11 +75,14 @@ export default function openClawResponse(
           value.tool.name === 'agent_system_dispatch' &&
           nativeObject(value.result)
         )
-          yield resultValue(value.result);
+          outputs.push({ parent: message.toolCallId, value: resultValue(value.result) });
       } catch {
         failure = true;
       }
     }
+    // Older hosts expose a wrapper; current hosts can also publish its child activity.
+    for (const { parent, value } of outputs)
+      if (typeof parent !== 'string' || !nestedParents.has(parent)) yield value;
     if (failure || !foundRun) throw new Error('response-history-incomplete');
   });
 }

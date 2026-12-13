@@ -194,7 +194,7 @@ fi
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --slurpfile fixtures "$TMPDIR/notification-fixture-intake.json" '[.[].records[] | select(.intakeId as $id | any($fixtures[0][]; .id == $id))]' > "$TMPDIR/notification-started.json"
 jq -e 'all(.[]; .routingInstructions.requestedSkill == "intake-routing" and .routingInstructions.skill.name == "intake-routing" and (.routingInstructions.skill.digest | length) == 64 and .routingInstructions.guidance.source == "file" and (.routingInstructions.guidance.content | contains("Keep disposable cleanup plans bounded.")))' "$TMPDIR/notification-started.json"
 for conversation in $(jq -r '.[].threadId' "$TMPDIR/notification-started.json"); do
-  openclaw-fixture-gateway sessions.describe --params "$(jq -nc --arg key "$conversation" '{key:$key}')" --json | jq -e '.session.parentSessionKey == "agent:intake-tanaabot:main" and .session.spawnDepth == 0 and .session.spawnedBy == null'
+  openclaw-fixture-gateway sessions.describe --params "$(jq -nc --arg key "$conversation" '{key:$key}')" --json | jq -e --arg key "$conversation" '.session.key == $key and (.session.parentSessionKey == null or .session.parentSessionKey == "agent:intake-tanaabot:main") and (.session.spawnDepth == null or .session.spawnDepth == 0) and .session.spawnedBy == null'
 done
 
 # should finish one native assessment while two unrelated responses remain held

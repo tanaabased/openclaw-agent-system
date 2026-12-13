@@ -129,7 +129,8 @@ openclaw agent-system tool gh -- api --method POST repos/tanaabased/big-test-buc
 number=$(jq -er .number "$TMPDIR/notification-issue.json")
 stage=assign-issue
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
-openclaw agent-system tool gh -- api --method POST "repos/tanaabased/big-test-bucket/issues/$number/assignees" -f 'assignees[]=tanaabot' | jq -e 'any(.assignees[]; .login == "tanaabot")'
+openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/issues/$number" | jq -e --argjson number "$number" '.number == $number and .state == "open" and .user.login == "emoriwan"'
+node --import tsx "$GITHUB_WORKSPACE/scripts/notification-fixture-github.ts" assign --number "$number" | jq -e 'any(.assignees[]; .login == "tanaabot")'
 
 # should complete native assessment after intake creates the issue chat
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
@@ -299,7 +300,7 @@ source_id=$(jq -er '[.[] | select(.user.login == "tanaabot" and .in_reply_to_id 
 job=github-review-request
 for pass in 1 2; do
   run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
-  node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id" || exit 1
+  node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id" quiet-review || exit 1
   node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --arg source "$source_id" --slurpfile approval "$TMPDIR/notification-approval.json" '
     [.[].records[] | select(.reviewAdmission.issue.number == $pr)] |
     length == 1 and .[0].sessionCreation.verified and

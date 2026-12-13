@@ -47,6 +47,18 @@ describe('aimock context material', () => {
         },
       ],
     } as ChatCompletionRequest;
+    const resumed = structuredClone(request);
+    resumed.messages.unshift({
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        { id: initialId, type: 'function', function: { name: 'dispatch_action', arguments: '{}' } },
+      ],
+    });
+    assert.deepEqual(
+      contextMaterialExchange(resumed).pending,
+      contextMaterialExchange(request).pending,
+    );
     // A scenario asserting each page must receive the original material request.
     assert.deepEqual(contextMaterialExchange(request, [transport.tool]), { request });
     const offsets = new Set<number>();

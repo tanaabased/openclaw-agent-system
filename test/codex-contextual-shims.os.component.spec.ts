@@ -124,7 +124,7 @@ esac`,
     await installCodexSetup(data, undefined, { codexHome: profile, baseEnvironment: env });
     await declaredShims(shims, join(bin, 'agent-system'), commands, true, profile, commands);
   }
-  it('uses the bound accounts in the workspace, linked checkout and another agent repository', async () => {
+  async function configuredRepositories() {
     ok(workspace, 'git', ['init', '-q']);
     ok(workspace, 'git', ['commit', '--allow-empty', '-qm', 'fixture']);
     const tree = join(workspace, 'trees', 'repo', 'feature');
@@ -135,11 +135,18 @@ esac`,
       join(host, 'agent.yaml'),
       'schema-version: 1\nagent: { id: other, name: Other }\n',
     );
+    return tree;
+  }
+  it('uses the bound accounts in the workspace, linked checkout and another agent repository', async () => {
+    const tree = await configuredRepositories();
     for (const cwd of [workspace, tree, host]) {
       assert.equal(ok(cwd, 'git', ['config', 'user.name']), 'Managed');
       assert.equal(JSON.parse(ok(cwd, 'gh', ['api', 'user'])).login, 'manager');
       assert.equal(ok(cwd, 'gog', ['drive', 'ls']), 'one@example.com');
     }
+  });
+  it('preserves nested command arguments and rejects account and policy overrides', async () => {
+    const tree = await configuredRepositories();
     // A real gh may share its bin directory with an alias into a different profile.
     const other = join(root, 'other/plugins/data/agent-system-other/declared-bin');
     await mkdir(other, { recursive: true });

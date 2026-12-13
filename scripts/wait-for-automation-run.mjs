@@ -215,7 +215,39 @@ export async function waitForAutomationRun(
         const page = JSON.parse(result.stdout);
         nativeId = page.nativeId;
         readAllowance = 30_000;
-        if (assertAutomationRun(page, runId, id, () => {}, expected)) return;
+        if (
+          expected === 'quiet-review' &&
+          id === 'github-review-request' &&
+          page.entries[0]?.execution === 'skipped'
+        ) {
+          const receipt = run('openclaw', [
+            'gateway',
+            'call',
+            'cron.runs',
+            '--params',
+            JSON.stringify({ id: nativeId, runId, limit: 1, offset: 0 }),
+            '--json',
+          ]);
+          assert.equal(receipt.status, 0);
+          const entries = JSON.parse(receipt.stdout).entries;
+          assert.equal(entries.length, 1);
+          const entry = entries[0];
+          assert.equal(entry.jobId, nativeId);
+          assert.equal(entry.runId, runId);
+          assert.equal(entry.status, 'skipped');
+          assert.equal(entry.error, 'queued manual run skipped: trigger condition not met');
+          return;
+        }
+        if (
+          assertAutomationRun(
+            page,
+            runId,
+            id,
+            () => {},
+            expected === 'quiet-review' ? 'ok' : expected,
+          )
+        )
+          return;
       }
       const remaining = deadline - now();
       if (remaining > 0) await sleep(Math.min(2000, remaining));
@@ -344,7 +376,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     const [id, runId, expected = 'ok'] = process.argv.slice(2);
     assert.ok(id && runId, 'an automation id and native run id are required');
-    assert.ok(['ok', 'error'].includes(expected), 'expected execution must be ok or error');
+    assert.ok(['ok', 'error', 'quiet-review'].includes(expected), 'unknown expected execution');
     await waitForAutomationRun(id, runId, expected);
     process.stdout.write(`${id}: native run completed\n`);
   }

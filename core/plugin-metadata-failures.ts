@@ -196,7 +196,7 @@ export default function pluginMetadataFailures(
   check(
     codexPluginRequirement(packageMetadata) !== undefined,
     'codex-prerequisite-pin',
-    'Agent System must declare one exact @openclaw/codex pin under openclaw.agentSystem.codexPlugin',
+    'Agent System must declare exact @openclaw/codex pins for the supported hosts',
   );
   check(
     packageMetadata.dependencies?.['@openclaw/codex'] === undefined &&

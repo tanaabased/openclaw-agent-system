@@ -46,7 +46,7 @@ export function resultValue(
 }
 
 // Tool Search also publishes the child call and its terminal result as one native activity.
-function nestedCall(message: Record<string, unknown>, names: string[]) {
+export function nestedCall(message: Record<string, unknown>, names: string[]) {
   if (
     message.role !== 'custom' ||
     message.customType !== 'openclaw.nested-tool.v1' ||
@@ -68,6 +68,36 @@ function nestedCall(message: Record<string, unknown>, names: string[]) {
     return call;
 }
 
+export async function nestedToolResult(
+  request: DispatchRequest,
+  scope: HistoryScope,
+  partial: Record<string, unknown>,
+  names: string[],
+  child: Record<string, unknown>,
+) {
+  const message = await completeOpenClawMessage(request, scope, partial);
+  const call = nestedCall(message, names);
+  if (
+    !call ||
+    call.id !== child.id ||
+    call.name !== child.name ||
+    call.runId !== child.runId ||
+    call.parentToolCallId !== child.parentToolCallId
+  )
+    throw new Error('material-native-history-invalid');
+  const result = (message.content as unknown[])[1];
+  if (
+    nativeObject(result) &&
+    result.type === 'toolResult' &&
+    result.isError === false &&
+    result.toolName === call.name &&
+    result.toolCallId === call.id &&
+    result.runId === call.runId &&
+    result.parentToolCallId === call.parentToolCallId
+  )
+    return result;
+}
+
 export async function* openClawMaterialReceipts(
   request: DispatchRequest,
   scope: HistoryScope,
@@ -79,27 +109,8 @@ export async function* openClawMaterialReceipts(
     for (const partial of [...page].reverse()) {
       const child = nestedCall(partial, names);
       if (child) {
-        const message = await completeOpenClawMessage(request, scope, partial);
-        const call = nestedCall(message, names);
-        if (
-          !call ||
-          call.id !== child.id ||
-          call.name !== child.name ||
-          call.runId !== child.runId ||
-          call.parentToolCallId !== child.parentToolCallId
-        )
-          throw new Error('material-native-history-invalid');
-        const result = (message.content as unknown[])[1];
-        if (
-          nativeObject(result) &&
-          result.type === 'toolResult' &&
-          result.isError === false &&
-          result.toolName === call.name &&
-          result.toolCallId === call.id &&
-          result.runId === call.runId &&
-          result.parentToolCallId === call.parentToolCallId
-        )
-          yield resultValue(result, hasMaterialReceipt);
+        const result = await nestedToolResult(request, scope, partial, names, child);
+        if (result) yield resultValue(result, hasMaterialReceipt);
         continue;
       }
       if (

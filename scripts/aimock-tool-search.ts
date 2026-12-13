@@ -128,13 +128,23 @@ export function normalizeToolSearchRequest(
     try {
       // OpenClaw appends this separate text block after the third identical call.
       // Responses joins the blocks with a newline. Validate the envelope as usual.
-      const repeatNote =
+      const repeatPrefix =
         '\n[System note: You called ' +
         dispatch +
-        ' with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. After 20 identical calls OpenClaw ends the turn.]';
-      envelope = parse(
-        content.endsWith(repeatNote) ? content.slice(0, -repeatNote.length) : content,
-      );
+        ' with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. ';
+      const note = [
+        'After 20 identical calls OpenClaw ends the turn.]',
+        'OpenClaw blocks the 20th identical call.]',
+      ]
+        .map((ending) => repeatPrefix + ending)
+        .find((note) => content.endsWith(note));
+      const inner = note ? content.slice(0, -note.length) : content;
+      // Plain text (for example, a file read) is also model-facing content on 12.8.
+      if (!inner.trimStart().startsWith('{') && !isOpenClawProjectedToolResult(inner)) {
+        assert.ok(!expectedDenial && !preExecutionDenial.test(inner), 'unexpected tool outcome');
+        return { name, arguments: JSON.stringify(args.args ?? {}), content: inner };
+      }
+      envelope = parse(inner);
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       const format = isOpenClawProjectedToolResult(content) ? 'projected' : 'not-recognized';
@@ -173,6 +183,16 @@ export function normalizeToolSearchRequest(
       envelope.error.startsWith(`Invalid arguments for tool "${args.id}": `)
     ) {
       return { name, arguments: JSON.stringify(args.args ?? {}), content: envelope.error };
+    }
+    // In 12.8 the dispatcher sends the inner content to the model; the full
+    // execution envelope remains in details. The tool message is correlated
+    // with the actual dispatcher call and its discovered catalog id above.
+    if (!('tool' in envelope) && envelope.status !== 'error' && !('isError' in envelope)) {
+      return {
+        name,
+        arguments: JSON.stringify(args.args ?? {}),
+        content: JSON.stringify(envelope),
+      };
     }
     const tool = envelope.tool as Record<string, unknown> | undefined;
     assert.ok(

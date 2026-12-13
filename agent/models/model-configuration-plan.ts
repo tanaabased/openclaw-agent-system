@@ -22,7 +22,10 @@ export interface ModelConfigurationDependencies {
     provider: string;
     workspaceDir: string;
   }): { provider: string } | undefined;
-  resolveDefaultModelForAgent(params: { agentId: string; config: OpenClawConfig }): ModelRef;
+  resolveDefaultModelForAgent(params: {
+    agentId: string;
+    config: OpenClawConfig;
+  }): ModelRef | undefined;
   resolveAllowedModelRef(params: {
     agentId?: string;
     config: OpenClawConfig;
@@ -131,6 +134,7 @@ function resolveSourceRuntime(
 ): { runtime: string; status: 'ready' } | { message: string; status: 'conflict' } {
   if (declaredRuntime !== undefined) return { runtime: declaredRuntime, status: 'ready' };
   const sourceModel = dependencies.resolveDefaultModelForAgent({ agentId, config });
+  if (!sourceModel) return { runtime: 'openclaw', status: 'ready' };
   const eligible = dependencies.resolveCliBackendDispatchEligibility({
     agentId,
     config,

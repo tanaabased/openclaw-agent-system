@@ -30,8 +30,9 @@ describe('openclaw hosted git startup compatibility', () => {
       await preserveHostedGitPrecedence('2026.11.13', () => root);
       assert.equal(resolveGit(), gatewayGit);
 
-      for (let restart = 0; restart < 2; restart++) {
-        await preserveHostedGitPrecedence('2026.11.12', () => root);
+      for (const version of ['2026.11.12', '2026.12.8']) {
+        await chmod(gatewayGit, 0o751);
+        await preserveHostedGitPrecedence(version, () => root);
         assert.equal(resolveGit(), managedGit);
         assert.equal(await readFile(gatewayGit, 'utf8'), wrapper);
         assert.equal((await stat(gatewayGit)).mode & 0o777, 0o640);

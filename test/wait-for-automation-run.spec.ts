@@ -9,6 +9,23 @@ import {
 } from '../scripts/wait-for-automation-run.mjs';
 
 describe('scripts/wait-for-automation-run', () => {
+  it('should accept only the exact quiet review trigger receipt', async () => {
+    const check = (error: string) =>
+      waitForAutomationRun('github-review-request', 'run', 'quiet-review', {
+        report: () => {},
+        run: ((_command: string, args: string[]) => ({
+          status: 0,
+          stdout: JSON.stringify(
+            args.includes('cron.runs')
+              ? { entries: [{ jobId: 'job', runId: 'run', status: 'skipped', error }] }
+              : { nativeId: 'job', entries: [{ runId: 'run', execution: 'skipped' }] },
+          ),
+        })) as never,
+      });
+    await check('queued manual run skipped: trigger condition not met');
+    await assert.rejects(check('busy'));
+  });
+
   it('should observe the exact completed job slot when scheduled history has no run id', async () => {
     let elapsed = 1000;
     const calls: string[][] = [];

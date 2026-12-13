@@ -316,6 +316,57 @@ describe('task response assembly', () => {
 });
 
 describe('native response recovery boundaries', () => {
+  it('should recover nested dispatch output once without trusting unrelated parent content', async () => {
+    const nested = (runId: string, id: string, text: string, resultId = id) => ({
+      role: 'custom',
+      customType: 'openclaw.nested-tool.v1',
+      __openclaw: { id, runId },
+      runId,
+      content: [
+        {
+          type: 'toolCall',
+          id,
+          runId,
+          name: 'agent_system_dispatch',
+          parentToolCallId: id + '-parent',
+        },
+        {
+          type: 'toolResult',
+          toolName: 'agent_system_dispatch',
+          toolCallId: resultId,
+          runId,
+          parentToolCallId: id + '-parent',
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify(output('assessment', text)) }],
+        },
+      ],
+    });
+    const result = await openClawResponse(
+      async () => ({
+        sessionId: caller.sessionId,
+        messages: [
+          { role: 'user', __openclaw: { runId: caller.runId } },
+          nested('old', 'old', 'Old'),
+          nested(caller.runId, 'bad', 'Wrong', 'different'),
+          nested(caller.runId, 'plan', 'Plan'),
+          nested(caller.runId, 'other', 'Next'),
+          {
+            role: 'toolResult',
+            toolName: 'dispatch_action',
+            toolCallId: 'other-parent',
+            details: {
+              tool: { name: 'agent_system_dispatch', source: 'openclaw' },
+              result: { details: output('assessment', 'Next') },
+            },
+            __openclaw: { runId: caller.runId },
+          },
+        ],
+      }),
+      caller,
+    );
+    assert.equal(result.presentation, 'Plan\n\nNext');
+  });
+
   for (const dispatcher of ['tool_call', 'dispatch_action']) {
     it(`should assemble ${dispatcher} output only from the current run and owned tool source`, async () => {
       const wrapped = (name: string, source: string, runId = caller.runId) => ({

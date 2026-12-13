@@ -356,7 +356,7 @@ describe('scripts/aimock-tool-search', () => {
       );
       const afterClipping = normalizeToolSearchRequest(clippedHistory).messages;
       assert.equal(afterClipping.at(-1)!.content, 'later verified result');
-      earlierResult.content = 'unrecognized malformed output';
+      earlierResult.content = '{"result":malformed';
       assert.throws(() => normalizeToolSearchRequest(clippedHistory), /position=earlier/u);
       assert.ok(
         !afterClipping
@@ -370,6 +370,13 @@ describe('scripts/aimock-tool-search', () => {
     const note =
       '\n[System note: You called dispatch_action with the same arguments 3 times in a row. Repeating it is unlikely to help. Change your approach: use different arguments or another tool, ask the user, or answer with what you have. After 20 identical calls OpenClaw ends the turn.]';
     trailing.messages.at(-1)!.content = envelope + note;
+    assert.equal(normalizeToolSearchRequest(trailing).messages.at(-1)!.content, 'current result');
+    trailing.messages.at(-1)!.content =
+      envelope +
+      note.replace(
+        'After 20 identical calls OpenClaw ends the turn.',
+        'OpenClaw blocks the 20th identical call.',
+      );
     assert.equal(normalizeToolSearchRequest(trailing).messages.at(-1)!.content, 'current result');
     trailing.messages.at(-1)!.content = envelope + note.replace('dispatch_action', 'read');
     assert.throws(() => normalizeToolSearchRequest(trailing), /trailingData=true$/u);
@@ -882,6 +889,18 @@ describe('scripts/aimock-tool-search', () => {
         resultRequestCount: 1,
       },
     ]);
+  });
+
+  it('should correlate model-facing 12.8 results with the discovered call', async () => {
+    for (const content of ['tanaabot', '{"stdout":"tanaabot"}']) {
+      const scenario = withToolSearch(resolveScenario('openclaw-github'));
+      const input = request();
+      append(input, (await reply(scenario, input)).response, searchResult(['agent_system_github']));
+      append(input, (await reply(scenario, input)).response, {});
+      input.messages.at(-1)!.content = content;
+      const message = normalizeToolSearchRequest(input).messages.at(-1)!;
+      assert.equal(message.content, content);
+    }
   });
 
   it('should reject absent tools and results for a different or failed target', async () => {
