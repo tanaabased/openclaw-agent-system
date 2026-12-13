@@ -4,6 +4,32 @@ import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 describe('agent/openclaw manual dispatch discovery', () => {
   const fixture = openclawDispatchFixture({ discover: false });
 
+  it('should wake once for a saved assignment after interrupted discovery without another event', async () => {
+    const { service, manifest, root, coordinator } = fixture;
+    await service.check(manifest, root);
+    assert.equal((await fixture.fixtureIntake.inspect(manifest, root)).records.length, 1);
+    assert.equal(fixture.creates().length, 0);
+    fixture.fixture.client.discoverAssigned = async () => ({
+      candidates: [],
+      incomplete: false,
+      totalCount: 0,
+      truncated: false,
+    });
+    coordinator.runId = 'later-scan';
+    const check = await service.check(manifest, root);
+    assert.equal(check.changed, true);
+    assert.equal(check.outcome, 'actionable');
+    const selected = await fixture.next();
+    assert.equal((await fixture.prepare(selected)).status, 'session-created');
+    await fixture.assess(selected.id);
+    coordinator.runId = 'repeat-scan';
+    await service.check(manifest, root);
+    const next = await service.run(manifest, root, coordinator, { action: 'next' });
+    assert.notEqual(next.status, 'routing-required');
+    assert.equal(fixture.creates().length, 1);
+    assert.equal(fixture.sends().length, 1);
+  });
+
   it('should discover a slow assignment and deliver assessment without a trigger scan', async () => {
     const before = await fixture.fixtureIntake.inspect(fixture.manifest, fixture.root);
     assert.equal(before.records.length, 0);
