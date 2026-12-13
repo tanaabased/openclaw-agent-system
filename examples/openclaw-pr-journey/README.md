@@ -129,7 +129,8 @@ openclaw agent-system tool gh -- api --method POST repos/tanaabased/big-test-buc
 number=$(jq -er .number "$TMPDIR/notification-issue.json")
 stage=assign-issue
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
-openclaw agent-system tool gh -- api --method POST "repos/tanaabased/big-test-bucket/issues/$number/assignees" -f 'assignees[]=tanaabot' | jq -e 'any(.assignees[]; .login == "tanaabot")'
+openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/issues/$number" | jq -e --argjson number "$number" '.number == $number and .state == "open" and .user.login == "emoriwan"'
+node --import tsx "$GITHUB_WORKSPACE/scripts/notification-fixture-github.ts" assign --number "$number" | jq -e 'any(.assignees[]; .login == "tanaabot")'
 
 # should complete native assessment after intake creates the issue chat
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-journey/tanaabot"
