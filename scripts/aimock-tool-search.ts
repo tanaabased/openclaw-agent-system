@@ -188,7 +188,11 @@ export function normalizeToolSearchRequest(
     // execution envelope remains in details. The tool message is correlated
     // with the actual dispatcher call and its discovered catalog id above.
     if (!('tool' in envelope) && envelope.status !== 'error' && !('isError' in envelope)) {
-      return { name, arguments: JSON.stringify(args.args ?? {}), content: JSON.stringify(envelope) };
+      return {
+        name,
+        arguments: JSON.stringify(args.args ?? {}),
+        content: JSON.stringify(envelope),
+      };
     }
     const tool = envelope.tool as Record<string, unknown> | undefined;
     assert.ok(

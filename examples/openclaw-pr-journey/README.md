@@ -299,7 +299,7 @@ source_id=$(jq -er '[.[] | select(.user.login == "tanaabot" and .in_reply_to_id 
 job=github-review-request
 for pass in 1 2; do
   run_id=$(openclaw agent-system automations run "$job" --json | jq -er .runId)
-  node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id" || exit 1
+  node "$GITHUB_WORKSPACE/scripts/wait-for-automation-run.mjs" "$job" "$run_id" quiet-review || exit 1
   node --import tsx "$GITHUB_WORKSPACE/scripts/review-journey-state.ts" dispatch | jq -es --argjson pr "$number" --arg source "$source_id" --slurpfile approval "$TMPDIR/notification-approval.json" '
     [.[].records[] | select(.reviewAdmission.issue.number == $pr)] |
     length == 1 and .[0].sessionCreation.verified and

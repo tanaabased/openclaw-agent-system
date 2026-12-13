@@ -29,9 +29,12 @@ export default function contextMaterialExchange(
       continue;
     }
     if (!context?.contextMaterials) continue;
+    // Authored call ids can recur across turns. Retained dispatcher calls
+    // must not claim a result from the current normalized exchange.
     const original = messages
+      .slice(start, index)
       .flatMap((item) => item.tool_calls ?? [])
-      .find((call) => call.id === message.tool_call_id)?.function;
+      .findLast((call) => call.id === message.tool_call_id)?.function;
     const transport = context.materialTransport as { tool: string };
     assert.equal(transport.tool, original?.name);
     const owner = transport.tool;
@@ -61,7 +64,7 @@ export default function contextMaterialExchange(
           .update(JSON.stringify([message.tool_call_id, fieldIndex, text.length]))
           .digest('hex')
           .slice(0, 16)}`;
-        const observed = openClawAIMockToolResultText(messages, id);
+        const observed = openClawAIMockToolResultText(messages.slice(index + 1), id);
         if (observed === undefined)
           return {
             request,
