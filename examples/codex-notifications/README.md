@@ -121,6 +121,12 @@ PR from another managed chat without its announcement record. Verify its PR card
 appears without false pending notice or instructions to compose or send another
 announcement, and confirm GitHub retains only its original announcement.
 
+In the independent Codex review above, check that the reviewer chat's native
+attachment inventory contains the exact reviewed PR once, even after a new head
+resumes the review. Verify the coordinator has no new attachment. Try a manual
+review without attachment tools and confirm the reviewer can still publish.
+Neither case should create an author delivery or change the checkout.
+
 In the existing native delivery check, confirm that Codex uses `create_attachment`
 and `list_attachments` when available. On a host that exposes only the legacy tools,
 confirm that `attach_artifact` and `list_artifacts` clear the same warning. A failed

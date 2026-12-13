@@ -1153,7 +1153,12 @@ describe('openclaw independent review', () => {
         };
         await assert.rejects(publish('context'), /context-read-unlocked/);
         deps.connect = connect;
-        assert.deepEqual(Reflect.get(await publish('context'), 'reviewer'), {
+        const context = await publish('context');
+        assert.doesNotMatch(
+          Reflect.get(context, 'instructions'),
+          /create_attachment|attach_artifact/u,
+        );
+        assert.deepEqual(Reflect.get(context, 'reviewer'), {
           login: account.login,
           nodeId: account.nodeId,
         });

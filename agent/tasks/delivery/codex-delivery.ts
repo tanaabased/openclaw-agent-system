@@ -44,6 +44,7 @@ import authorizeCodexFeedback from '../feedback/codex-feedback-authority.ts';
 import connectCodexFeedback from '../feedback/codex-feedback-client.ts';
 import connectCodexGitHubAccount from '../../codex-github-client.ts';
 import codexHostAccess from '../../codex-host-access.ts';
+import { codexAttachmentInstructions } from '../codex-attachment-instructions.ts';
 import codexIssueBranch from '../dispatch/codex-issue-branch.ts';
 import workflowNotice from '../../workflow-notice.ts';
 import { connectCodexThreads, type CodexThreadRequest } from '../../codex-thread-client.ts';
@@ -51,7 +52,6 @@ import deliveryAnnouncement, {
   announcementPrecedesDelivery,
   announcementPresentation,
   announcementRecoveryInstructions,
-  codexAttachmentInstructions,
   deliveryCompletionInstructions,
 } from './delivery-announcement.ts';
 import {

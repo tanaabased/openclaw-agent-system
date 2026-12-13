@@ -525,6 +525,13 @@ describe('agent/tasks/review native first review', () => {
     f.created();
     const context = await call('context', {}, 'issue-thread');
     assert.equal(context.status, 'verified'); // child begins before coordinator bookkeeping
+    assert.equal(Reflect.get(context, 'evidence').source, target);
+    const instructions = Reflect.get(context, 'instructions');
+    assert.match(
+      instructions,
+      /list_attachments.*create_attachment.*pull_request.*list_attachments/u,
+    );
+    assert.match(instructions, /attach_artifact.*list_artifacts/u);
     assert.deepEqual(Reflect.get(context, 'reviewer'), {
       login: account.login,
       nodeId: account.nodeId,

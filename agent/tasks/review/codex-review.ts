@@ -52,7 +52,8 @@ import { admitReview, reviewKey } from './review-admission.ts';
 import observeReview, { reviewObserved } from './review-observation.ts';
 import reviewClaimSource from './review-claim-source.ts';
 import workflowFailure from '../workflow-failure.ts';
-import reviewContext, {
+import {
+  codexReviewContext,
   reviewOpening,
   reviewPreparationContext,
   reviewTarget,
@@ -219,7 +220,7 @@ export default async function codexReview(
       if (!owner?.record.reviewAdmission) throw new Error('review-native-owner-required');
       await connect(signal);
       const path = await ownerPath(owner);
-      const context = await reviewContext({
+      const context = await codexReviewContext({
         record: { ...owner.record, worktree: path },
         manifest: current.manifest,
         workspace: current.workspace,

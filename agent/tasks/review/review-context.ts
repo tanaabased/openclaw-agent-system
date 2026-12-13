@@ -1,3 +1,4 @@
+import { codexAttachmentInstructions } from '../codex-attachment-instructions.ts';
 import WorkflowRequestError from '../workflow-request-error.ts';
 import issueChatTitle from '../dispatch/issue-chat-title.ts';
 import { reviewRequested } from '../../../channels/github/presentation/review.ts';
@@ -65,6 +66,18 @@ export const reviewerInstructions = [
   'Publish grouped findings as a formal review through dispatch review publish. Include the PR author in the summary when requesting repairs. Use COMMENT, REQUEST_CHANGES or APPROVE based on actual findings. Approval is allowed on the first pass after a complete review and current acceptable CI; passing tests alone do not justify it.',
   'Use dispatch review context only if trusted turn context is missing. Publication resolves the current chat and reviewed revision internally; supply only draft:{event,body,comments:[{path,line,side,body,startLine?,startSide?}]}. Reconcile uncertain publication with dispatch review reconcile and no draft. Lead with the returned published review presentation. To recover missing display output, reconcile the original submission without another draft. Never repeat a native or provider denial, or bypass the shared publication owner.',
 ].join('\n\n');
+
+export async function codexReviewContext(input: Parameters<typeof reviewContext>[0]) {
+  const context = await reviewContext(input);
+  return {
+    ...context,
+    instructions:
+      context.instructions +
+      '\n\nWhen starting or resuming a review pass, not for feedback alone, attach only the verified PR at evidence.source to this reviewer chat. Check list_attachments first (list_artifacts on legacy hosts). Reuse a matching PR. Only if the inventory confirms it is missing: ' +
+      codexAttachmentInstructions +
+      ' Confirm the exact PR URL in the resulting inventory. Never switch tool pairs after a failure, replace another attachment, or use author delivery operations. If unavailable, denied or uncertain, continue the review without claiming attachment.',
+  };
+}
 
 export default async function reviewContext(input: {
   record: SharedDispatchRecord;

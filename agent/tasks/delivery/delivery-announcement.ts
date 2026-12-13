@@ -1,3 +1,4 @@
+import { codexAttachmentInstructions } from '../codex-attachment-instructions.ts';
 import { responseInstructions } from '../response/task-response.ts';
 import { responseBlocks } from '../../../channels/github/presentation/response-blocks.ts';
 import { cardCopyInstructions } from '../../../channels/github/presentation/card.ts';
@@ -315,11 +316,6 @@ export function announcementRecoveryInstructions(
     return 'Call delivery announce through native approval to verify and publish the saved draft. Preserve the draft; do not compose a replacement merely to resume delivery. Changed PR identity, head, draft status, reply configuration or guidance requires fresh composition before any write.';
   return 'Call delivery compose, invoke the selected reply skill, submit candidate, then execute announce through native approval.';
 }
-
-export const codexAttachmentInstructions =
-  'Use native create_attachment with attachment_type "pull_request" and this URL, then list_attachments. ' +
-  'Use attach_artifact followed by list_artifacts only when the current pair is unavailable and the legacy pair is available. ' +
-  'Honor native denials and check the inventory before retrying an uncertain attachment.';
 
 /** native attachment is the only host-specific step after verified publication. */
 export function deliveryCompletionInstructions(
