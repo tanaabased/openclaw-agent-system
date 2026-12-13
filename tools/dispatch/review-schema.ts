@@ -50,6 +50,11 @@ export function parseReviewRequest(authored: Record<string, unknown>) {
     throw new Error('review-request-invalid');
   }
   const input: ReviewRequest = authored;
+  if (input.operation === 'prepare' && !input.target?.trim())
+    throw new WorkflowRequestError(
+      'review-prepare-target-required',
+      'Set target to the exact PR URL returned by review next for this assessment. If unavailable, call review next first.',
+    );
   const allowed: Record<ReviewRequest['operation'], string[]> = {
     check: [],
     scan: [],

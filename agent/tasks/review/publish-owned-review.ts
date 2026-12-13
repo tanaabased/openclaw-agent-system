@@ -10,7 +10,7 @@ import { automationHash } from '../../automation-hash.ts';
 import redactFeedback from '../feedback/feedback-redaction.ts';
 import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
 import WorkflowRequestError from '../workflow-request-error.ts';
-import observeReview from './review-observation.ts';
+import observeReview, { coveredReviewRequest } from './review-observation.ts';
 import { reviewTarget } from './review-context.ts';
 
 /** Both adapters verify native custody and reserve the exact review before submission. */
@@ -71,6 +71,7 @@ export default async function publishOwnedReview(
       'No review submission was attempted. Correct any draft validation errors before publishing.',
   };
   const admission = owned.reviewAdmission!;
+  let coveredRequest: string | undefined;
   let result;
   try {
     const publisher = reviewPublisher(
@@ -106,9 +107,13 @@ export default async function publishOwnedReview(
               live.item.pullRequest?.baseRef !== admission.baseRef)
           )
             throw new Error('review-publication-revision-changed');
+          coveredRequest = coveredReviewRequest(owned.reviewObservation, live.fingerprint);
           return { authorized: true };
         },
         beforeCreate: async () => {
+          // Bind only the request authorized before this submission, never one
+          // seen while reconciling an earlier attempt.
+          if (coveredRequest) publication.coveredRequest = coveredRequest;
           publication.attempted = true;
           await save();
         },

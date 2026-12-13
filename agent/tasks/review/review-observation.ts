@@ -8,6 +8,7 @@ import type GitHubWorkEventClient from '../../../channels/github/provider/work-e
 import type { GitHubNotificationPolicy } from '../../../channels/github/workflow-policy.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import type DiscoveryBudget from '../../discovery-budget.ts';
+import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
 import type { ReviewAdmission } from './review-admission.ts';
 
 export interface ReviewDiscoveryReads {
@@ -117,6 +118,26 @@ type ReviewCIReader = (
   read: () => ReturnType<ReviewProvider['getReviewCI']>,
 ) => ReturnType<ReviewProvider['getReviewCI']>;
 
+// A request can arrive while a review of the same head, base and checks is in flight.
+export function coveredReviewRequest(delivered: string | undefined, authorized: string) {
+  const revision = /^review:([a-f0-9]{64}):[a-f0-9]{64}$/u.exec(authorized)?.[1];
+  if (revision && delivered !== authorized && delivered?.startsWith(`review:${revision}:`))
+    return automationHash([delivered, authorized]);
+}
+
+export function reviewObserved(record: SharedDispatchRecord, observation: ReviewObservation) {
+  const { reviewObservation, reviewPublication } = record;
+  if (!observation.fingerprint) return reviewObservation === observation.status;
+  const { fingerprint, previousFormat } = observation;
+  return (
+    reviewObservation === fingerprint ||
+    reviewObservation === previousFormat ||
+    (!!reviewPublication?.receipt &&
+      !!reviewPublication.coveredRequest &&
+      reviewPublication.coveredRequest === coveredReviewRequest(reviewObservation, fingerprint))
+  );
+}
+
 export async function observeReviewCI(
   admission: ReviewAdmission,
   client: ReviewProvider,
@@ -139,7 +160,10 @@ export async function observeReviewCI(
   ]);
   const ci = await (readCI ? readCI(key, bounded) : bounded());
   const { changeFingerprint, ...legacyCI } = ci;
-  const evidence = [changeFingerprint ?? ci, requestId, item.pullRequest.baseRef];
+  const evidence = [changeFingerprint ?? ci, requestId, baseRef];
+  const revision = automationHash([ci.head, changeFingerprint ?? ci, baseRef]);
+  const fingerprint = `review:${revision}:${automationHash([requestId])}`;
+  const previousFormat = 'review:' + automationHash([ci.head, ...evidence]);
   const sameRevision =
     item.pullRequest.headSha === admission.head && item.pullRequest.baseRef === admission.baseRef;
   return {
@@ -148,10 +172,12 @@ export async function observeReviewCI(
     repository,
     ci,
     requester,
-    fingerprint: 'review:' + automationHash([ci.head, ...evidence]),
+    fingerprint,
+    previousFormat,
     // Upgrade retained observations only if the original revision and evidence still match.
     legacyFingerprints: sameRevision
       ? [
+          previousFormat,
           'review:' + automationHash(evidence),
           ...(admission.origin.kind === 'operator' || requestId === admission.origin.eventId
             ? [automationHash(legacyCI)]

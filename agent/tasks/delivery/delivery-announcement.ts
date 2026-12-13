@@ -430,7 +430,19 @@ export default async function deliveryAnnouncement(input: {
       attempted: false,
     };
     const digest = automationHash(current);
-    if (input.operation === 'compose') {
+    const state = delivery.announcement;
+    if (
+      input.operation !== 'compose' &&
+      state &&
+      announcementIntent(state) !== announcementIntent(current)
+    )
+      throw new Error('delivery-announcement-stale');
+    const prematureAnnouncement =
+      input.operation === 'announce' &&
+      !state?.publicText &&
+      !state?.code &&
+      !delivery.announcementRecovery;
+    if (input.operation === 'compose' || prematureAnnouncement) {
       // a fresh provider snapshot replaces only an unattempted candidate.
       if (input.material) {
         if (
@@ -470,10 +482,7 @@ export default async function deliveryAnnouncement(input: {
         input.material,
       );
     }
-    const state = delivery.announcement;
     if (!state) throw new Error('delivery-announcement-candidate-required');
-    if (announcementIntent(state) !== announcementIntent(current))
-      throw new Error('delivery-announcement-stale');
     if (input.operation === 'candidate') {
       if (!input.publicText?.trim() || input.publicText.length > 500)
         throw new Error('delivery-announcement-description-required');

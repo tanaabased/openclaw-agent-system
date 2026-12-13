@@ -17,6 +17,7 @@ import { reviewEventState } from '../channels/github/provider/review-draft.ts';
 import type { GitHubPullRequestReview } from '../channels/github/provider/review-types.ts';
 import { account, fixturePullRequest } from './github-intake-fixture.ts';
 import GitHubWorkEventClient from '../channels/github/provider/work-event-client.ts';
+import observeReview, { coveredReviewRequest } from '../agent/tasks/review/review-observation.ts';
 import openClawReviewCheck from '../agent/tasks/review/openclaw-review-check.ts';
 import NotificationResetStore from '../agent/notification-reset-state.ts';
 import { reviewKey } from '../agent/tasks/review/review-admission.ts';
@@ -84,13 +85,15 @@ describe('openclaw independent review', () => {
       nextPage: 1,
     });
 
+    let revisionRequested = false;
     provider.reviewRequests.current = provider.reviewRequests.latest = async (
       _owner,
       _name,
       number,
     ) => {
       return {
-        nodeId: `E_review_${number}`,
+        nodeId:
+          revisionRequested && number === feedbackPR.number ? 'E_revision' : `E_review_${number}`,
         databaseId: number,
         event: 'review_requested',
         createdAt: new Date(1000).toISOString(),
@@ -154,6 +157,9 @@ describe('openclaw independent review', () => {
     const { journal: admitted } = await f.service.scope(f.manifest, f.root);
     assert.equal((await admitted.read()).records.filter((r) => r.reviewAdmission).length, 1);
     assert.equal((await call('next')).status, 'routing-required');
+    await assert.rejects(call('prepare'), { code: 'review-prepare-target-required' });
+    await assert.rejects(prepare(99), /review-target-unavailable/);
+    assert.equal(f.sends().length, 0);
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();
     const reviewer = existing.threadId!;
@@ -282,11 +288,38 @@ describe('openclaw independent review', () => {
     f.histories.get(reviewer)!.active = false;
     const pendingReceipts = f.inputReceipts;
     f.consumeSend = true;
+    // The PR changes after the coordinator saves its attempt but before chat.send.
+    const beforeRevision = await f.record(reviewer);
+    const currentItem = provider.getItem;
+    provider.getItem = async (...args) => {
+      if (args[2] === feedbackPR.number) {
+        const live = await f.record(reviewer);
+        if (live.nativeTurns?.some((entry) => entry.role === 'review')) {
+          provider.getItem = currentItem;
+          feedbackPR.pullRequest.headSha = '9'.repeat(40);
+        }
+      }
+      return currentItem(...args);
+    };
+    const stale = await call('next');
+    assert.match(JSON.stringify(stale), /review-evidence-changed/);
+    assert.equal(f.sends().length, 2);
+    const unsent = await f.record(reviewer);
+    assert.deepEqual(unsent.nativeTurns, beforeRevision.nativeTurns);
+    assert.equal(unsent.reviewObservation, beforeRevision.reviewObservation);
+    assert.deepEqual(unsent.reviewAdmission, beforeRevision.reviewAdmission);
+    assert.deepEqual(unsent.reviewPublication, beforeRevision.reviewPublication);
+
     // A fast reviewer can publish before chat.send returns to the coordinator.
     f.afterSend = async () => {
       await journal.transaction(async (state, save) => {
         const live = state.records.find((r) => r.id === existing.id)!;
+        revisionRequested = true;
+        const observed = await observeReview(live.reviewAdmission!, provider, policy, true);
+        assert.equal(observed.status, 'ready');
+        assert.notEqual(observed.fingerprint, live.reviewObservation);
         live.reviewPublication = {
+          coveredRequest: coveredReviewRequest(live.reviewObservation, observed.fingerprint),
           head: feedbackPR.pullRequest.headSha,
           draft: { event: 'APPROVE', body: 'Revision ready.', comments: [] },
           attempted: true,
@@ -443,8 +476,9 @@ describe('openclaw independent review', () => {
         });
         const at = Date.parse('2020-01-01T00:00:00Z');
         let requestedAt = at - 1;
+        let requestId = 'E_review';
         provider.reviewRequests.current = provider.reviewRequests.latest = async () => ({
-          nodeId: 'E_review',
+          nodeId: requestId,
           databaseId: 33,
           event: 'review_requested',
           createdAt: new Date(requestedAt).toISOString(),
@@ -1184,6 +1218,8 @@ describe('openclaw independent review', () => {
           return originalSubmit(...args);
         };
         const lastCheck = (await f.record()).lifecycleCheckedAt ?? 0;
+        // The author requests review after delivery, before the reviewer submits.
+        requestId = 'E_during_review';
         interfere('peers');
         const published = await publish('publish');
         assert.equal((await f.record()).lifecycleCheckedAt, lastCheck + 1);
@@ -1210,6 +1246,8 @@ describe('openclaw independent review', () => {
         );
         assert.equal(reviews.length, 1);
         f.active = false;
+        assert.equal((await check()).changed, false);
+        assert.equal((await call('next', { target })).status, 'unchanged');
         ci.changeFingerprint = 'changed-description';
         assert.equal((await check()).changed, true);
         await call('next', { target });
@@ -1233,13 +1271,14 @@ describe('openclaw independent review', () => {
           await submit(...args);
           throw new Error('lost submit response');
         };
+        requestId = 'E_before_lost_response';
         const retainedRun = f.child.runId;
         f.child.runId = 'later-review-turn';
         await assert.rejects(publish('publish'));
         const listed = provider.reviews.listReviews;
         provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
         assert.equal((await publish('reconcile')).status, 'publication-uncertain');
-        assert.equal((await check()).changed, false);
+        assert.equal((await check()).changed, true);
         provider.reviews.listReviews = listed;
         const beforeRecovery = (await f.record()).lifecycleCheckedAt ?? 0;
         interfere('check');

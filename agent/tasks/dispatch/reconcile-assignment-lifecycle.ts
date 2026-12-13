@@ -181,9 +181,7 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
       const wasMissing = Boolean(record.assignmentObservation);
       const provider = () => observeMembership(input, admitted, record);
       const reason = input.observed ? input.observed.apply(record) : await provider();
-      // reopening within grace cancels cleanup without inventing another assignment event.
       if (
-        reason !== 'issue-closed' &&
         record.retirement?.reason === 'issue-closed' &&
         !record.cleanupPending &&
         !record.retirement.operatorRequest &&
@@ -192,8 +190,18 @@ export default async function reconcileAssignmentLifecycle<R extends SharedDispa
         !record.retirement.archivedAt &&
         !record.retirement.worktreeRemovalAttemptedAt &&
         !record.retirement.worktreeRemovedAt
-      )
-        delete record.retirement;
+      ) {
+        // reopening cancels cleanup without inventing a new assignment.
+        if (reason !== 'issue-closed') delete record.retirement;
+        // older scans marked closure retired immediately, before the stored grace deadline.
+        else if (
+          record.retirement.retiredAt === record.retirement.at &&
+          now < record.retirement.eligibleAt &&
+          !record.retirement.childArchiveRequests &&
+          !record.retirement.worktreeRemovalObserved
+        )
+          delete record.retirement.retiredAt;
+      }
       const removal = record.retirement?.reason === 'assignment-removed';
       if (
         removal &&

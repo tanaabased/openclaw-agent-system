@@ -11,6 +11,9 @@ describe('agent/task-input-delivery', () => {
       prepare: async () => ({ message: 'exact admitted input' }),
       retain: (attempt: NonNullable<typeof retained>) => {
         retained = attempt;
+        return () => {
+          retained = undefined;
+        };
       },
       save: async () => {
         durable = retained;
@@ -24,6 +27,7 @@ describe('agent/task-input-delivery', () => {
       reconcile: async () => ({ status: 'delivered' as const }),
     };
     await assert.rejects(deliverTaskInput(input), /response lost/);
+    assert.deepEqual(durable, { message: 'exact admitted input' });
     const unavailable = async (): Promise<never> => {
       throw new Error('source unavailable');
     };

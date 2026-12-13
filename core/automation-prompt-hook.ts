@@ -201,6 +201,8 @@ export default function registerAutomationPromptHooks(
             event: 'failure',
             changed: true,
             code: 'intake-automation-update-required',
+            actionMarkdown:
+              'This run did not start. Run `openclaw agent-system automations sync` from the affected agent workspace.',
           }).message;
         else if (reason === 'automation-declaration-removed')
           entry.refusal =

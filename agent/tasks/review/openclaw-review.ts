@@ -28,7 +28,11 @@ import { automationHash } from '../../automation-hash.ts';
 import type { OpenClawTurn } from '../../openclaw-turn-state.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import reviewPolicy from './review-policy.ts';
-import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
+import reviewContext, {
+  reviewOpening,
+  reviewPreparationContext,
+  reviewTarget,
+} from './review-context.ts';
 
 import publishOwnedReview from './publish-owned-review.ts';
 import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
@@ -45,6 +49,7 @@ import reviewRouteAvailable from './openclaw-review-route.ts';
 import observeReview, {
   observeReviewCI,
   observeReviewTarget,
+  reviewObserved,
   type ReviewDiscoveryReads,
 } from './review-observation.ts';
 import reviewModelRouting, { reviewRoutingGuidance } from '../../models/review-model-routing.ts';
@@ -675,6 +680,8 @@ export default async function openClawReview(
         ))
     )
       throw new Error('review-coordinator-required');
+    if (input.operation === 'prepare' && candidates.length !== 1)
+      throw new Error(candidates.length ? 'review-target-ambiguous' : 'review-target-unavailable');
     const obstacles: ReviewObstacle[] = [];
     // A previous edit may have landed even if retirement now excludes its review from routing.
     if (coordinator && !target && input.operation === 'next') {
@@ -773,7 +780,7 @@ export default async function openClawReview(
         const fingerprint = observed.fingerprint!;
         if (
           record.sessionCreation?.verified &&
-          record.reviewObservation === fingerprint &&
+          reviewObserved(record, observed) &&
           !record.nativeTurns?.some((e) => e.role === 'review')
         ) {
           if (target) return { status: 'unchanged', target: url };
@@ -853,20 +860,14 @@ export default async function openClawReview(
                 routingInstructions: routingInstructionsReference(instructions),
               };
             }
-            if (
-              !target ||
-              !record.context ||
-              admission.head !== observed.ci.head ||
-              manifestDigest !== record.manifestDigest
-            )
-              throw new Error('review-preparation-stale');
+            const context = reviewPreparationContext(record, observed.ci.head, manifestDigest);
             assertRoutingInstructions(instructions, record.routingInstructions);
             if (input.overrides && !manual) throw new Error('review-operator-selection-required');
             const routing = reviewModelRouting({
               models: manifest.models,
               manifestDigest,
               runtime: 'openclaw',
-              context: JSON.parse(record.context),
+              context: JSON.parse(context),
               assessment: input.assessment,
               overrides: input.overrides ?? admission.selections,
             });
@@ -969,10 +970,18 @@ export default async function openClawReview(
                 ).prompt,
               }),
               retain: (turn) => {
+                const { nativeTurns, reviewObservation } = record;
+                const { head, baseRef } = admission;
                 record.nativeTurns = [{ role: 'review', turn }];
                 admission.head = observed.ci.head;
                 admission.baseRef = observed.item.pullRequest!.baseRef;
                 record.reviewObservation = fingerprint;
+                return () => {
+                  record.nativeTurns = nativeTurns;
+                  record.reviewObservation = reviewObservation;
+                  record.reviewAdmission!.head = head;
+                  record.reviewAdmission!.baseRef = baseRef;
+                };
               },
             });
             if (receipt.status === 'delivered') {

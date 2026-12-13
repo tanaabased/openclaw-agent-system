@@ -49,10 +49,14 @@ import routingInstructions, {
   routingInstructionsReference,
 } from '../../models/routing-instructions.ts';
 import { admitReview, reviewKey } from './review-admission.ts';
-import observeReview from './review-observation.ts';
+import observeReview, { reviewObserved } from './review-observation.ts';
 import reviewClaimSource from './review-claim-source.ts';
 import workflowFailure from '../workflow-failure.ts';
-import reviewContext, { reviewOpening, reviewTarget } from './review-context.ts';
+import reviewContext, {
+  reviewOpening,
+  reviewPreparationContext,
+  reviewTarget,
+} from './review-context.ts';
 import retireCodexReviews from './codex-review-retirement.ts';
 import codexRetirementNative from '../retirement/codex-retirement-native.ts';
 import {
@@ -318,6 +322,8 @@ export default async function codexReview(
           )
         : [];
       if (selected.length > 1) throw new Error('review-target-ambiguous');
+      if (input.operation === 'prepare' && (!selected[0] || selected[0].retirement))
+        throw new Error('review-target-unavailable');
       const currentOwner =
         ['publish', 'reconcile'].includes(input.operation) && !input.target
           ? await selectCodexTaskOwner(state.records, caller, native.find)
@@ -631,7 +637,7 @@ export default async function codexReview(
               ) {
                 pending.reviewObservation = fingerprint;
                 await save();
-              } else if (pending.reviewObservation !== fingerprint) {
+              } else if (!reviewObserved(pending, observed)) {
                 if (observed.status === 'ready' && observed.item.itemType === 'pull-request') {
                   const attempt = {
                     id: automationHash([pending.id, fingerprint, turnId]),
@@ -733,13 +739,11 @@ export default async function codexReview(
           if (input.operation === 'prepare') {
             if (!operator && state.run && state.run.actions >= 12)
               return { status: 'occurrence-budget-exhausted' };
-            if (
-              !record ||
-              !pending.context ||
-              admission.head !== item.pullRequest.headSha ||
-              pending.manifestDigest !== current.digest
-            )
-              throw new Error('review-preparation-stale');
+            const context = reviewPreparationContext(
+              pending,
+              item.pullRequest.headSha,
+              current.digest,
+            );
             const instructions = await routingInstructions({
               configuration: current.manifest.models?.routing,
               workspace: current.workspace,
@@ -777,7 +781,7 @@ export default async function codexReview(
                 models: current.manifest.models,
                 manifestDigest: current.digest,
                 runtime: 'codex',
-                context: JSON.parse(pending.context),
+                context: JSON.parse(context),
                 assessment: input.assessment,
                 overrides: input.overrides ?? admission.selections,
               });

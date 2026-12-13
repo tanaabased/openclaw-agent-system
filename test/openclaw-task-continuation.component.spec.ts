@@ -1801,6 +1801,37 @@ describe('agent/openclaw task-continuation', () => {
     });
   }
 
+  it('should stop follow-up recovery before git when native input history is unavailable', async () => {
+    const { id, who } = await fixtureState.publishedFollowup();
+    const before = (await fixtureState.record()).delivery;
+    const dependencies = fixtureState.service.dependencies;
+    let connected = false;
+    dependencies.delivery = async () => {
+      connected = true;
+      throw new Error('unexpected delivery connection');
+    };
+    const use = dependencies.credential.use;
+    dependencies.credential.use = async (authority, callback) =>
+      use(authority, async (request) =>
+        callback(async (...args) => {
+          if (args[0] === 'chat.history') throw new Error('session-dispatch-history-unavailable');
+          return request(...args);
+        }),
+      );
+    await assert.rejects(
+      fixtureState.service.run(
+        fixtureState.manifest,
+        fixtureState.root,
+        who,
+        { action: 'delivery', operation: 'reconcile', id },
+        true,
+      ),
+      /history-unavailable/,
+    );
+    assert.equal(connected, false);
+    assert.deepEqual((await fixtureState.record()).delivery, before);
+  });
+
   it('should allow journal writes during native presentation reads and recover the same complete card', async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

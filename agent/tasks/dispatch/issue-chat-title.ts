@@ -12,9 +12,10 @@ export default function issueChatTitle(
     .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'))
     .join('|');
   const issue = `(?:(?:${repositories})\\s*)?#${number}(?:\\s*[:–—-]\\s*|\\s+|$)`;
-  const prefix = new RegExp(`^(?:${issue}|(?:${repositories})\\s*:\\s*)`, 'iu');
+  const review = kind === 'review' ? '|review(?:\\s+|$)' : '';
+  const prefix = new RegExp(`^(?:${issue}|(?:${repositories})\\s*:\\s*${review})`, 'iu');
   let description = title.trim();
   while (prefix.test(description)) description = description.replace(prefix, '').trim();
-  if (kind === 'review') description = 'Review ' + description.replace(/^review(?:\s+|$)/iu, '');
+  if (kind === 'review') description = 'Review ' + description;
   return `#${number}: ${(description.trim() || kind).toUpperCase()}`;
 }

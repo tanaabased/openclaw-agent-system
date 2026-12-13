@@ -51,6 +51,20 @@ export function assertDeliveryBinding(
   if (changed) throw new Error(`delivery-${bindingReasons[changed]}-changed`);
 }
 
+/** a checkpointed pr alone may still need its initial link and recipients. */
+export function isCommitOnlyDelivery(
+  previous: IssueDeliveryState | undefined,
+  content: Pick<IssueDeliveryState, 'title' | 'body'>,
+) {
+  return Boolean(
+    previous?.pullRequest &&
+    (previous.reconciled || previous.commitOnly) &&
+    !previous.contentUpdate &&
+    (content.title ?? previous.title) === previous.title &&
+    (content.body ?? previous.body) === previous.body,
+  );
+}
+
 export function deliveryContentUpdate(
   previous: IssueDeliveryState | undefined,
   content: Pick<IssueDeliveryState, 'title' | 'body'>,

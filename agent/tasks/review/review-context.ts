@@ -1,3 +1,4 @@
+import WorkflowRequestError from '../workflow-request-error.ts';
 import issueChatTitle from '../dispatch/issue-chat-title.ts';
 import { reviewRequested } from '../../../channels/github/presentation/review.ts';
 import type { ReviewAdmission } from './review-admission.ts';
@@ -11,6 +12,29 @@ export function reviewTarget(record: Pick<SharedDispatchRecord, 'reviewAdmission
   const admission = record.reviewAdmission;
   if (!admission) throw new Error('review-admission-required');
   return `https://github.com/${admission.repository.owner.login}/${admission.repository.name}/pull/${admission.issue.number}`;
+}
+
+export function reviewPreparationContext(
+  record: Pick<SharedDispatchRecord, 'context' | 'reviewAdmission' | 'manifestDigest'>,
+  head: string,
+  manifestDigest: string,
+) {
+  if (!record.context)
+    throw new WorkflowRequestError(
+      'review-preparation-context-missing',
+      'Call review next with this PR target before assessing it for preparation.',
+    );
+  if (record.reviewAdmission?.head !== head)
+    throw new WorkflowRequestError(
+      'review-preparation-head-changed',
+      'The PR head changed. Call review next with this target and assess the new revision.',
+    );
+  if (record.manifestDigest !== manifestDigest)
+    throw new WorkflowRequestError(
+      'review-preparation-settings-changed',
+      'Review settings changed. Call review next with this target and use the current routing guidance.',
+    );
+  return record.context;
 }
 
 export function reviewOpening(

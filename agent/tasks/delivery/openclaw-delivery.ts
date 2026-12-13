@@ -19,11 +19,13 @@ import {
   prepareDeliverySuccessor,
   selectDeliveryDestination,
   deliveryContentUpdate,
+  isCommitOnlyDelivery,
 } from './delivery-preparation.ts';
 import publishIssueDelivery from './publish-issue-delivery.ts';
 import deliveryAnnouncement, {
   announcementPrecedesDelivery,
   announcementPresentation,
+  announcementRecoveryInstructions,
   deliveryCompletionInstructions,
 } from './delivery-announcement.ts';
 import type { DeliveryAnnouncementState } from './delivery-announcement-state.ts';
@@ -60,6 +62,7 @@ export default async function openClawDelivery(input: {
   source: { runId: string; inputEventId: string };
   base: string;
   recipients?: GitHubPullRequestRecipient[];
+  resolveRecipients?(): Promise<void>;
   feedbackEnabled: boolean;
   existingOnly?: boolean;
   operator?: boolean;
@@ -113,10 +116,21 @@ export default async function openClawDelivery(input: {
   if (action.operation === 'link') {
     const unchanged = isCurrentTaskPullRequest(record, intake, action.pullRequest);
     if (action.pullRequest === undefined || unchanged) {
-      if (record.pullRequestLink === undefined && record.delivery?.pullRequest)
-        record.pullRequestLink = record.delivery.pullRequest;
+      const initial = record.pullRequestLink === undefined && record.delivery?.pullRequest;
+      if (initial) record.pullRequestLink = initial;
       await save();
-      return { status: 'linked', pullRequest: taskPullRequest(record) };
+      return {
+        status: 'linked',
+        pullRequest: taskPullRequest(record),
+        ...(initial && !adoptedPullRequest
+          ? {
+              instructions: announcementRecoveryInstructions(
+                record.announcement,
+                record.announcementRecovery,
+              ),
+            }
+          : {}),
+      };
     }
     if (!input.operator) throw new Error('delivery-link-operator-required');
     await assertCurrent();
@@ -280,6 +294,8 @@ export default async function openClawDelivery(input: {
   )
     throw new Error('delivery-implementation-not-authorized');
   await assertCurrent();
+  const retainedCommitOnly = isCommitOnlyDelivery(record.delivery, action);
+  if (!adoptedPullRequest && !retainedCommitOnly) await input.resolveRecipients?.();
   const connection = await timed('connect', () => input.connect());
   const git = async (argv: string[]) => {
     const localRead =
@@ -400,11 +416,14 @@ export default async function openClawDelivery(input: {
     remotes.some((remote) => gitRemoteIdentity(remote) !== `github.com/${repository.toLowerCase()}`)
   )
     throw new Error('delivery-push-destination-mismatch');
-  if (!adoptedPullRequest && !adopted)
+  const commitOnly = retainedCommitOnly && !successor;
+  if (!adoptedPullRequest && !adopted && !commitOnly) {
+    if (retainedCommitOnly && successor) await input.resolveRecipients?.();
     resolvePullRequestRecipients(
       input.recipients ?? (intake.assignment ? undefined : []),
       intake.assignment?.actor,
     );
+  }
   const binding = {
     repositoryId: intake.repository.nodeId,
     issueId: intake.issue.nodeId,
@@ -559,6 +578,8 @@ export default async function openClawDelivery(input: {
       if (!delivery.contentUpdate) delivery.contentUpdateAttempted = false;
       delivery.contentUpdate = contentUpdate;
     }
+    if (commitOnly) delivery.commitOnly = true;
+    else delete delivery.commitOnly;
     delivery.reconciled = false;
     record.delivery = delivery;
     await save();

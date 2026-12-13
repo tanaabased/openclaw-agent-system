@@ -7,7 +7,7 @@ publish a reply. Verify that another scan repeats none of the completed actions.
 ## What Belongs Here
 
 - Launch an independent review in the isolated Gateway, follow both inline findings and the threaded reply, and verify approval of the repaired revision in the original reviewer chat. Repeated review checks leave the author’s reply visible without sending it back to the reviewer.
-- Preserve a real collaborator commit while pushing approved feedback to the same PR.
+- Preserve a real collaborator commit, assignees, and closing links while pushing approved feedback to the same PR.
 
 - An initial question shown in chat and on GitHub, followed by an approved answer entering Work without rewriting the assessment or requiring another handoff.
 - Pushed changes, issue linkage, configured recipients, and one issue announcement that also answers the implementation request, without a second completion reply.
@@ -260,7 +260,11 @@ jq -e --slurp '{
   exactEventCount:((.[1].feedback.events | length) == 2),
   publishedFeedback:all(.[1].feedback.events[1:][]; .itemType == "pull-request")
 } | to_entries | map(select(.value == false)) | if length == 0 then true else error({code:"feedback-continuity-mismatch",failed:map(.key)} | tojson) end' "$TMPDIR/notification-delivery.json" "$TMPDIR/notification-feedback.json"
-openclaw agent-system tool gh -- pr view "$number" --repo tanaabased/big-test-bucket --json headRefOid | jq -e --arg head "$(jq -er .delivery.pushedHead "$TMPDIR/notification-feedback.json")" '.headRefOid == $head'
+openclaw agent-system tool gh -- pr view "$number" --repo tanaabased/big-test-bucket --json headRefOid,assignees,closingIssuesReferences | jq -e --arg head "$(jq -er .delivery.pushedHead "$TMPDIR/notification-feedback.json")" --slurpfile before "$TMPDIR/notification-pr.json" '
+  .headRefOid == $head and
+  ([.assignees[].login] | sort) == ([$before[0].assignees[].login] | sort) and
+  ([.closingIssuesReferences[].number] | sort) == ([$before[0].closingIssuesReferences[].number] | sort)
+'
 git -C "$worktree" show HEAD | grep -F 'Keep feedback changes on the original PR.'
 git -C "$worktree" merge-base --is-ancestor "$(jq -er .commit.sha "$TMPDIR/notification-collaborator.json")" HEAD
 git -C "$worktree" show "HEAD:collaborator-$number.txt" | grep -F 'Collaborator work.'

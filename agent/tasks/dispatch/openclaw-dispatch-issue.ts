@@ -564,6 +564,9 @@ export default class OpenClawDispatchIssue {
             expectedLocalBranch: record.adoptedLocalBranch,
             source,
             base: managedPullRequest(intake)?.baseRef ?? repo.defaultBranch,
+            resolveRecipients: async () => {
+              await current.store.identities.resolve(current.policy.policy, client, 'delivery');
+            },
             recipients: issuePullRequestRecipients(
               current.policy.policy,
               Boolean(record.manualIssue),
@@ -613,11 +616,6 @@ export default class OpenClawDispatchIssue {
                 if (!owned || owned.path !== record.worktree)
                   throw new Error('delivery-worktree-diverged');
               }
-              if (
-                !managedPullRequest(intake) &&
-                ['prepare', 'publish', 'reconcile'].includes(input.operation)
-              )
-                await current.store.identities.resolve(current.policy.policy, client, 'delivery');
               return this.context.dependencies.delivery({
                 manifest,
                 workspaceDir: current.workspace,

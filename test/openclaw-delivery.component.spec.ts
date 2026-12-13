@@ -541,24 +541,25 @@ describe('agent/openclaw-delivery', () => {
     assert.equal(creates, 1);
   });
 
-  it('should request composition for a linked pr with no announcement draft', async () => {
+  it('should recover a premature announcement in the same turn and post only once', async () => {
     await publish();
-    record.pullRequestLink = record.delivery!.pullRequest;
+    const linked = await request('link');
+    assert.ok('instructions' in linked && linked.instructions?.includes('delivery compose'));
     delete record.delivery;
     const result = await request('announce');
-    assert.equal(result.status, 'announcement-blocked');
-    assert.ok('code' in result && result.code === 'delivery-announcement-candidate-required');
-    assert.match(result.presentation!, /⚠️ PR ANNOUNCEMENT NEEDS ATTENTION/);
-    assert.match(result.presentation!, /compose.*candidate/i);
-    assert.equal(announcement.posts, 0);
+    assert.equal(result.status, 'composition-ready');
+    assert.ok('instruction' in result && result.instruction?.includes('candidate'));
+    assert.equal(record.announcementRecovery, undefined);
     assert.equal(record.delivery, undefined);
-    await request('compose');
-    const withoutCandidate = await request('announce');
-    assert.ok(
-      'code' in withoutCandidate &&
-        withoutCandidate.code === 'delivery-announcement-candidate-required',
-    );
+    assert.equal((await request('announce')).status, 'composition-ready');
     assert.equal(announcement.posts, 0);
+    const preview = await request('candidate', { publicText: 'The change is ready.' });
+    assert.equal(preview.status, 'announcement-prepared');
+    assert.equal(announcement.posts, 0);
+    assert.equal((await request('announce')).status, 'announced');
+    assert.equal((await request('announce')).status, 'announced');
+    assert.equal(announcement.posts, 1);
+    assert.equal(creates, 1);
   });
 
   it('should honor a native denial before posting a composed announcement', async () => {
@@ -1161,6 +1162,20 @@ describe('agent/openclaw-delivery', () => {
     assert.equal(pushes, 1);
     assert.equal(creates, 1);
   });
+  it('should push a new commit without reading or restoring a removed closing link', async () => {
+    await publish();
+    await request('link');
+    linked = false;
+    input.resolveRecipients = async () => {
+      throw new Error('unexpected recipient lookup');
+    };
+    failLink = true;
+    head = 'b'.repeat(40);
+    await publish();
+    assert.equal(remote, head);
+    assert.equal(linked, false);
+    assert.equal(linkWrites, 1);
+  });
   it('should prepare a new commit on the retained delivery without changing its receipt', async () => {
     await publish();
     const retained = structuredClone(record.delivery!);
@@ -1397,6 +1412,7 @@ describe('agent/openclaw-delivery', () => {
       assert.equal(record.delivery!.pushedHead, retained.pushedHead);
       input.record = record = structuredClone(record);
       input.connect = connect;
+      failLink = true;
       await publish();
       assert.equal(record.delivery!.id, retained.id);
       assert.deepEqual(record.delivery!.pullRequest, retained.pullRequest);

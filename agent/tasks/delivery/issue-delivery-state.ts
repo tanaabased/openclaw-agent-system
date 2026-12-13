@@ -40,6 +40,7 @@ export const issueDeliveryStateSchema = Type.Object(
     adopted: Type.Optional(adoptedPullRequestSchema),
     localBranch: Type.Optional(text),
     reconciled: Type.Boolean(),
+    commitOnly: Type.Optional(Type.Literal(true)),
     attached: Type.Optional(Type.Boolean()),
     notices: Type.Optional(
       Type.Array(

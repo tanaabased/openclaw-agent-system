@@ -414,6 +414,9 @@ describe('tools/git/tool', () => {
       mkdir(second, { recursive: true }),
       mkdir(remote),
     ]);
+    const linkedRoot = join(root, 'linked-root');
+    await symlink(second, linkedRoot);
+    const internal = join(first, 'internal');
     const keyPath = join(root, 'signing-key');
     const generated = spawnSync(
       '/usr/bin/ssh-keygen',
@@ -426,7 +429,7 @@ describe('tools/git/tool', () => {
     await writeFile(join(workspaceDir, 'allowed-signers'), 'data@example.com ' + publicKey);
     manifest.git = {
       signing: { key: 'GIT_SIGNING_KEY', allowedSignersFile: 'allowed-signers' },
-      worktrees: { repositories: { local: { source: first, remote } } },
+      worktrees: { repositories: { local: { source: first, remote, linked: linkedRoot } } },
     };
     const otherWorkspace = join(root, 'other-workspace');
     await mkdir(otherWorkspace);
@@ -496,6 +499,8 @@ describe('tools/git/tool', () => {
     await git(first, 'push', remote, 'HEAD:refs/heads/diagnostics');
     assert.equal(await git(remote, 'rev-parse', 'refs/heads/diagnostics'), head);
     assert.equal(await otherGit(second, 'status', '--short'), '');
+    await symlink(nested, internal);
+    assert.equal(await git(internal, 'rev-parse', 'HEAD'), head);
 
     const outside = join(root, 'sources', 'first-unregistered');
     await mkdir(outside);
@@ -504,6 +509,7 @@ describe('tools/git/tool', () => {
     for (const [run, path] of [
       [otherGit, first],
       [git, second],
+      [git, linkedRoot],
       [git, outside],
       [git, join(first, 'escape')],
       [git, first + '/../first-unregistered'],
