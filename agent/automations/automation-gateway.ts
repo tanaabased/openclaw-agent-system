@@ -200,36 +200,50 @@ export function createAutomationGateway(
         const isStale = (error: unknown) =>
           isGatewayClientRequestError(error) &&
           staleSessionRead(method, error.gatewayCode, error.message);
+        const stalePlugin = (failure: unknown) =>
+          isGatewayClientRequestError(failure) &&
+          failure.gatewayCode === ErrorCodes.UNAVAILABLE &&
+          failure.message ===
+            'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.';
         if (
           method === 'cron.add' &&
           params.enabled === false &&
           typeof params.declarationKey === 'string' &&
           params.declarationKey.startsWith('agent-system:') &&
           typeof params.agentId === 'string' &&
-          isGatewayClientRequestError(error) &&
-          // A reload can also temporarily unregister Codex during native validation.
-          ((error.gatewayCode === ErrorCodes.UNAVAILABLE &&
-            error.message ===
-              'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.') ||
-            (error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+          (stalePlugin(error) ||
+            (isGatewayClientRequestError(error) &&
+              error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
               error.message ===
                 'invalid cron.add params: Requested agent harness "codex" is not registered.'))
         ) {
-          await waitForReady?.(method);
-          const jobs = await listNativeAutomations(request, { requireComplete: true });
-          const matches = jobs.filter((job) => job.declarationKey === params.declarationKey);
-          if (matches.length > 1 || (matches[0] && matches[0].agentId !== params.agentId))
-            throw new AutomationError('automation-ownership-conflict');
-          // The service verifies the recovered job's configuration before enabling it.
-          if (matches[0]) return matches[0];
-          assertPrivateStateLocksHeld();
-          privateStateLockSignal()?.throwIfAborted();
-          // Native cron.add converges this same scoped declaration inside a locked transaction.
-          // A failed second send cannot establish that the original was never dispatched.
-          try {
-            return await invoke();
-          } catch {
-            throw error;
+          const lease = privateStateLockSignal();
+          const remaining = () => {
+            assertPrivateStateLocksHeld();
+            lease?.throwIfAborted();
+            const ms = Math.floor(resolutionDeadline - now());
+            if (ms <= 0) throw error;
+            return ms;
+          };
+          // A stale plugin can reject consecutive adds. Only the same disabled
+          // declaration converges under the scheduler lock; reconcile before each send.
+          for (let delay = 250; ; delay = Math.min(delay * 2, 5_000)) {
+            await sleep(Math.min(delay, remaining()), lease);
+            remaining();
+            await waitForReady?.(method);
+            remaining();
+            const jobs = await listNativeAutomations(request, { requireComplete: true });
+            const matches = jobs.filter((job) => job.declarationKey === params.declarationKey);
+            if (matches.length > 1 || (matches[0] && matches[0].agentId !== params.agentId))
+              throw new AutomationError('automation-ownership-conflict');
+            // The service verifies the recovered job's configuration before enabling it.
+            if (matches[0]) return matches[0];
+            try {
+              return await invoke(params, remaining(), lease);
+            } catch (next) {
+              // Keep the single recovery attempt for a missing Codex harness.
+              if (!stalePlugin(error) || !stalePlugin(next)) throw next;
+            }
           }
         }
         if (isStale(error)) {

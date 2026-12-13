@@ -89,6 +89,57 @@ describe('agent/automation-gateway', () => {
     });
   }
 
+  for (const ending of ['absent', 'committed', 'deadline', 'cancelled', 'denied'] as const)
+    it(`should reconcile repeated plugin reloads during disabled job creation: ${ending}`, async () => {
+      const saved = { ...job('pickup'), declarationKey: 'agent-system:test:pickup' };
+      const jobs: (typeof saved)[] = [];
+      const controller = new AbortController();
+      let elapsed = 0;
+      let adds = 0;
+      let lists = 0;
+      const request = createAutomationGateway(
+        async (method, _options, params) => {
+          if (method === 'cron.status') return { jobs: jobs.length };
+          if (method === 'cron.list') {
+            lists++;
+            if (ending === 'deadline' && lists === 2) elapsed += 120_000;
+            return { jobs, hasMore: false };
+          }
+          assert.equal(method, 'cron.add');
+          assert.equal(params, saved);
+          assert.equal(adds++, lists);
+          if (adds === 2 && ending === 'denied') throw new Error('permission denied');
+          if (adds === 2 && ending === 'committed') jobs.push(saved);
+          if (adds <= 2) {
+            const error = staleInstance();
+            error.message = error.message.replace('Plugin codex', 'Plugin agent-system');
+            throw error;
+          }
+          jobs.push(saved);
+          return saved;
+        },
+        async (ms) => {
+          elapsed += ms;
+          if (ending === 'cancelled' && adds === 2) controller.abort();
+        },
+        undefined,
+        () => elapsed,
+      );
+      const result = withPrivateStateLock({ signal: controller.signal, assertHeld() {} }, () =>
+        request('cron.add', saved),
+      );
+      if (ending === 'absent' || ending === 'committed') {
+        assert.deepEqual(await result, saved);
+        assert.deepEqual(jobs, [saved]);
+        assert.equal(lists, 2);
+        assert.ok(elapsed > 0);
+      } else {
+        await assert.rejects(result);
+        assert.equal(adds, 2);
+        assert.equal(lists, ending === 'deadline' ? 2 : 1);
+      }
+    });
+
   for (const method of ['sessions.resolve', 'sessions.list'] as const)
     it(`should recover the same stale ${method} read with capped backoff and no reload`, async () => {
       let elapsed = 0;
