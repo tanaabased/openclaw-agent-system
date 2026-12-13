@@ -6,24 +6,41 @@ import { GitHubWorkEventClientError } from '../channels/github/provider/work-eve
 import fixture from './issue-pickup-selection-fixture.ts';
 
 describe('agent/issue-pickup-labels', () => {
-  it('should require all included labels and reject any excluded label without mutating names', () => {
+  it('should accept any included label and reject any excluded label without mutating names', () => {
     const labels = ['Bug', 'Ready', 'other'];
     assert.equal(issuePickupLabels(labels), true);
     assert.equal(issuePickupLabels([], {}), true);
     assert.equal(issuePickupLabels([], { labels: [] }), true);
     assert.equal(issuePickupLabels(labels, { labels: ['BUG', 'ready'] }), true);
-    assert.equal(issuePickupLabels(labels, { labels: ['bug', 'unknown'] }), false);
+    assert.equal(issuePickupLabels(labels, { labels: ['bug', 'unknown'] }), true);
     assert.equal(issuePickupLabels(labels, { labels: ['!unknown', '!READY'] }), false);
     assert.equal(issuePickupLabels(labels, { labels: ['!unknown'] }), true);
     assert.equal(issuePickupLabels(labels, { labels: ['bug', '!BUG'] }), false);
     assert.deepEqual(labels, ['Bug', 'Ready', 'other']);
   });
 
+  it('should combine alternatives, requirements and exclusions without changing literal patterns', () => {
+    const filters = {
+      labels: { any: ['bug*', 'design'], all: ['ready', 'team:*'], none: ['blocked', 'needs-*'] },
+    };
+    const eligible = ['DESIGN', 'ready', 'Team: UI'];
+    assert.equal(issuePickupLabels(eligible, filters), true);
+    assert.equal(issuePickupLabels(['ready', 'Team: UI'], filters), false);
+    assert.equal(issuePickupLabels(['bug-ui', 'ready'], filters), false);
+    assert.equal(issuePickupLabels([...eligible, 'Needs-review'], filters), false);
+    assert.equal(issuePickupLabels([], { labels: { none: ['blocked'] } }), true);
+    assert.equal(issuePickupLabels([], { labels: { any: [], all: [], none: [] } }), true);
+    assert.equal(issuePickupLabels(['!blocked'], { labels: { none: ['!blocked'] } }), false);
+  });
+
   it('should match only stars as wildcards with positive and exclusion precedence', () => {
     const cases: Array<[string[], string[], boolean]> = [
       [['Bug-ui', 'ready'], ['bug*', '*ADY'], true],
       [['bug'], ['bug*'], true],
-      [['bug'], ['bug*', 'ready*'], false],
+      [['bug'], ['bug*', 'ready*'], true],
+      [['unrelated'], ['bug*', 'ready*'], false],
+      [[], ['bug*', '!blocked'], false],
+      [['bug', 'blocked'], ['bug', 'ready', '!blocked'], false],
       [['debug-ui'], ['bug*'], false],
       [['bug-ui-extra'], ['bug*ui'], false],
       [['bug-ui'], ['b**g*u*i'], true],

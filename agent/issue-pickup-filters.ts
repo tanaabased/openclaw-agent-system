@@ -1,7 +1,12 @@
 import type { IssuePickupFilters } from '../channels/github/issue-pickup-schema.ts';
 import type { ProjectCandidate } from '../channels/github/provider/issue-pickup-client.ts';
 
-import issuePickupLabels from './issue-pickup-labels.ts';
+import issuePickupLabels, { issuePickupLabelPatterns } from './issue-pickup-labels.ts';
+
+export function hasIssuePickupFilters(filters?: IssuePickupFilters) {
+  const { any, all, none } = issuePickupLabelPatterns(filters);
+  return Boolean(filters?.types?.length || any.length || all.length || none.length);
+}
 
 export default function issuePickupFilters(
   candidate: Pick<ProjectCandidate, 'labels' | 'issueType'>,

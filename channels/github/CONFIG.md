@@ -203,7 +203,7 @@ Pickup uses the existing GitHub access and approved assignment and feedback auth
 | `projects[].milestone.ids`      | no       | One milestone identifier or a nonempty list. Use `repo#number` relative to the selected owner, or `owner/repo#number`. A positive numeric identifier is also accepted for an exact repository. Every reference must remain inside the entry's scope.                                                                 |
 | `projects[].milestone.number`   | no       | Existing alternative for a positive repository-local number or nonempty list of distinct numbers; available for exact repository entries. At least `ids` or `number` is required when `milestone` is set. Both feed the same union.                                                                                  |
 | `projects[].milestone.policy`   | no       | `only` (default) restricts selection to the milestone union; `prefer` considers that union before fallback work in the same entry.                                                                                                                                                                                   |
-| `projects[].filters.labels`     | no       | Case-insensitive label patterns, such as `["bug*", "!blocked", "!needs-*"]`. Every positive pattern must match a label; any matching `!` exclusion wins. `*` matches zero or more characters; other metacharacters are literal. Negative-only lists allow other issues; omitted or empty means no label restriction. |
+| `projects[].filters.labels`     | no       | List of patterns or an object with optional `any`, `all`, and `none` lists. Shorthand matches any positive pattern; a matching `!` exclusion always wins. Negative-only lists allow other issues. Omitted or empty filters impose no label restriction. Patterns are case-insensitive; only `*` works as a wildcard. |
 | `projects[].filters.types`      | no       | List of native GitHub issue-type names, such as `["Bug", "Customer Request"]`. Any listed name matches case-insensitively, including organization-defined types. Omitted or empty means no type restriction. Type and label filters must both match; labels never imply a native type.                               |
 | `projects[].selection.guidance` | no       | Inline text or `{file: relative/path.md}`, using the same guidance rules. Applies only to repositories selected by that entry, after built-in and global selection guidance; cannot widen eligibility or limits.                                                                                                     |
 
@@ -266,6 +266,26 @@ Both runtimes use `models.low` for issue pickup when available, otherwise `model
 Explicit `effort` wins over inherited effort. These settings select the pickup
 coordinator, not the models that assess or implement individual issues. Existing
 [standalone Codex limitations](../../MANIFEST.md#automations) still apply.
+
+**Upgrade note:** Shorthand lists now match **any** positive pattern, not all.
+To keep the previous restriction for `labels: [frontend, ready, '!blocked']`,
+use `labels: { all: [frontend, ready], none: [blocked] }`. Otherwise an issue
+with just one of the two positive labels can qualify on the next scan.
+
+For example, this project filter accepts either frontend or design work, requires
+both ready and reviewed, and rejects blocked issues or anything labeled `needs-*`:
+
+```yaml
+filters:
+  labels:
+    any: [frontend, design]
+    all: [ready, reviewed]
+    none: [blocked, 'needs-*']
+```
+
+Every nonempty group must pass. The wildcard `*` matches zero or more characters.
+A leading `!` denotes an exclusion only in shorthand; use `none` for exclusions
+in grouped filters.
 
 Label and issue-type filters apply together in both runtimes. An issue needs a native
 GitHub type to match a type filter. If no issue qualifies, pickup skips the scan.
