@@ -275,8 +275,11 @@ try {
     assert.equal(packageMetadata.dependencies, undefined);
     assert.equal(packageMetadata.optionalDependencies, undefined);
     assert.deepEqual(packageMetadata.openclaw?.agentSystem, {
-      codexPlugin: '@openclaw/codex@2026.12.1',
-      codexPluginBefore: { hostVersion: '2026.12.1', spec: '@openclaw/codex@2026.11.12' },
+      codexPlugin: '@openclaw/codex@2026.12.8',
+      codexPluginBefore: [
+        { hostVersion: '2026.12.1', spec: '@openclaw/codex@2026.11.12' },
+        { hostVersion: '2026.12.8', spec: '@openclaw/codex@2026.12.1' },
+      ],
     });
     assert.equal(packageMetadata.dependencies?.['@openclaw/codex'], undefined);
     assert.equal(packageMetadata.optionalDependencies?.['@openclaw/codex'], undefined);

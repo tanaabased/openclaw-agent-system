@@ -727,11 +727,11 @@ silently replace it. Failures report exit details and a failure category without
 upstream output.
 
 After reviewing the shared installation, an operator can explicitly select the
-declared release through OpenClaw. Use `2026.11.12` for hosts older than `2026.12.1`:
+declared release through OpenClaw. Use `2026.12.1` for hosts from `2026.12.1` through `2026.12.7`, or `2026.11.12` for earlier supported hosts:
 
 ```sh
 openclaw plugins inspect codex --json
-openclaw plugins install npm:@openclaw/codex@2026.12.1 --force --pin --accept-capabilities
+openclaw plugins install npm:@openclaw/codex@2026.12.8 --force --pin --accept-capabilities
 ```
 
 `--skip-setup` skips both phases regardless of consent; combining the two phase

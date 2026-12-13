@@ -18,7 +18,7 @@ export default function codexPluginRequirement(
     openclaw?: {
       agentSystem?: {
         codexPlugin?: string;
-        codexPluginBefore?: { hostVersion?: string; spec?: string };
+        codexPluginBefore?: { hostVersion?: string; spec?: string }[];
       };
       compat?: { minGatewayVersion?: string };
     };
@@ -32,19 +32,28 @@ export default function codexPluginRequirement(
   if (!spec || !version || !minimumHostVersion || valid(minimumHostVersion) !== minimumHostVersion)
     return undefined;
 
-  const before = settings?.codexPluginBefore;
-  if (before !== undefined) {
+  const ranges = settings?.codexPluginBefore ?? [];
+  if (!Array.isArray(ranges)) return undefined;
+  let previous = minimumHostVersion;
+  let selected = { spec, version, minimumHostVersion };
+  for (const before of ranges) {
     const olderVersion = exactCodexVersion(before?.spec);
     if (
       !before?.spec ||
       !olderVersion ||
       !before.hostVersion ||
       valid(before.hostVersion) !== before.hostVersion ||
-      !lt(minimumHostVersion, before.hostVersion)
+      !lt(previous, before.hostVersion)
     )
       return undefined;
-    if (hostVersion && valid(hostVersion) && lt(hostVersion, before.hostVersion))
-      return { spec: before.spec, version: olderVersion, minimumHostVersion };
+    if (
+      selected.spec === spec &&
+      hostVersion &&
+      valid(hostVersion) &&
+      lt(hostVersion, before.hostVersion)
+    )
+      selected = { spec: before.spec, version: olderVersion, minimumHostVersion };
+    previous = before.hostVersion;
   }
-  return { spec, version, minimumHostVersion };
+  return selected;
 }

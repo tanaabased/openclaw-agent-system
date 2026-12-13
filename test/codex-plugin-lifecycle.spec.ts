@@ -102,7 +102,7 @@ function fixture(
 
 describe('agent/codex-plugin-lifecycle', () => {
   it('should select the release pin for the running host when installing a missing prerequisite', async () => {
-    for (const host of ['2026.11.12', '2026.12.1']) {
+    for (const host of ['2026.11.12', '2026.12.1', '2026.12.8']) {
       const selected = codexPluginRequirement(metadata, host)!;
       const f = fixture('missing', selected);
       const run = f.dependencies.runOpenClawCommand;
