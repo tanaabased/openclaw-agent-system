@@ -1266,6 +1266,52 @@ describe('agent/automation-service', () => {
     assert.equal(mutations().length, 0);
   });
 
+  for (const ending of ['unchanged', 'committed', 'drift', 'conflict', 'disabled'] as const)
+    it(`should reconcile job activation interrupted by a plugin reload: ${ending}`, async () => {
+      const online = service.dependencies.request!;
+      let attempts = 0;
+      service.dependencies.request = createAutomationGateway(
+        async (method, _options, input) => {
+          const params = input as Record<string, unknown>;
+          const send = () => online(method as Parameters<AutomationGateway>[0], params);
+          if (method !== 'cron.update' || ++attempts > 2) return send();
+          assert.deepEqual(params.patch, { enabled: true });
+          if (ending === 'committed' || ending === 'drift') await send();
+          if (ending === 'drift') native[0]!.name = 'changed';
+          if (ending === 'conflict') native[0]!.configRevision = 'changed';
+          if (ending === 'disabled') native[0]!.state.autoDisabled = true;
+          throw Object.assign(
+            new Error(
+              'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.',
+            ),
+            { name: 'GatewayClientRequestError', gatewayCode: 'UNAVAILABLE', retryable: false },
+          );
+        },
+        async () => {},
+      );
+      const install = service.reconcile(manifest, root);
+      if (ending === 'unchanged' || ending === 'committed') {
+        await install;
+        assert.equal(native[0]!.enabled, true);
+        const { store } = await service.scope(manifest, root);
+        assert.equal((await store.read()).records[0]?.pending, undefined);
+        await service.reconcile(manifest, root);
+        assert.deepEqual(
+          mutations().map(({ method }) => method),
+          ['cron.add', 'cron.update'],
+        );
+      } else {
+        const codes = {
+          drift: 'automation-readback-diverged',
+          conflict: 'automation-native-snapshot-diverged',
+          disabled: 'automation-native-safety-disabled',
+        };
+        await assert.rejects(install, { code: codes[ending] });
+        assert.equal(native[0]!.enabled, ending === 'drift');
+      }
+      assert.equal(attempts, ending === 'unchanged' ? 3 : 1);
+    });
+
   it('should fail install on unavailable readback after a write and retain recovery state', async () => {
     const online = service.dependencies.request!;
     service.dependencies.request = createAutomationGateway(async (method, _options, params) => {

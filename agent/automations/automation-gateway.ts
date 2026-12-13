@@ -205,7 +205,17 @@ export function createAutomationGateway(
           failure.gatewayCode === ErrorCodes.UNAVAILABLE &&
           failure.message ===
             'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.';
-        if (
+        const activation =
+          method === 'cron.update' &&
+          typeof params.id === 'string' &&
+          params.id.length > 0 &&
+          typeof params.expectedConfigRevision === 'string' &&
+          params.expectedConfigRevision.length > 0 &&
+          nativeObject(params.patch) &&
+          params.patch.enabled === true &&
+          Object.keys(params.patch).length === 1 &&
+          stalePlugin(error);
+        const creation =
           method === 'cron.add' &&
           params.enabled === false &&
           typeof params.declarationKey === 'string' &&
@@ -215,8 +225,8 @@ export function createAutomationGateway(
             (isGatewayClientRequestError(error) &&
               error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
               error.message ===
-                'invalid cron.add params: Requested agent harness "codex" is not registered.'))
-        ) {
+                'invalid cron.add params: Requested agent harness "codex" is not registered.'));
+        if (creation || activation) {
           const lease = privateStateLockSignal();
           const remaining = () => {
             assertPrivateStateLocksHeld();
@@ -225,19 +235,29 @@ export function createAutomationGateway(
             if (ms <= 0) throw error;
             return ms;
           };
-          // A stale plugin can reject consecutive adds. Only the same disabled
-          // declaration converges under the scheduler lock; reconcile before each send.
+          // Reload can interrupt creation or activation. Reconcile before every send.
+          // The service verifies the full configuration after either operation.
           for (let delay = 250; ; delay = Math.min(delay * 2, 5_000)) {
             await sleep(Math.min(delay, remaining()), lease);
             remaining();
             await waitForReady?.(method);
             remaining();
-            const jobs = await listNativeAutomations(request, { requireComplete: true });
-            const matches = jobs.filter((job) => job.declarationKey === params.declarationKey);
-            if (matches.length > 1 || (matches[0] && matches[0].agentId !== params.agentId))
-              throw new AutomationError('automation-ownership-conflict');
-            // The service verifies the recovered job's configuration before enabling it.
-            if (matches[0]) return matches[0];
+            if (activation) {
+              const job = nativeAutomation(await request('cron.get', { id: params.id }));
+              if (job.id !== params.id || !job.declarationKey?.startsWith('agent-system:'))
+                throw new AutomationError('automation-ownership-conflict');
+              if (job.state.autoDisabled)
+                throw new AutomationError('automation-native-safety-disabled');
+              if (job.enabled) return job;
+              if (job.configRevision !== params.expectedConfigRevision)
+                throw new AutomationError('automation-native-snapshot-diverged');
+            } else {
+              const jobs = await listNativeAutomations(request, { requireComplete: true });
+              const matches = jobs.filter((job) => job.declarationKey === params.declarationKey);
+              if (matches.length > 1 || (matches[0] && matches[0].agentId !== params.agentId))
+                throw new AutomationError('automation-ownership-conflict');
+              if (matches[0]) return matches[0];
+            }
             try {
               return await invoke(params, remaining(), lease);
             } catch (next) {
@@ -306,6 +326,7 @@ export function createAutomationGateway(
       }
     } catch (error) {
       assertPrivateStateLocksHeld();
+      if (error instanceof AutomationError) throw error;
       const { default: automationGatewayDiagnostic } =
         await import('./automation-gateway-diagnostic.ts');
       const { default: automationGatewayUnavailable } =
