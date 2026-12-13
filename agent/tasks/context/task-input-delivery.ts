@@ -5,7 +5,7 @@ export type TaskInputReceipt =
 export default async function deliverTaskInput<T>(input: {
   attempt: T | undefined;
   prepare(): Promise<T>;
-  retain(attempt: T): void;
+  retain(attempt: T): void | (() => void);
   send?(attempt: T): Promise<void>;
   reconcile?(attempt: T): Promise<TaskInputReceipt>;
   assertCurrent(): Promise<void>;
@@ -15,9 +15,18 @@ export default async function deliverTaskInput<T>(input: {
   if (input.attempt) return reconcile(input.attempt);
   await input.assertCurrent();
   const attempt = await input.prepare();
-  input.retain(attempt);
+  const undoRetention = input.retain(attempt);
   await input.save();
-  await input.assertCurrent();
+  try {
+    await input.assertCurrent();
+  } catch (error) {
+    // Only this failed check proves the saved attempt never reached send or handoff.
+    if (undoRetention) {
+      undoRetention();
+      await input.save();
+    }
+    throw error;
+  }
   // Codex exposes the retained request to its native tool caller; OpenClaw sends here.
   if (!input.send) return { status: 'pending' };
   await input.send(attempt);

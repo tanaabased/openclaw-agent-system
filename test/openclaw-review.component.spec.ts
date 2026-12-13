@@ -285,6 +285,28 @@ describe('openclaw independent review', () => {
     f.histories.get(reviewer)!.active = false;
     const pendingReceipts = f.inputReceipts;
     f.consumeSend = true;
+    // The PR changes after the coordinator saves its attempt but before chat.send.
+    const beforeRevision = await f.record(reviewer);
+    const currentItem = provider.getItem;
+    provider.getItem = async (...args) => {
+      if (args[2] === feedbackPR.number) {
+        const live = await f.record(reviewer);
+        if (live.nativeTurns?.some((entry) => entry.role === 'review')) {
+          provider.getItem = currentItem;
+          feedbackPR.pullRequest.headSha = '9'.repeat(40);
+        }
+      }
+      return currentItem(...args);
+    };
+    const stale = await call('next');
+    assert.match(JSON.stringify(stale), /review-evidence-changed/);
+    assert.equal(f.sends().length, 2);
+    const unsent = await f.record(reviewer);
+    assert.deepEqual(unsent.nativeTurns, beforeRevision.nativeTurns);
+    assert.equal(unsent.reviewObservation, beforeRevision.reviewObservation);
+    assert.deepEqual(unsent.reviewAdmission, beforeRevision.reviewAdmission);
+    assert.deepEqual(unsent.reviewPublication, beforeRevision.reviewPublication);
+
     // A fast reviewer can publish before chat.send returns to the coordinator.
     f.afterSend = async () => {
       await journal.transaction(async (state, save) => {

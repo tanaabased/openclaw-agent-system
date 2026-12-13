@@ -15,7 +15,7 @@ export default async function deliverOpenClawTaskInput(input: {
   request: DispatchRequest;
   config: OpenClawConfig;
   prepare(): Promise<{ runId: string; message: string; leaf: string | null }>;
-  retain(turn: OpenClawTurn): void;
+  retain(turn: OpenClawTurn): void | (() => void);
   assertCurrent(): Promise<void>;
   save(): Promise<void>;
 }) {

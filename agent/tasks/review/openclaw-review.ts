@@ -969,10 +969,18 @@ export default async function openClawReview(
                 ).prompt,
               }),
               retain: (turn) => {
+                const { nativeTurns, reviewObservation } = record;
+                const { head, baseRef } = admission;
                 record.nativeTurns = [{ role: 'review', turn }];
                 admission.head = observed.ci.head;
                 admission.baseRef = observed.item.pullRequest!.baseRef;
                 record.reviewObservation = fingerprint;
+                return () => {
+                  record.nativeTurns = nativeTurns;
+                  record.reviewObservation = reviewObservation;
+                  record.reviewAdmission!.head = head;
+                  record.reviewAdmission!.baseRef = baseRef;
+                };
               },
             });
             if (receipt.status === 'delivered') {
