@@ -10,6 +10,8 @@ import type { SharedDispatchRecord } from '../agent/tasks/dispatch/dispatch-stat
 import type { FeedbackSourceState } from '../agent/tasks/feedback/feedback-state.ts';
 import type { OperatorIssue } from '../agent/tasks/managed-issue.ts';
 import reconcile from '../agent/tasks/dispatch/reconcile-assignment-lifecycle.ts';
+import openclawIntakeReport from '../agent/openclaw-intake-report.ts';
+import prepareDispatchReport from '../agent/tasks/dispatch/codex-dispatch-report.ts';
 import workflowStatus from '../agent/tasks/workflow-status.ts';
 import type { IntakeRecord, IntakeState } from '../channels/github/intake/record-store.ts';
 import commentProviderFixture from './github-comment-provider-fixture.ts';
@@ -684,6 +686,40 @@ describe('assignment retirement', () => {
     assert.equal(h.record.retirement?.code, 'retirement-removal-authority-unresolved');
     assert.equal(h.cleanups(), 0);
   });
+  for (const legacy of [false, true]) {
+    it(`should count a closed assignment through grace with ${legacy ? 'an early' : 'no'} retirement timestamp`, async () => {
+      const h = setup();
+      h.fixture.item.state = 'closed';
+      await h.run();
+      if (legacy) h.record.retirement!.retiredAt = baseline;
+      h.advance(59);
+      await h.run();
+      assert.equal(workflowStatus(h.record), 'retirement-pending');
+      assert.equal(h.cleanups(), 0);
+      assert.deepEqual(pendingAssignments({ records: h.records }, { records: h.admissions }), []);
+      const reports = (minutes: number) => {
+        const records = h.records.map((record) => ({ ...record, request: undefined }));
+        const state = { version: 4 as const, scope: 'scope', records };
+        const intake = { records: h.admissions } as IntakeState;
+        const common = { state, intake, slots: 2 };
+        return [
+          openclawIntakeReport({ ...common, observation: { status: 'ready', changed: false } })
+            .response,
+          prepareDispatchReport({
+            ...common,
+            automationId: 'intake',
+            currentTimeIso: new Date(baseline + minutes * 60000).toISOString(),
+          }).response,
+        ];
+      };
+      for (const report of reports(59)) assert.match(report, /Retirement pending:\*\* 1/);
+      h.advance(1);
+      await h.run();
+      assert.equal(h.cleanups(), 1);
+      for (const report of reports(60)) assert.match(report, /Retirement pending:\*\* 0/);
+    });
+  }
+
   it('should retire closure after the grace period, without using the old issue timestamp', async () => {
     const h = setup();
     h.fixture.item.state = 'closed';
