@@ -24,6 +24,7 @@ import publishIssueDelivery from './publish-issue-delivery.ts';
 import deliveryAnnouncement, {
   announcementPrecedesDelivery,
   announcementPresentation,
+  announcementRecoveryInstructions,
   deliveryCompletionInstructions,
 } from './delivery-announcement.ts';
 import type { DeliveryAnnouncementState } from './delivery-announcement-state.ts';
@@ -113,10 +114,21 @@ export default async function openClawDelivery(input: {
   if (action.operation === 'link') {
     const unchanged = isCurrentTaskPullRequest(record, intake, action.pullRequest);
     if (action.pullRequest === undefined || unchanged) {
-      if (record.pullRequestLink === undefined && record.delivery?.pullRequest)
-        record.pullRequestLink = record.delivery.pullRequest;
+      const initial = record.pullRequestLink === undefined && record.delivery?.pullRequest;
+      if (initial) record.pullRequestLink = initial;
       await save();
-      return { status: 'linked', pullRequest: taskPullRequest(record) };
+      return {
+        status: 'linked',
+        pullRequest: taskPullRequest(record),
+        ...(initial && !adoptedPullRequest
+          ? {
+              instructions: announcementRecoveryInstructions(
+                record.announcement,
+                record.announcementRecovery,
+              ),
+            }
+          : {}),
+      };
     }
     if (!input.operator) throw new Error('delivery-link-operator-required');
     await assertCurrent();

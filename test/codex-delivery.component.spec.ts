@@ -302,27 +302,28 @@ describe('agent/codex-delivery', () => {
     assert.equal(creates, 1);
   });
 
-  it('should request composition for a linked pr with no announcement draft', async () => {
+  it('should recover a premature announcement in the same turn and post only once', async () => {
     await publish();
+    const linked = await request('link');
+    assert.ok('instructions' in linked && linked.instructions?.includes('delivery compose'));
     await store.exclusive(async (state, save) => {
-      const record = state.records[0]!;
-      record.pullRequestLink = record.delivery!.pullRequest;
-      delete record.delivery;
+      delete state.records[0]!.delivery;
       await save();
     });
     const result = await request('announce');
-    assert.equal(result.status, 'announcement-blocked');
-    assert.ok('code' in result && result.code === 'delivery-announcement-candidate-required');
-    assert.match(result.presentation!, /compose.*candidate/i);
-    assert.equal(announcement.posts, 0);
+    assert.equal(result.status, 'composition-ready');
+    assert.ok('instruction' in result && result.instruction?.includes('candidate'));
+    assert.equal((await store.read()).records[0]!.announcementRecovery, undefined);
     assert.equal((await store.read()).records[0]!.delivery, undefined);
-    await request('compose');
-    const withoutCandidate = await request('announce');
-    assert.ok(
-      'code' in withoutCandidate &&
-        withoutCandidate.code === 'delivery-announcement-candidate-required',
-    );
+    assert.equal((await request('announce')).status, 'composition-ready');
     assert.equal(announcement.posts, 0);
+    const preview = await request('candidate', { publicText: 'The change is ready.' });
+    assert.equal(preview.status, 'announcement-prepared');
+    assert.equal(announcement.posts, 0);
+    assert.equal((await request('announce')).status, 'announced');
+    assert.equal((await request('announce')).status, 'announced');
+    assert.equal(announcement.posts, 1);
+    assert.equal(creates, 1);
   });
 
   it('should honor a native denial before posting a composed announcement', async () => {

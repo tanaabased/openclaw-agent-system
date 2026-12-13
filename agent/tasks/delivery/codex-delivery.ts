@@ -50,6 +50,7 @@ import { connectCodexThreads, type CodexThreadRequest } from '../../codex-thread
 import deliveryAnnouncement, {
   announcementPrecedesDelivery,
   announcementPresentation,
+  announcementRecoveryInstructions,
   codexAttachmentInstructions,
   deliveryCompletionInstructions,
 } from './delivery-announcement.ts';
@@ -274,6 +275,7 @@ async function runCodexDeliveryScoped(
       if (input.action === 'link') {
         if (deps.schedule) throw new Error('delivery-link-operator-required');
         const unchanged = isCurrentTaskPullRequest(record, intake, input.pullRequest);
+        let announcementInstructions = '';
         if (input.pullRequest !== undefined && !unchanged) {
           if (input.eventId || !native.operatorInput)
             throw new Error('delivery-link-operator-required');
@@ -290,6 +292,11 @@ async function runCodexDeliveryScoped(
           }
         } else if (record.pullRequestLink === undefined && previous?.pullRequest) {
           record.pullRequestLink = previous.pullRequest;
+          if (!adoptedPullRequest)
+            announcementInstructions = announcementRecoveryInstructions(
+              record.announcement,
+              record.announcementRecovery,
+            );
         }
         await save();
         const linked = taskPullRequest(record);
@@ -321,7 +328,12 @@ async function runCodexDeliveryScoped(
           pullRequest: linked,
           attached,
           url: pullRequestUrl,
-          instructions: attached ? 'Native attachment is confirmed.' : linkAttachmentInstructions,
+          instructions: [
+            attached ? 'Native attachment is confirmed.' : linkAttachmentInstructions,
+            announcementInstructions,
+          ]
+            .filter(Boolean)
+            .join(' '),
         };
       }
       if (input.action === 'bind') {
