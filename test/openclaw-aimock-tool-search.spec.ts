@@ -72,6 +72,77 @@ async function reply(scenario: ReturnType<typeof withToolSearch>, request: ChatC
 }
 
 describe('scripts/aimock-tool-search', () => {
+  for (const name of [
+    'openclaw-issue-conversation',
+    'openclaw-issue-assignment-policy',
+    'openclaw-pr-discovery',
+    'openclaw-pr-update',
+    'openclaw-pr-journey',
+  ])
+    it(`should recover partial feedback after discovery in ${name}`, async () => {
+      const scenario = withToolSearch(resolveScenario(name));
+      const replyTarget = 'https://github.com/owner/repo/issues/3#issuecomment-99';
+      const facts = {
+        receipt: 'a'.repeat(64),
+        currentTurn: { runId: 'a'.repeat(64) + ':feedback:' + 'b'.repeat(64) },
+        stage: 'feedback',
+        entry: 'managed',
+        runtime: 'openclaw',
+        status: 'verified',
+        worktree: '/tmp/owned',
+        feedbackLimitation: { code: 'dispatch-turn-delivery-unverified' },
+      };
+      const input = request(
+        `Please follow up.\n*[Comment ↗](${replyTarget})*\n` +
+          'Agent System model-only current-turn facts (keep private):\n' +
+          JSON.stringify(facts),
+      );
+      input.messages.unshift({ role: 'system', content: 'Name: Notification Tanaabot' });
+      append(
+        input,
+        (await reply(scenario, input)).response,
+        searchResult(['agent_system_context', 'agent_system_dispatch']),
+      );
+      const refresh = (await reply(scenario, input)).response;
+      assert.ok('toolCalls' in refresh && refresh.toolCalls?.length === 1);
+      const id = 'openclaw:agent_system_context';
+      assert.deepEqual(JSON.parse(refresh.toolCalls[0]!.arguments), { id, args: {} });
+      for (const [path, target] of [
+        ['/tmp/other', replyTarget],
+        [facts.worktree, replyTarget + '0'],
+        [facts.worktree, replyTarget],
+      ]) {
+        const next = structuredClone(input);
+        const live = {
+          status: 'verified',
+          runtime: 'openclaw',
+          entry: 'managed',
+          stage: 'feedback',
+          project: { path },
+          feedback: {
+            status: 'verified',
+            replyTarget: target,
+            publication: 'allowed',
+            issueStage: 'planning',
+            mode: 'plan',
+          },
+        };
+        append(next, refresh, {
+          tool: { id, name: 'agent_system_context', source: 'openclaw' },
+          result: { content: [{ type: 'text', text: JSON.stringify(live) }] },
+        });
+        if (path !== facts.worktree || target !== replyTarget) {
+          assert.equal(matchFixture([...scenario.fixtures], next), null);
+          continue;
+        }
+        const resumed = (await reply(scenario, next)).response;
+        assert.ok('toolCalls' in resumed && resumed.toolCalls?.length === 1);
+        const { args } = JSON.parse(resumed.toolCalls[0]!.arguments);
+        if (name.startsWith('openclaw-pr-')) assert.equal(args.action, 'implementation-context');
+        else assert.equal(args.target, replyTarget);
+      }
+    });
+
   it('should report only the selected action and result outcome at the native validation boundary', async () => {
     const hostRequire = createRequire(
       createRequire(import.meta.url).resolve('openclaw/plugin-sdk/plugin-entry'),

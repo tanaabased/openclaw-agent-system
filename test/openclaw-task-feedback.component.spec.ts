@@ -53,7 +53,9 @@ describe('agent/openclaw task-feedback', () => {
           id,
           source === 'current' ? event.turn.runId : 'ordinary-answer',
         );
-        fixtureState.historyRejected = true;
+        if (source === 'current')
+          fixtureState.inputReceipts = [{ runId: who.runId, state: 'pending', queued: true }];
+        else fixtureState.historyRejected = true;
         const output = await fixtureState.service.promptContext(
           fixtureState.manifest,
           fixtureState.root,
@@ -78,7 +80,7 @@ describe('agent/openclaw task-feedback', () => {
         assert.doesNotMatch(JSON.stringify(output), /private-token/);
         assert.deepEqual(await fixtureState.record(), before);
         fixtureState.historyRejected = false;
-        if (source === 'current')
+        if (source === 'current') {
           fixtureState.inputReceipts = [
             {
               runId: event.turn.runId,
@@ -86,6 +88,23 @@ describe('agent/openclaw task-feedback', () => {
               consumedByEventId: `${event.turn.runId}:input`,
             },
           ];
+          const live = await fixtureState.service.runModel(
+            fixtureState.manifest,
+            fixtureState.root,
+            who,
+            { action: 'context' },
+          );
+          assert.partialDeepStrictEqual(live, {
+            status: 'verified',
+            runtime: 'openclaw',
+            entry: 'managed',
+            stage: 'feedback',
+            project: { path: before.worktree },
+            feedback: {
+              replyTarget: `https://github.com/owner/repo/issues/${event.number}#issuecomment-${JSON.parse(event.source).databaseId}`,
+            },
+          });
+        }
         const recovered = await fixtureState.service.promptContext(
           fixtureState.manifest,
           fixtureState.root,

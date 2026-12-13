@@ -36,7 +36,11 @@ export default function contextMaterialExchange(
       .flatMap((item) => item.tool_calls ?? [])
       .findLast((call) => call.id === message.tool_call_id)?.function;
     const transport = context.materialTransport as { tool: string };
-    assert.equal(transport.tool, original?.name);
+    // agent_system_context takes only {}. Its material pages belong to dispatch.
+    assert.equal(
+      transport.tool,
+      original?.name === 'agent_system_context' ? 'agent_system_dispatch' : original?.name,
+    );
     const owner = transport.tool;
     if (manuallyPagedTools.includes(owner)) continue;
     const materials = context.contextMaterials as {
@@ -60,6 +64,7 @@ export default function contextMaterialExchange(
       let next: Record<string, unknown> | undefined = field.request;
       let text = '';
       while (next) {
+        if (original?.name === 'agent_system_context') assert.equal(next.action, 'context');
         const id = `call_material_${createHash('sha256')
           .update(JSON.stringify([message.tool_call_id, fieldIndex, text.length]))
           .digest('hex')

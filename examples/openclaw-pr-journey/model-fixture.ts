@@ -94,8 +94,23 @@ export function verifiedTurnFacts(
   messages: ChatCompletionRequest['messages'],
   result: (stage: string) => Record<string, unknown> | undefined,
 ) {
-  let turnContext = currentFacts(messages, false);
-  if (!turnContext.currentTurn) {
+  const turnContext = currentFacts(messages, false);
+  let candidate = turnContext;
+  let target: string | undefined;
+  if (turnContext.currentTurn) {
+    // The prompt hook can see the feedback run before history confirms its input.
+    // The attributed link only checks the source returned by the native context tool.
+    if (turnContext.stage !== 'feedback' || turnContext.feedback) return turnContext;
+    target = messages
+      .filter(({ role }) => role === 'user')
+      .map(({ content }) => getTextContent(content) ?? '')
+      .join('\n')
+      .split('Agent System model-only current-turn facts (keep private):')[0]!
+      .match(
+        /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+#(?:issuecomment-|discussion_r|pullrequestreview-)\d+\b/gu,
+      )
+      ?.at(-1);
+  } else {
     const projected = request.messages.findLast(
       (message) =>
         message.role === 'user' &&
@@ -103,25 +118,24 @@ export function verifiedTurnFacts(
           'Agent System model-only current-turn facts (keep private):',
         ),
     );
-    const candidate = projected && currentFacts([projected], false);
-    if (candidate?.stage === 'feedback' && candidate.feedback?.replyTarget) {
-      const live = result('feedback-context-recovery');
-      if (!live) return undefined;
-      const feedback = live.feedback as { replyTarget?: string } | undefined;
-      const project = live.project as { path?: string } | undefined;
-      if (
-        live.status === 'verified' &&
-        live.stage === 'feedback' &&
-        live.runtime === 'openclaw' &&
-        live.entry === 'managed' &&
-        project?.path &&
-        project.path === candidate.worktree &&
-        feedback?.replyTarget === candidate.feedback.replyTarget
-      ) {
-        turnContext = { ...live, receipt: candidate.receipt };
-      }
-    }
+    candidate = projected && currentFacts([projected], false);
+    target = candidate?.feedback?.replyTarget;
   }
+  if (candidate?.stage !== 'feedback' || !target) return turnContext;
+  const live = result('feedback-context-recovery');
+  if (!live) return undefined;
+  const feedback = live.feedback as { replyTarget?: string } | undefined;
+  const project = live.project as { path?: string } | undefined;
+  if (
+    live.status === 'verified' &&
+    live.stage === 'feedback' &&
+    live.runtime === 'openclaw' &&
+    live.entry === 'managed' &&
+    project?.path &&
+    project.path === candidate.worktree &&
+    feedback?.replyTarget === target
+  )
+    return { ...live, receipt: candidate.receipt };
   return turnContext;
 }
 

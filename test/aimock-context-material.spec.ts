@@ -15,6 +15,46 @@ import {
 import { dispatchModelParameters } from '../tools/dispatch/tool-schema.ts';
 
 describe('aimock context material', () => {
+  it('should follow the dispatch reader for paged context recovered through the empty-input tool', () => {
+    const transport = { tool: 'agent_system_dispatch' };
+    const input = { action: 'context' };
+    const context = contextMaterialTransport(
+      nativeMaterialResponse(
+        implementationMaterial(
+          { status: 'verified', feedback: { body: 'x'.repeat(20000) } },
+          input,
+        ),
+        transport.tool,
+        input,
+      ),
+      transport,
+    );
+    const { pending } = contextMaterialExchange({
+      model: 'fixture',
+      messages: [
+        { role: 'user', content: 'Feedback' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'recover',
+              type: 'function',
+              function: { name: 'agent_system_context', arguments: '{}' },
+            },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'recover', content: JSON.stringify(context) },
+      ],
+    });
+    assert.ok(pending && 'toolCalls' in pending);
+    const call = pending.toolCalls![0]!;
+    assert.equal(call.name, transport.tool);
+    const read = JSON.parse(call.arguments);
+    assert.equal(read.action, 'context');
+    assert.equal(Value.Check(dispatchModelParameters, read), true);
+  });
+
   it('should advance all pages with native versions when the host normalizes long tool call ids', async () => {
     const source = { status: 'verified', instructions: 'Distinct reply context. '.repeat(1000) };
     const transport = { tool: 'agent_system_dispatch' };
