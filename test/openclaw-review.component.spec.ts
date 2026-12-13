@@ -154,6 +154,9 @@ describe('openclaw independent review', () => {
     const { journal: admitted } = await f.service.scope(f.manifest, f.root);
     assert.equal((await admitted.read()).records.filter((r) => r.reviewAdmission).length, 1);
     assert.equal((await call('next')).status, 'routing-required');
+    await assert.rejects(call('prepare'), { code: 'review-prepare-target-required' });
+    await assert.rejects(prepare(99), /review-target-unavailable/);
+    assert.equal(f.sends().length, 0);
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();
     const reviewer = existing.threadId!;

@@ -363,6 +363,47 @@ describe('agent/tasks/review native first review', () => {
     assert.equal('admitted' in again && again.admitted, 0);
   });
 
+  it('limits preparation to an explicitly selected review', async () => {
+    ci.state = 'settled';
+    await call('scan');
+    await assert.rejects(call('prepare', { target }), {
+      code: 'review-preparation-context-missing',
+    });
+    assert.equal((await call('next')).status, 'routing-required');
+    await assert.rejects(call('prepare', { target: target + '9' }), /review-target-unavailable/);
+    await assert.rejects(call('prepare'), { code: 'review-prepare-target-required' });
+    assert.equal(
+      (
+        await call('prepare', {
+          target,
+          assessment: { complexity: 'low', reason: 'Review a single change.' },
+        })
+      ).status,
+      'prepared',
+    );
+  });
+
+  it('distinguishes a changed head from changed settings before creating a review', async () => {
+    ci.state = 'settled';
+    await call('scan');
+    assert.equal((await call('next')).status, 'routing-required');
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    await journal.exclusive(async (state, save) => {
+      state.records[0]!.reviewAdmission!.head = 'a'.repeat(40);
+      await save();
+    });
+    await assert.rejects(call('prepare', { target }), { code: 'review-preparation-head-changed' });
+    await journal.exclusive(async (state, save) => {
+      state.records[0]!.reviewAdmission!.head = ci.head;
+      state.records[0]!.manifestDigest = 'different';
+      await save();
+    });
+    await assert.rejects(call('prepare', { target }), {
+      code: 'review-preparation-settings-changed',
+    });
+    assert.equal((await journal.read()).records[0]!.request, undefined);
+  });
+
   for (const kind of ['catalog-missing', 'unsupported'] as const) {
     it(`should reconcile a verified ${kind} reviewer creation rejection with a bounded retry`, async () => {
       ci.state = 'settled';
