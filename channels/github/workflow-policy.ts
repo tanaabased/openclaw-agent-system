@@ -1,3 +1,4 @@
+import normalize, { type AutomationSchedule } from '../../manifest/automation-schedule.ts';
 import type { AutomationModelSettings } from '../../manifest/automation-schema.ts';
 import type { AssessmentConfiguration } from '../../manifest/assessment-schema.ts';
 import type { IssuePickupPolicy } from './issue-pickup-schema.ts';
@@ -28,10 +29,12 @@ export interface GitHubNotificationPolicy {
   issuePickup?: IssuePickupPolicy;
   schemaVersion: 3;
   runtimes: Array<'openclaw' | 'codex'>;
+  schedule?: AutomationSchedule;
   intervalMinutes: number;
   maxConcurrentItems: number;
   routing: RepositoryRoute[];
   issueAssignment?: AutomationModelSettings & {
+    schedule?: AutomationSchedule;
     intervalMinutes?: number;
     paused?: boolean;
     allowed: GitHubApprovedActor[];
@@ -42,6 +45,7 @@ export interface GitHubNotificationPolicy {
     feedback?: GitHubFeedbackPolicy;
   };
   reviewRequest?: AutomationModelSettings & {
+    schedule?: AutomationSchedule;
     intervalMinutes?: number;
     paused?: boolean;
     allowed: GitHubApprovedActor[];
@@ -50,11 +54,29 @@ export interface GitHubNotificationPolicy {
   };
 }
 
-export function githubWorkflowIntervalMinutes(
+export function recurringSchedule(value: unknown): AutomationSchedule {
+  const schedule = normalize(value);
+  if (
+    (schedule.kind !== 'cron' && schedule.kind !== 'every') ||
+    schedule.count !== undefined ||
+    schedule.until !== undefined
+  )
+    throw new Error('github-recurring-schedule-required');
+  return schedule;
+}
+
+export function githubWorkflowSchedule(
   policy: GitHubNotificationPolicy,
   workflow: 'issueAssignment' | 'reviewRequest',
-): number {
-  return policy[workflow]?.intervalMinutes ?? policy.intervalMinutes;
+): AutomationSchedule {
+  const settings = policy[workflow];
+  if (settings?.schedule) return settings.schedule;
+  if (settings?.intervalMinutes === undefined && policy.schedule) return policy.schedule;
+  return {
+    kind: 'every',
+    seconds: (settings?.intervalMinutes ?? policy.intervalMinutes) * 60,
+    missedRun: 'native',
+  };
 }
 
 export type GitHubNotificationsDeclaration = GitHubNotificationPolicy;

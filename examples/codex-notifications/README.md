@@ -530,10 +530,10 @@ plugin_root=$(jq -r .cachePath "$root/cache.json")
 runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/before-timing.json"
-sed -e 's/  schema-version: 3/  schema-version: 3\n  interval-minutes: 17\n  max-concurrent-items: 8/' -e 's/  review-request:/  review-request:\n    interval-minutes: 60/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"
+sed -e 's/  schema-version: 3/  schema-version: 3\n  schedule: every 17 minutes\n  max-concurrent-items: 8/' -e 's/  review-request:/  review-request:\n    schedule: "0 9,12 * * 1-5"/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"
 mv "$root/timing-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/after-timing.json"
-jq -es '[.[0].actions[] | select(.manifestId == "github-issue-assignment")][0].expected.prompt as $before | .[1].actions | any(.[]; .manifestId == "github-issue-assignment" and .expected.prompt == $before and .expected.rrule == "FREQ=MINUTELY;INTERVAL=17") and any(.[]; .manifestId == "github-review-request" and .expected.rrule == "FREQ=HOURLY;INTERVAL=1")' "$root/before-timing.json" "$root/after-timing.json"
+jq -es '[.[0].actions[] | select(.manifestId == "github-issue-assignment")][0].expected.prompt as $before | .[1].actions | any(.[]; .manifestId == "github-issue-assignment" and .expected.prompt == $before and .expected.rrule == "FREQ=MINUTELY;INTERVAL=17") and any(.[]; .manifestId == "github-review-request" and .expected.rrule == "FREQ=WEEKLY;BYHOUR=9,12;BYMINUTE=0;BYDAY=MO,TU,WE,TH,FR")' "$root/before-timing.json" "$root/after-timing.json"
 test ! -d "$CODEX_HOME/automations"
 
 ```

@@ -90,17 +90,48 @@ If the selected installation is offline, paused or full, work waits. Changing a 
 does not transfer a task already in progress. Use the original installation to
 [recover a stranded task](../../tools/dispatch/README.md#manual-issue-launch).
 
+### `schedule`
+
+| Type                                                         | Required | Default           |
+| ------------------------------------------------------------ | -------- | ----------------- |
+| Recurring [automation schedule](../../MANIFEST.md#schedules) | no       | `every 5 minutes` |
+
+Set `github.schedule` for issue assignments and review requests in both runtimes.
+Override it with `github.issue-assignment.schedule` or `github.review-request.schedule`.
+Pickup uses its own [window and schedule](#githubissue-pickup). Run Install after changing a schedule.
+
+Use an elapsed interval or a numeric five-field cron expression. One-shot schedules,
+`count` and `until` are not supported for these workflows. Use `paused` to suspend one.
+The same [runtime limits](../../MANIFEST.md#automations) apply as for custom automations.
+
+```yaml
+github:
+  username: receiver
+  routing: ['owner/*']
+  schedule: every 7 minutes
+  issue-assignment: {}
+  review-request:
+    schedule:
+      cron: '*/15 9-17 * * 1-5'
+      timezone: America/New_York
+  issue-pickup:
+    start: '03:00'
+    window: 2 hours
+    schedule: every 15 minutes
+    projects:
+      - repository: owner/repo
+```
+
 ### `interval-minutes`
 
 | Type                | Required | Default |
 | ------------------- | -------- | ------- |
 | integer, `1`–`1440` | no       | `5`     |
 
-Sets the default polling interval for issue assignments and review requests in standalone
-Codex and OpenClaw. Set `github.issue-assignment.interval-minutes` or
-`github.review-request.interval-minutes` to override that interval for either workflow.
-Both overrides accept integers from `1` to `1440`. Run Install after changing an interval
-to update the saved schedules.
+Prefer `schedule` for new configurations. The existing `interval-minutes` fields
+remain supported under `github`, `issue-assignment` and `review-request` (same range).
+Workflow settings take precedence over shared settings. At either level, `schedule`
+wins over `interval-minutes`.
 
 ### `max-concurrent-items`
 
@@ -163,6 +194,7 @@ Pickup uses the existing GitHub access and approved assignment and feedback auth
 | `start`                         | no       | Daily local start time; defaults to `"03:00"`. Accepts `"3 am"`, `"3 A.M."`, `"3:00am"` and 24-hour clocks.                                                                                                                                                                                                          |
 | `window`                        | no       | Duration, default `"2 hours"`; accepts seconds, minutes, hours, days, short units (`"2h"`) and compounds (`"1 hour 30 minutes"`). Maximum 24 hours. `duration` is an alias.                                                                                                                                          |
 | `end`                           | no       | Closing clock time instead of a duration. An earlier or equal time closes the following day. Supplied duration fields must agree.                                                                                                                                                                                    |
+| `schedule`                      | no       | Recurring [automation schedule](../../MANIFEST.md#schedules). Overrides `scans` with a warning if both are set. Never inherits `github.schedule`.                                                                                                                                                                    |
 | `scans`                         | no       | Defaults to `8`, evenly distributed from the start up to—but excluding—the closing time, rounded down to minute slots. Multiple scans need at least one minute each.                                                                                                                                                 |
 | `selection.guidance`            | no       | Inline text or `{file: relative/path.md}`, following [guidance rules](#workflow-customization). Selection guidance cannot override eligibility or authority.                                                                                                                                                         |
 | `thread`                        | no       | Persistent coordination chat: a name string or `{name, id}`, using the existing [automation thread convention](../../MANIFEST.md#automations). Defaults to `ISSUE PICKUP`. Run Install to reconcile a changed choice; missing conversations use the native automation recovery flow.                                 |
@@ -206,6 +238,12 @@ preferred work in one entry does not outrank other entries. Failed preferred-wor
 reads prevent fallback for that entry. The scan card identifies the selected
 repository and preferred or fallback choice.
 
+A pickup interval starts at the window opening each day and repeats in whole-minute
+steps before closing. Cron uses the specified timezone for both scans and the daily
+window (otherwise local time). For example, `'0,30 3,4 * * 1-5'` checks four times
+on weekdays in the default window. At least one cron time must fall inside the window.
+An invocation outside it cannot claim work. Changing scan frequency does not reset limits.
+
 Install adds one `📥 ISSUE PICKUP` job alongside assignment intake. The default native
 schedule has eight daily starts: 03:00, 03:15, 03:30, 03:45, 04:00, 04:15, 04:30 and
 04:45 local time. Each scan can select and self-assign at most one actionable,
@@ -241,7 +279,7 @@ the schedule, chat, or model. Existing issue work stays with its original runtim
 
 Declares assignment intake and the workflow it starts. This object is optional;
 when present, even `{}` tells Install to set up the workflow. Add approved actors to
-`allowed` before assignments can start.
+`allowed` before assignments can start. Set [schedule](#schedule) to override the shared polling cadence.
 
 ### `allowed`
 
@@ -366,7 +404,7 @@ assignees or review requests. Completed reviews are not requested again.
 ## `github.review-request`
 
 This object declares one independent review coordinator in each selected runtime.
-Install reconciles its chat and schedule using the shared interval and pause settings.
+Install reconciles the chat and applies the [schedule](#schedule) and pause settings.
 
 | Field      | Type                                              | Required | Default                                    | Description                                                  |
 | ---------- | ------------------------------------------------- | -------- | ------------------------------------------ | ------------------------------------------------------------ |

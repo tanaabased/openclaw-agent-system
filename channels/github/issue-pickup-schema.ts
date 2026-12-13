@@ -29,6 +29,7 @@ export const issuePickupSchema = Type.Object(
     window: Type.Optional(Type.String()),
     duration: Type.Optional(Type.String()),
     end: Type.Optional(Type.String()),
+    schedule: Type.Optional(Type.Unknown()),
     scans: Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
     selection: Type.Optional(
       Type.Object(

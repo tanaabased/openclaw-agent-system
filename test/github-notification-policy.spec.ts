@@ -1,3 +1,6 @@
+import normalize from '../manifest/automation-schedule.ts';
+import compile from '../agent/automations/codex-automation-schedule.ts';
+import { notificationAuthorityDigest } from '../agent/notification-authority.ts';
 import assert from 'node:assert/strict';
 
 import { stringify } from 'yaml';
@@ -32,6 +35,69 @@ function parsed(configuration: unknown) {
 }
 
 describe('channels/github/notification-policy', () => {
+  it('should share calendar defaults but prefer local intervals and explicit workflow schedules', () => {
+    const model = 'openai/gpt-6-luna';
+    const schedule = { cron: '*/15 9-11 * * 1-5', timezone: 'America/New_York' };
+    const config = {
+      ...policy,
+      schedule,
+      'interval-minutes': 11,
+      'issue-assignment': { model, 'interval-minutes': 7 },
+      'review-request': { model },
+      'issue-pickup': { model, projects: [{ repository: 'tanaabased/*' }] },
+    };
+    const local = {
+      ...config,
+      'issue-assignment': { ...config['issue-assignment'], schedule },
+      'review-request': { model, schedule: { every: '13 minutes' } },
+    };
+    assert.equal(
+      notificationAuthorityDigest(parsed(config)),
+      notificationAuthorityDigest(parsed(local)),
+    );
+    for (const input of [config, local]) {
+      const result = parse(input);
+      if (result.status !== 'valid') assert.fail(JSON.stringify(result.diagnostics));
+      for (const jobs of [codexIntakeJobs, openclawIntakeJobs]) {
+        const projected = jobs(result.manifest);
+        const get = (id: string) => projected.find((job) => job.id === 'github-' + id)!.schedule;
+        const calendar = get(input === config ? 'review-request' : 'issue-assignment');
+        assert.deepEqual(calendar, normalize(schedule));
+        assert.ok(
+          compile(calendar).endsWith(
+            'RRULE:FREQ=WEEKLY;BYHOUR=9,10,11;BYMINUTE=0,15,30,45;BYDAY=MO,TU,WE,TH,FR;BYSECOND=0',
+          ),
+        );
+        assert.deepEqual(
+          input === config ? get('issue-assignment') : get('review-request'),
+          normalize(input === config ? 'every 7 minutes' : 'every 13 minutes'),
+        );
+        assert.equal(compile(get('issue-pickup')), 'FREQ=DAILY;BYHOUR=3,4;BYMINUTE=0,15,30,45');
+      }
+    }
+  });
+
+  it('should reject invalid, one-shot or finite polling even when overridden', () => {
+    for (const schedule of [
+      null,
+      'in 1 hour',
+      '2026-10-01T09:00:00Z',
+      { every: '1 hour', count: 2 },
+      { cron: '0 9 * * *', until: '2026-10-01T09:00:00Z' },
+      'invalid',
+    ]) {
+      for (const settings of [
+        { schedule, 'issue-assignment': { schedule: 'every 5 minutes' } },
+        { 'issue-assignment': { schedule } },
+        { 'review-request': { schedule } },
+      ]) {
+        const result = parse({ ...policy, ...settings });
+        assert.equal(result.status, 'invalid');
+        assert.ok(result.diagnostics.some((d) => d.code === 'github-schedule-invalid'));
+      }
+    }
+  });
+
   const pollingIntervals = [
     { name: 'review override only', review: 60, expected: [5, 60] },
     { name: 'assignment override only', assignment: 1, expected: [1, 5] },

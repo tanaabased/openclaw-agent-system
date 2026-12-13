@@ -1,3 +1,5 @@
+import cronOccurrences from '../../agent/automations/cron-occurrences.ts';
+import type { AutomationSchedule } from '../../manifest/automation-schedule.ts';
 import { once } from 'node:events';
 
 import type { ChannelPlugin, OpenClawConfig } from 'openclaw/plugin-sdk/channel-core';
@@ -18,7 +20,17 @@ import type AgentManifestService from '../../manifest/service.ts';
 import type OpenClawIntake from '../../agent/openclaw-intake.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import { githubChannelMetadata, githubChannelSchema } from './channel-schema.ts';
-import { githubWorkflowIntervalMinutes } from './workflow-policy.ts';
+import { githubWorkflowSchedule } from './workflow-policy.ts';
+
+function overdue(schedule: AutomationSchedule, checkpoint: number, now: number) {
+  if (schedule.kind === 'every') return now - checkpoint > schedule.seconds * 1000 * 3;
+  if (schedule.kind !== 'cron' || now <= checkpoint) return false;
+  let missed = 0;
+  for (const time of cronOccurrences(schedule, checkpoint + 1, now)) {
+    if (time < now && ++missed === 3) return true;
+  }
+  return false;
+}
 
 interface Account {
   accountId: string;
@@ -123,10 +135,13 @@ export default function createGitHubStatusChannel(
       ).filter(({ status }) => status === 'warning');
       if (!intake.checkpoint && !warnings.length) return result('awaiting-first-scan');
       const policy = loaded.manifest.github!.notifications!;
-      const interval = githubWorkflowIntervalMinutes(policy, 'issueAssignment');
       if (
         intake.checkpoint &&
-        (dependencies.now?.() ?? Date.now()) - intake.checkpoint > interval * 60_000 * 3
+        overdue(
+          githubWorkflowSchedule(policy, 'issueAssignment'),
+          intake.checkpoint,
+          dependencies.now?.() ?? Date.now(),
+        )
       )
         return result('degraded', 'intake-scan-overdue', fields);
       if (warnings.length)

@@ -1,3 +1,4 @@
+import normalize from '../manifest/automation-schedule.ts';
 import assert from 'node:assert/strict';
 import { realpath } from 'node:fs/promises';
 
@@ -280,6 +281,7 @@ describe('github readiness channel', () => {
     const value = manifest();
     let automation: string | undefined;
     let code: string | undefined;
+    let now = baseline + 1000;
     let checkpoint: number | null = baseline;
     let fail = false;
     const config: OpenClawConfig = {
@@ -318,7 +320,7 @@ describe('github readiness channel', () => {
       async automationReadiness() {
         return automation;
       },
-      now: () => baseline + 1000,
+      now: () => now,
     });
     const snapshot = () =>
       channel.status!.buildAccountSnapshot!({
@@ -335,6 +337,15 @@ describe('github readiness channel', () => {
     value.github!.notifications!.issueAssignment!.intervalMinutes = 10;
     assert.equal((await snapshot()).statusState, 'healthy');
     delete value.github!.notifications!.issueAssignment!.intervalMinutes;
+    const assignment = value.github!.notifications!.issueAssignment!;
+    assignment.schedule = normalize({ cron: '*/15 9 * * 1-5', timezone: 'America/New_York' });
+    checkpoint = Date.parse('2026-10-30T13:45:01Z');
+    now = Date.parse('2026-11-02T14:29:59Z');
+    assert.equal((await snapshot()).statusState, 'healthy');
+    now += 2000;
+    assert.equal((await snapshot()).stateReason, 'intake-scan-overdue');
+    delete assignment.schedule;
+    now = baseline + 1000;
     code = 'intake-policy-reconciliation-required';
     assert.notEqual((await snapshot()).statusState, 'sync-required');
     code = 'intake-automation-update-required';

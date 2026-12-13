@@ -48,7 +48,7 @@ github:
     effort: high
     start: '00:00'
     window: 24 hours
-    scans: 1
+    schedule: every 24 hours
     selection:
       guidance: Select the issue describing a bounded cleanup clarification before the larger redesign. __PAGING_FIXTURE__
     projects:

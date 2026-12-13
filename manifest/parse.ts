@@ -232,7 +232,10 @@ function schemaDiagnostic(error: ReturnType<typeof Value.Errors>[number]): Manif
   ];
 }
 
-function decodeManifest(value: ExternalAgentManifest): AgentManifest {
+function decodeManifest(
+  value: ExternalAgentManifest,
+  diagnostics: ManifestDiagnostic[],
+): AgentManifest {
   return {
     schemaVersion: value['schema-version'],
     ...(value.debug === undefined ? {} : { debug: value.debug }),
@@ -284,7 +287,9 @@ function decodeManifest(value: ExternalAgentManifest): AgentManifest {
     ...(typeof value.tools === 'object' ? { tools: value.tools } : {}),
     ...(value.google === undefined ? {} : { google: decodeGoogleConfiguration(value.google) }),
     ...(value.git === undefined ? {} : { git: decodeGitSection(value.git) }),
-    ...(value.github === undefined ? {} : { github: decodeGitHubSection(value.github) }),
+    ...(value.github === undefined
+      ? {}
+      : { github: decodeGitHubSection(value.github, diagnostics) }),
     ...(value.memory === undefined ? {} : { memory: decodeAgentMemory(value.memory) }),
     ...(value.models === undefined ? {} : { models: decodeAgentModels(value.models) }),
     ...(value.backup === undefined ? {} : { backup: decodeBackup(value.backup) }),
@@ -544,8 +549,9 @@ export function normalizeAgentManifest(value: unknown): ParsedAgentManifest {
 
   const host = declarations.find(({ key }) => key === 'setup-host');
   const agent = declarations.find(({ key }) => key === agentKey);
-  const manifest = decodeManifest(value);
-  const notificationDiagnostics = validateGitHubNotificationPolicy(manifest.github);
+  const notificationDiagnostics: ManifestDiagnostic[] = [];
+  const manifest = decodeManifest(value, notificationDiagnostics);
+  notificationDiagnostics.push(...validateGitHubNotificationPolicy(manifest.github));
   if (notificationDiagnostics.some(({ severity }) => severity === 'error')) {
     return { status: 'invalid', diagnostics: notificationDiagnostics };
   }

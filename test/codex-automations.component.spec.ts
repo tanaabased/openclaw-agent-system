@@ -1310,7 +1310,7 @@ describe('agent/codex-automations', () => {
     });
 
   it('should save a changed review cadence without replacing the assignment schedule', async () => {
-    const configure = (interval?: number) =>
+    const configure = (interval?: number, schedule?: string) =>
       writeFile(
         join(workspace, 'agent.yaml'),
         JSON.stringify({
@@ -1324,6 +1324,7 @@ describe('agent/codex-automations', () => {
               model: 'openai/gpt-6-luna',
               effort: 'medium',
               'interval-minutes': interval,
+              schedule,
             },
           },
         }),
@@ -1372,6 +1373,17 @@ describe('agent/codex-automations', () => {
     assert.equal(
       saved.find(({ definition }) => definition.name === '🔎 REVIEW REQUESTS')?.definition.rrule,
       'FREQ=HOURLY;INTERVAL=1',
+    );
+    await configure(60, '*/15 9-10 * * 1-5');
+    await syncOne(dependencies);
+    const updated = await readCodexAutomations(codexHome);
+    assert.equal(
+      updated.find(({ definition }) => definition.name === '🔎 REVIEW REQUESTS')?.definition.rrule,
+      'FREQ=WEEKLY;BYHOUR=9,10;BYMINUTE=0,15,30,45;BYDAY=MO,TU,WE,TH,FR',
+    );
+    assert.equal(
+      (await inspectCodexAutomations(pluginData, inputs(), dependencies)).status,
+      'aligned',
     );
   });
 

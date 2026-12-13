@@ -3,7 +3,7 @@ import automationModels, { coordinatorProfile } from './automation-models.ts';
 import codexDispatchHandoff from '../tasks/dispatch/codex-dispatch-handoff.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
-import { githubWorkflowIntervalMinutes } from '../../channels/github/workflow-policy.ts';
+import { githubWorkflowSchedule } from '../../channels/github/workflow-policy.ts';
 
 export const reviewAutomationId = 'github-review-request';
 
@@ -24,11 +24,7 @@ export default function reviewJobs(
         displayName: '🔎 REVIEW REQUESTS',
         enabled: !settings.paused,
         runtimes: [adapter],
-        schedule: {
-          kind: 'every',
-          missedRun: 'native',
-          seconds: githubWorkflowIntervalMinutes(policy, 'reviewRequest') * 60,
-        },
+        schedule: githubWorkflowSchedule(policy, 'reviewRequest'),
         thread: { name: 'REVIEW REQUESTS' },
         model: settings.model ?? coordinatorProfile(manifest.models),
         ...(settings.effort === undefined ? {} : { effort: settings.effort }),

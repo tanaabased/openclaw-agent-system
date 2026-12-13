@@ -1,3 +1,4 @@
+import type { ManifestDiagnostic } from './types.ts';
 import decodeGitHubV3, {
   githubV3Properties,
   githubRoutingScopeProperties,
@@ -39,6 +40,7 @@ const githubWorkflowProperties = new Set([
   'schema-version',
   'runtimes',
   'interval-minutes',
+  'schedule',
   'max-concurrent-items',
   'routing',
   'issue-assignment',
@@ -63,11 +65,16 @@ export interface GitHubManifestConfiguration extends GitHubToolManifestConfigura
 }
 
 /** Compose the shared GitHub manifest section from tool and channel fragments. */
-export function decodeGitHubSection(value: ExternalGitHubSection): GitHubManifestConfiguration {
+export function decodeGitHubSection(
+  value: ExternalGitHubSection,
+  diagnostics: ManifestDiagnostic[],
+): GitHubManifestConfiguration {
   return {
     ...decodeGitHubToolConfiguration(value),
     ...(value.host ? { host: value.host } : {}),
-    ...(hasGitHubWorkflowConfiguration(value) ? { notifications: decodeGitHubV3(value) } : {}),
+    ...(hasGitHubWorkflowConfiguration(value)
+      ? { notifications: decodeGitHubV3(value, diagnostics) }
+      : {}),
     ...(value.token ? { token: value.token } : {}),
     ...(value.username ? { username: decodeResolvableString(value.username) } : {}),
   };
