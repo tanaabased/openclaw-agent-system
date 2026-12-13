@@ -113,6 +113,8 @@ describe('agent/codex-delivery', () => {
   let branch: string;
   let linkReads: number, linkWrites: number, bodyWrites: number;
   let failPatch: 'before' | 'after' | false;
+  let prNumber: number, issueOpen: boolean;
+  let priorPullRequests: Map<number, Record<string, unknown>>;
   async function request(
     action: string,
     input: object = {},
@@ -126,6 +128,69 @@ describe('agent/codex-delivery', () => {
     assert.ok('publishRequest' in preview && preview.publishRequest);
     return runCodexDelivery(pluginData, { ...preview.publishRequest, id }, deps);
   }
+  it('should deliver through a third branch without changing settled receipts or duplicating an uncertain pr', async () => {
+    const first = await publish();
+    await request('link');
+    const original = structuredClone((await store.read())!.records[0]!.delivery);
+    assert.ok(original?.reconciled);
+    const selectNext = (state: 'open' | 'closed', merged: boolean) => {
+      priorPullRequests.set(prNumber, { ...pr!, state, merged });
+      prNumber++;
+      branch = `follow-up-${prNumber}`;
+      head = String(prNumber).repeat(40);
+      remote = '';
+      pr = undefined;
+      providerLink = false;
+    };
+    selectNext('open', false);
+    const content = { title: 'Follow-up work', body: 'New description.' };
+    await assert.rejects(request('prepare', content), /delivery-prior-pull-request-not-closed/);
+    priorPullRequests.set(7, { ...priorPullRequests.get(7), state: 'closed', merged: true });
+    issueOpen = false;
+    await assert.rejects(request('prepare', content), /delivery-successor-issue-not-open/);
+    issueOpen = true;
+    assert.equal((await request('prepare', content)).status, 'prepared');
+    assert.deepEqual((await store.read())!.records[0]!.delivery, original);
+    assert.equal(creates, 1);
+    lostCreateResponse = true;
+    await assert.rejects(request('publish', content), /response lost/);
+    const uncertain = structuredClone((await store.read())!.records[0]!.delivery);
+    assert.ok(uncertain?.creationAttempted && !uncertain.reconciled);
+    const retryBranch = branch;
+    branch = 'attempted-third-branch';
+    await assert.rejects(request('prepare', content), /delivery-reconciliation-required/);
+    assert.deepEqual((await store.read())!.records[0]!.delivery, uncertain);
+    branch = retryBranch;
+    lostCreateResponse = false;
+    const second = await publish(content);
+    assert.equal(second.status, 'published');
+    assert.ok('pullRequest' in second);
+    assert.equal(second.pullRequest?.pullRequestNumber, 8);
+    assert.equal(creates, 2);
+    selectNext('closed', false);
+    const third = await publish({ title: 'Third change', body: 'Separate description.' });
+    assert.equal(third.status, 'published');
+    assert.ok('pullRequest' in third);
+    assert.equal(third.pullRequest?.pullRequestNumber, 9);
+    const linkedThird = await request('link');
+    assert.ok('pullRequest' in linkedThird);
+    assert.equal(linkedThird.pullRequest?.pullRequestNumber, 9);
+    assert.equal(creates, 3);
+    assert.ok('pullRequest' in first);
+    assert.equal(first.pullRequest?.pullRequestNumber, 7);
+    const history = (await store.read())!.records[0]!.deliveryHistory;
+    assert.deepEqual(history?.[0]?.delivery, original);
+    assert.equal(history?.[1]?.delivery.pullRequest?.pullRequestNumber, 8);
+    assert.equal(
+      new Set([
+        history?.[0]?.delivery.id,
+        history?.[1]?.delivery.id,
+        (await store.read())!.records[0]!.delivery?.id,
+      ]).size,
+      3,
+    );
+  });
+
   async function feedbackWorkFixture(firstDelivery = false) {
     const declaration = JSON.parse(await readFile(join(workspace, 'agent.yaml'), 'utf8'));
     declaration.github['issue-assignment'].reviewers = [
@@ -623,6 +688,9 @@ describe('agent/codex-delivery', () => {
       });
       await save();
     });
+    prNumber = 7;
+    issueOpen = true;
+    priorPullRequests = new Map();
     announcement = announcementFixture(account);
     head = firstHead;
     branch = 'pirog-work';
@@ -695,7 +763,10 @@ describe('agent/codex-delivery', () => {
             if (argv.includes('graphql')) {
               const request = JSON.parse(stdin!);
               if (request.query.startsWith('mutation')) {
-                assert.deepEqual(request.variables, { issue: 'I_issue', pullRequests: ['PR_7'] });
+                assert.deepEqual(request.variables, {
+                  issue: 'I_issue',
+                  pullRequests: [`PR_${prNumber}`],
+                });
                 linkWrites++;
                 if (failLink) throw new Error('link unavailable');
                 providerLink = !wrongIssueLink;
@@ -706,7 +777,7 @@ describe('agent/codex-delivery', () => {
               }
               linkReads++;
               return result({
-                id: 'PR_7',
+                id: `PR_${prNumber}`,
                 closingIssuesReferences: { nodes: providerLink ? [{ id: 'I_issue' }] : [] },
               });
             }
@@ -714,7 +785,27 @@ describe('agent/codex-delivery', () => {
               (arg) => arg.startsWith('repos/') || arg.startsWith('users/'),
             );
             if (
-              endpoint === 'repos/owner/repo/pulls/7' &&
+              argv.includes('{nodeId:.node_id,state}') &&
+              endpoint === 'repos/owner/repo/issues/3'
+            )
+              return result({ nodeId: 'I_issue', state: issueOpen ? 'open' : 'closed' });
+            if (
+              argv.includes(
+                '{nodeId:.node_id,number,state,repositoryId:.base.repo.node_id,headRef:.head.ref,authorId:.user.node_id}',
+              )
+            ) {
+              const prior = priorPullRequests.get(Number(endpoint?.split('/').at(-1)));
+              return result({
+                nodeId: prior?.itemNodeId ?? pr?.itemNodeId,
+                number: prior?.number ?? pr?.number,
+                state: prior?.state ?? pr?.state,
+                repositoryId: 'R_repo',
+                headRef: prior?.headRef ?? pr?.headRef,
+                authorId: account.nodeId,
+              });
+            }
+            if (
+              endpoint === `repos/owner/repo/pulls/${prNumber}` &&
               argv.includes('{nodeId:.node_id,title,body}')
             )
               return result({ nodeId: pr?.itemNodeId, title: pr?.title, body: pr?.body });
@@ -734,8 +825,8 @@ describe('agent/codex-delivery', () => {
               if (failCreate) throw new Error('transport lost');
               const created = JSON.parse(stdin!);
               pr = {
-                itemNodeId: 'PR_7',
-                number: 7,
+                itemNodeId: `PR_${prNumber}`,
+                number: prNumber,
                 state: 'open',
                 baseRef: created.base,
                 headRef: created.head,
@@ -746,7 +837,7 @@ describe('agent/codex-delivery', () => {
               return result(pr);
             }
             if (
-              endpoint === 'repos/owner/repo/pulls/7' ||
+              endpoint === `repos/owner/repo/pulls/${prNumber}` ||
               endpoint === 'repos/owner/repo/pulls/8'
             ) {
               if (argv.some((arg) => arg.includes('branch:.head.ref')))
@@ -766,7 +857,7 @@ describe('agent/codex-delivery', () => {
                 });
               if (argv.some((arg) => arg.includes('draft,state')))
                 return result({
-                  nodeId: 'PR_7',
+                  nodeId: `PR_${prNumber}`,
                   draft: announcement.draft,
                   state: 'open',
                   head: remote,
@@ -781,7 +872,7 @@ describe('agent/codex-delivery', () => {
               }
               if (argv.some((arg) => arg.includes('headSha:')))
                 return result({
-                  nodeId: 'PR_7',
+                  nodeId: `PR_${prNumber}`,
                   repositoryId: 'R_repo',
                   headRepositoryId: 'R_repo',
                   headSha: remote,
@@ -789,7 +880,7 @@ describe('agent/codex-delivery', () => {
                   baseRef: pr?.baseRef ?? 'main',
                   headRef: pr?.headRef ?? 'pirog-work',
                   state: 'open',
-                  number: 7,
+                  number: prNumber,
                   ...bindingOverride,
                 });
               return result(pr);
@@ -801,17 +892,17 @@ describe('agent/codex-delivery', () => {
                 { login, nodeId: login === 'reviewer' ? 'U_reviewer' : account.nodeId },
               ]);
             }
-            if (endpoint === 'repos/owner/repo/issues/7')
+            if (endpoint === `repos/owner/repo/issues/${prNumber}`)
               return result(assignedRecipients.map((login) => ({ login, nodeId: account.nodeId })));
-            if (endpoint === 'repos/owner/repo/issues/7/assignees') {
+            if (endpoint === `repos/owner/repo/issues/${prNumber}/assignees`) {
               assignedRecipients = JSON.parse(stdin!).assignees;
               return result(assignedRecipients);
             }
-            if (endpoint === 'repos/owner/repo/pulls/7/requested_reviewers') {
+            if (endpoint === `repos/owner/repo/pulls/${prNumber}/requested_reviewers`) {
               if (argv.includes('POST')) requestedReviewers = JSON.parse(stdin!).reviewers;
               return result(requestedReviewers);
             }
-            if (endpoint === 'repos/owner/repo/pulls/7/reviews') return result([]);
+            if (endpoint === `repos/owner/repo/pulls/${prNumber}/reviews`) return result([]);
             throw new Error('unexpected provider request: ' + argv.join(' '));
           },
         },

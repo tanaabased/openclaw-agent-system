@@ -24,7 +24,14 @@ export function codexStoragePaths(pluginData: string) {
     verifyCodexScheduleSource: true,
     agentRoot: join(pluginData, 'agent-system-storage'),
     installationRoot: resolve(pluginData, 'instance'),
-    schemaRoot: fileURLToPath(new URL('../../agent/storage/', import.meta.url)),
+    schemaRoot: fileURLToPath(
+      new URL(
+        import.meta.url.endsWith('/codex/codex-runtime.js')
+          ? '../agent/storage/'
+          : '../../agent/storage/',
+        import.meta.url,
+      ),
+    ),
   };
 }
 

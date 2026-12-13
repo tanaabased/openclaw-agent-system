@@ -1,14 +1,22 @@
 import {
   PrivateStateFileLockBusyError,
   type PrivateStateContention,
+  type LockDiagnostic,
 } from '../../core/private-state-file-lock.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../../utils/provider-diagnostic.ts';
+import { isDispatchSnapshotConflict } from './dispatch/dispatch-snapshot-conflict.ts';
 import AssessmentValidationError from './assessment/assessment-validation.ts';
 import WorkflowRequestError from './workflow-request-error.ts';
 import { ContextMaterialError } from './implementation/implementation-material.ts';
 
+import { snapshotReason } from '../../core/merge-state-snapshot.ts';
+
 type FailureStep =
   | 'dispatch'
+  | 'review-lifecycle'
+  | 'retirement-effect-checkpoint'
+  | 'dispatch-scope'
+  | 'task-validation'
   | 'session-validation'
   | 'input-verification'
   | 'decision-persistence'
@@ -69,7 +77,10 @@ export default function workflowFailure(
 ) {
   let code: string | undefined;
   let diagnostic: ProviderDiagnostic | undefined;
+  let origin: LockDiagnostic | undefined;
   let contention: PrivateStateContention | undefined;
+  let conflictReason: ReturnType<typeof snapshotReason>;
+  let committedChanges: string[] | undefined;
   let snapshotConflict: 'owner' | 'occurrence' | undefined;
   let inputVerificationReason: string | undefined;
   let recovery: { instruction: string; fields?: string[] } | undefined;
@@ -81,9 +92,14 @@ export default function workflowFailure(
     seen.add(value);
     if (seen.size > 8) break;
     step ??= failureSteps.get(value);
+    if (isDispatchSnapshotConflict(value) && value.committedChanges.length)
+      committedChanges ??= value.committedChanges;
     const innerCategory = exceptionCategory(value);
     if (category === 'error' || category === 'unknown') category = innerCategory;
-    if (value instanceof PrivateStateFileLockBusyError) contention ??= value.contention;
+    if (value instanceof PrivateStateFileLockBusyError) {
+      contention ??= value.contention;
+      origin ??= value.origin;
+    }
     if (value instanceof AssessmentValidationError || value instanceof WorkflowRequestError)
       recovery ??= value.recovery;
     if (value instanceof ContextMaterialError && value.code.endsWith('-stale'))
@@ -92,6 +108,7 @@ export default function workflowFailure(
           'Refresh the owning context and restart the affected field at offset 0 using its returned page requests. The runtime supplies the content version; do not supply identity or digest fields or mix pages from different versions.',
       };
     const entry = value as {
+      conflictReason?: unknown;
       snapshotConflict?: unknown;
       inputVerificationReason?: unknown;
       code?: unknown;
@@ -99,6 +116,7 @@ export default function workflowFailure(
       providerDiagnostic?: ProviderDiagnostic;
       cause?: unknown;
     };
+    conflictReason ??= snapshotReason(entry.conflictReason);
     if (entry.snapshotConflict === 'owner' || entry.snapshotConflict === 'occurrence')
       snapshotConflict ??= entry.snapshotConflict;
     if (
@@ -132,7 +150,10 @@ export default function workflowFailure(
   return {
     code: code ?? fallback,
     ...(diagnostic ? { providerDiagnostic: diagnostic } : {}),
+    ...(origin ? { origin } : {}),
     ...(contention ? { contention } : {}),
+    ...(conflictReason ? { conflictReason } : {}),
+    ...(committedChanges ? { committedChanges } : {}),
     ...(snapshotConflict ? { snapshotConflict } : {}),
     ...(inputVerificationReason ? { inputVerificationReason } : {}),
     ...(recovery ? { recovery } : {}),
@@ -180,6 +201,8 @@ export function workflowFailureScope(runtime: 'codex' | 'openclaw', route: strin
     'assess',
     'feedback',
     'delivery',
+    'review',
+    'scan',
     'implementation-context',
     'implementation-result',
   ]);

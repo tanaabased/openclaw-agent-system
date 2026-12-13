@@ -4,10 +4,24 @@ import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 describe('agent/openclaw manual dispatch discovery', () => {
   const fixture = openclawDispatchFixture({ discover: false });
 
-  it('should discover a fresh assignment and deliver assessment without a trigger scan', async () => {
+  it('should discover a slow assignment and deliver assessment without a trigger scan', async () => {
     const before = await fixture.fixtureIntake.inspect(fixture.manifest, fixture.root);
     assert.equal(before.records.length, 0);
-    const selected = await fixture.next();
+    const discover = fixture.fixture.client.discoverAssigned;
+    const realNow = Date.now;
+    let wall = realNow();
+    fixture.fixture.client.discoverAssigned = async (...args) => {
+      const result = await discover(...args);
+      wall += 21_000;
+      return result;
+    };
+    let selected: Awaited<ReturnType<typeof fixture.next>>;
+    Date.now = () => wall;
+    try {
+      selected = await fixture.next();
+    } finally {
+      Date.now = realNow;
+    }
     assert.equal((await fixture.prepare(selected)).status, 'session-created');
     assert.equal((await fixture.assess(selected.id)).status, 'assessment-pending');
     assert.equal(fixture.creates().length, 1);
@@ -34,6 +48,54 @@ describe('agent/openclaw manual dispatch discovery', () => {
     assert.ok(traces.some((event) => event.phase === 'reuse' && event.reuse));
     assert.ok(!traces.some((event) => event.phase === 'check'));
   });
+
+  for (const race of ['review-lock', 'newer-run', 'reset'] as const)
+    it(`should conditionally save successful scheduled discovery across ${race}`, async () => {
+      const { journal } = await fixture.service.scope(fixture.manifest, fixture.root);
+      const checked = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const check = fixture.service.check.bind(fixture.service);
+      fixture.service.check = async (...args) => {
+        const result = await check(...args);
+        checked.resolve();
+        await resume.promise;
+        return result;
+      };
+      const next = fixture.next();
+      await checked.promise;
+      if (race === 'review-lock') {
+        const markerSaved = Promise.withResolvers<void>();
+        fixture.service.dependencies.discoveryTrace = (event) => {
+          if (event.phase === 'feedback') markerSaved.resolve();
+        };
+        await journal.exclusive(
+          async () => {
+            resume.resolve();
+            await Promise.race([markerSaved.promise, next]);
+            assert.equal((await journal.read()).discoveryRun?.runId, fixture.coordinator.runId);
+          },
+          true,
+          'review-next',
+        );
+        await next;
+      } else {
+        if (race === 'reset') await journal.reset('new-generation');
+        else
+          await journal.transaction(async (state, save) => {
+            state.discoveryRun = { ...state.openclawOccurrence!, runId: 'successor' };
+            await save();
+          });
+        resume.resolve();
+        await assert.rejects(
+          next,
+          race === 'reset' ? /notification-reset-stale-operation/ : /dispatch-occurrence-mismatch/,
+        );
+        assert.equal(
+          (await journal.read()).discoveryRun?.runId,
+          race === 'reset' ? undefined : 'successor',
+        );
+      }
+    });
 
   it('should not reuse a recent scan from a previous occurrence for manual entry', async () => {
     const discover = fixture.fixture.client.discoverAssigned;
@@ -84,9 +146,28 @@ describe('agent/openclaw manual dispatch discovery', () => {
 
   it('should discover and route feedback in a manual run without a trigger check', async () => {
     const { id } = await fixture.feedbackOwner(true, false);
-    await fixture.service.run(fixture.manifest, fixture.root, fixture.coordinator, {
-      action: 'next',
+    const caller = { ...fixture.coordinator, jobId: undefined };
+    const { journal } = await fixture.service.scope(fixture.manifest, fixture.root);
+    await journal.transaction(async (state, save) => {
+      delete state.discoveryCheckedAt;
+      await save();
     });
+    const claimed = Promise.withResolvers<boolean>();
+    fixture.service.dependencies.discoveryTrace = (event) => {
+      if (event.phase === 'feedback') claimed.resolve(event.scan === true);
+    };
+    let next: ReturnType<typeof fixture.service.run> | undefined;
+    await journal.exclusive(
+      async () => {
+        next = fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
+        assert.equal(await Promise.race([claimed.promise, next.then(() => false)]), true);
+        assert.equal((await journal.read()).discoveryRun?.runId, caller.runId);
+      },
+      true,
+      'review-next',
+    );
+    await next;
+    await fixture.service.run(fixture.manifest, fixture.root, caller, { action: 'next' });
     const event = (await fixture.record()).feedback?.events[0];
     assert.equal(event?.turn?.status, 'accepted');
     assert.match(event?.turn?.message ?? '', /issuecomment-99/);

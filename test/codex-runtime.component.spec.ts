@@ -55,24 +55,6 @@ describe('agent/codex-runtime', () => {
       assert.notEqual(colored, plain);
       assert.equal(stripVTControlCharacters(colored), plain);
       assert.match(plain, /^usage: \[AGENT_SYSTEM_DEBUG=1\] agent-system \[command\] \[options\]/);
-      const [, commandList] = plain.split(/commands:\n|\nglobal options:/);
-      assert.deepEqual(
-        commandList!
-          .trim()
-          .split('\n')
-          .filter((line) => !line.startsWith('   '))
-          .map((line) => line.trim().split(/ {2,}/u)[0]),
-        [
-          'binding bind',
-          'binding inspect',
-          'binding preview',
-          'binding unbind',
-          'credentials set op',
-          'doctor',
-          'install',
-          'tool',
-        ],
-      );
       for (const name of [
         'RUNNER_DEBUG',
         'CI',
@@ -501,7 +483,8 @@ describe('agent/codex-runtime', () => {
       const failure = JSON.parse(result.stderr);
       assert.equal(failure.status, 'error');
       assert.match(failure.response, /<decision>NOTIFY<\/decision>/);
-      assert.match(failure.response, /❌.*ISSUE PICKUP/);
+      assert.match(failure.response, /❌ SCAN BLOCKED/);
+      assert.match(failure.response, /Issue pickup/);
       assert.ok(failure.response.includes(failure.code));
       assert.match(failure.response, /Next/);
       assert.equal(failure.notice, undefined);

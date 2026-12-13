@@ -208,11 +208,11 @@ Run ordinary Git commands using the trusted active agent. Configuration and
 
 ### Parameters
 
-| Parameter | Type         | Required | Default                      | Description                                                                            |
-| --------- | ------------ | -------- | ---------------------------- | -------------------------------------------------------------------------------------- |
-| `argv`    | string array | yes      | none                         | 1–256 Git arguments, without the `git` executable.                                     |
-| `cwd`     | string       | no       | verified execution workspace | Working directory within the workspace or configured worktree root; 1–4096 characters. |
-| `stdin`   | string       | no       | none                         | Ordinary command input, at most 64 KiB; never credentials.                             |
+| Parameter | Type         | Required | Default                      | Description                                                                                                                               |
+| --------- | ------------ | -------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `argv`    | string array | yes      | none                         | 1–256 Git arguments, without the `git` executable.                                                                                        |
+| `cwd`     | string       | no       | verified execution workspace | Working directory within the workspace, configured worktree root, or a local repository declared for the active agent; 1–4096 characters. |
+| `stdin`   | string       | no       | none                         | Ordinary command input, at most 64 KiB; never credentials.                                                                                |
 
 ### Usage
 
@@ -222,13 +222,19 @@ Inspect the active workspace:
 { "argv": ["status", "--short"] }
 ```
 
-For a managed checkout, pass its returned canonical path as `cwd`. Results include
-`exitCode`, `stdout`, `stderr`, and `truncated`.
+For a managed checkout, pass its returned canonical path as `cwd`. To work directly
+in an existing trusted checkout, register it under `git.worktrees.repositories.local`
+for the active agent and pass its canonical path (or a directory inside it) as `cwd`.
+Branch switches, staged changes, and commits affect that checkout itself. Pushes use
+the same agent identity and Git policy as in managed worktrees. This does not expand
+shell or file-tool permissions. Results include `exitCode`, `stdout`, `stderr`, and
+`truncated`.
 
-In a session bound to a registered worktree under the agent's configured worktree
-root, omitted and relative `cwd` values use that worktree, including when agents
-share a local source repository. Otherwise they use the agent workspace. Identity
-and policy always come from the agent workspace.
+Omitted and relative `cwd` values use the session directory when you start at a
+local checkout root declared for the active agent in `git.worktrees.repositories.local`,
+or in a registered worktree under that agent's worktree root. Otherwise they use
+the agent workspace. From Home, you can still target a declared checkout by its
+canonical path. Identity and policy always come from the agent workspace.
 
 <a id="agent_system_git_worktree"></a>
 
@@ -265,10 +271,9 @@ openclaw agent-system tool git -- status --short
 openclaw agent-system tool git --agent tanaabot -- status --short
 ```
 
-Arguments after `--` retain the child’s streams and exit code. Native tools
-remain contained to the workspace and configured worktree root. Trusted
-operator commands may also use declared local repositories; undeclared paths
-remain unavailable.
+Arguments after `--` retain the child’s streams and exit code. Native Git and
+trusted operator commands may use local repositories declared for the selected
+agent, in addition to its workspace and configured worktree root.
 
 <a id="openclaw-agent-system-tool-worktree----list"></a>
 <a id="openclaw-agent-system-tool-worktree----prepare"></a>
@@ -293,6 +298,13 @@ git status --short
 The packaged command automatically uses managed Git in agent context and
 sanitized host execution outside it. See the
 [command-routing contract](../../CLI.md#trust-boundary).
+
+## Interrupted checkout operations
+
+A lost reply does not prove Git has stopped. If a checkout remains reserved
+after an interruption, preserve its files and registration. Do not rerun
+removal or clear the claim based on its age, a missing parent process, or a
+notification reset. Other checkout paths remain available.
 
 ## Launcher Bindings
 

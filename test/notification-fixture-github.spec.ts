@@ -21,6 +21,32 @@ const comment = (body: string) => ({
 });
 
 describe('notification github fixtures', () => {
+  it('should retry only the comment read and require verified absence', async () => {
+    const unavailable = { ...lost, stderr: 'gh: Service Unavailable (HTTP 503)' };
+    async function verify(results: AgentSystemCliResult[]) {
+      const pending = [...results];
+      try {
+        return await notificationFixtureGitHub(
+          { action: 'no-comments', number: 42 },
+          async (argv) => {
+            assert.deepEqual(argv, [
+              'api',
+              'repos/tanaabased/big-test-bucket/issues/42/comments?per_page=1',
+            ]);
+            assert.ok(pending.length);
+            return pending.shift()!;
+          },
+          noWait,
+        );
+      } finally {
+        assert.equal(pending.length, 0);
+      }
+    }
+    assert.equal(await verify([unavailable, reply([])]), true);
+    await assert.rejects(verify([unavailable, reply([{ id: 1 }])]), /must not publish/);
+    await assert.rejects(verify([unavailable, unavailable, unavailable]), /comment read failed/);
+  });
+
   it('should request http evidence and accept the successful response body', async () => {
     const result = await notificationFixtureGitHub(
       { action: 'assign', number: 42 },

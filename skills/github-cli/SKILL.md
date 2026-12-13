@@ -28,7 +28,7 @@ metadata:
 
 ## Overview
 
-In standalone Codex with `github` configured, use `agent-system tool gh -- <args>` from the bound workspace or a verified worktree. Install also exposes `gh` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
+In standalone Codex with `github` configured, use `agent-system tool gh -- <args>` from the invoking directory. Install also exposes `gh` by name. Stop on managed authorization or credential failure. The workflow below covers OpenClaw.
 
 Use `agent_system_github` for GitHub work when the active agent manifest contains `github`. It applies the agent's operation policy, then runs the trusted `gh` executable with that agent's Agent System environment, selected token, and isolated generated config.
 
@@ -68,9 +68,16 @@ Pass ordinary noninteractive `gh` arguments in `argv`. Use `stdin` only for ordi
 
 Prefer `--json` with `--jq`, or `gh api` with `--jq`, for targeted output.
 
+For an issue's closing PRs use `issue view <number> --repo <owner/repo> --json number,url,closedByPullRequestsReferences`, not `linkedPullRequests`. Closing references are not every mention or link.
+
 ## Outputs
 
 The native tool returns structured `exitCode`, `stdout`, `stderr`, and `truncated` fields. Report the GitHub result without exposing or guessing the selected credential.
+
+For JSON queries, check the command result before decoding `stdout`. Parse the
+command envelope only if it is text. Check the projected shape before selecting
+nested fields; missing or truncated evidence is not an empty result. Use `--jq`
+to bound the projection rather than slicing JSON before parsing.
 
 ## Failure Handling
 

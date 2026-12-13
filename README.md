@@ -74,7 +74,7 @@ With the [development prerequisites](./DEVELOPMENT.md#requirements) installed, l
 ```sh
 git clone https://github.com/tanaabased/openclaw-agent-system.git
 cd openclaw-agent-system
-bun run sync && openclaw plugins install --link . --accept-capabilities && openclaw plugins enable agent-system
+bun run sync && openclaw plugins install --link ./dist --accept-capabilities && openclaw plugins enable agent-system
 ```
 
 See [source installation](./DEVELOPMENT.md#install-from-source) for verification and standalone Codex development.

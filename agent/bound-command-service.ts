@@ -57,7 +57,7 @@ export default class BoundCommandService {
       currentUid: dependencies.currentUid ?? process.getuid?.(),
       ...(dependencies.authorityRoot === undefined ? {} : { rootDir: dependencies.authorityRoot }),
       leaseLifetimeMs: command.timeoutSeconds * 1_000,
-      async executeCommand(input, binding, commandSignal) {
+      async executeCommand(input, binding, commandSignal, streams) {
         try {
           commandSignal.throwIfAborted();
           if (input.command === 'lifecycle') {
@@ -86,6 +86,7 @@ export default class BoundCommandService {
             {
               source: 'agent-command',
               executionDeadline,
+              ...(streams ? { stdinStream: streams.input, writeOutput: streams.output } : {}),
               ...(target.mode === 'check' ? { configurationMode: 'inspect' as const } : {}),
               agentId: binding.agentId,
               workspaceDir: binding.workingDirectory,

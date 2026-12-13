@@ -76,6 +76,12 @@ before=$(cat "$TMPDIR/credentials-warm.json")
 openclaw agent-system credentials cache status --json | tee "$TMPDIR/credentials-hit.json"
 jq -e --argjson before "$before" '.process.pid == $before.process.pid and .counts.resourceReads == $before.counts.resourceReads and .counts.clientCreations == $before.counts.clientCreations and .counts.hits > $before.counts.hits' "$TMPDIR/credentials-hit.json"
 
+# should reuse a warm snapshot in a separate operator cli without another provider read
+cd "$GITHUB_WORKSPACE/examples/openclaw-credentials/data"
+before=$(cat "$TMPDIR/credentials-hit.json")
+env -u OP_SERVICE_ACCOUNT_TOKEN XDG_CONFIG_HOME="$TMPDIR/credential-config" openclaw agent-system tool git -- var GIT_AUTHOR_IDENT | grep -F 'Credential Data <credential-data@example.test>'
+openclaw agent-system credentials cache status --json | jq -e --argjson before "$before" '.process.pid == $before.process.pid and .counts.resourceReads == $before.counts.resourceReads and .counts.hits > $before.counts.hits'
+
 # should flush only the selected agent and refill lazily on its next tool turn
 before=$(cat "$TMPDIR/credentials-hit.json")
 openclaw agent-system credentials cache flush --agent credential-data --json | jq -e --argjson before "$before" '.process.pid == $before.process.pid and .invalidated.values == 1 and ([.entries[].agentId] == ["credential-peer"]) and .counts.resourceReads == $before.counts.resourceReads'

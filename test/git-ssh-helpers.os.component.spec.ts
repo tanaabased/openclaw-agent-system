@@ -18,6 +18,30 @@ describe('bin/git ssh helpers', () => {
     await rm(directory, { force: true, recursive: true });
   });
 
+  it('should release the shutdown timer when the private agent exits', async () => {
+    // Isolate the event loop from Mocha's own deadlines. No keys are loaded.
+    const { stdout } = await run(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        `
+          import start from './tools/git/ssh-agent-process.ts';
+          const agent = await start({
+            environment: { PATH: process.env.PATH },
+            executable: 'ssh-agent',
+            socketPath: process.argv[1],
+          });
+          await agent.dispose();
+          process.stdout.write(JSON.stringify(process.getActiveResourcesInfo()));
+        `,
+        join(directory, 'agent.sock'),
+      ],
+      { timeout: 8_000 },
+    );
+    assert.ok(!JSON.parse(stdout).includes('Timeout'));
+  });
+
   it('should select the dedicated signing agent public key', async () => {
     const sshAdd = join(directory, 'ssh-add');
     await writeFile(

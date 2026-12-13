@@ -19,6 +19,10 @@ export default function workflowRecovery(code: string, diagnostic?: ProviderDiag
     };
   }
   const reasons: Record<string, [string, string]> = {
+    'dispatch-recovery-target-missing': [
+      'The original issue target is unavailable.',
+      'Check the retained assignment for this item. Recovery will resume when its original target is available. Other assignments can start.',
+    ],
     'dispatch-project-inventory-invalid': [
       'The dispatch call did not supply a valid saved-project inventory.',
       'Read the saved Codex projects with list_projects, then retry dispatch next without copying the inventory. Preserve the pending assignment; a valid call can retry it without resetting state or registering the repository again.',

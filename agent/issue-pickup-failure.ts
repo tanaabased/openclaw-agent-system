@@ -7,7 +7,10 @@ export default class IssuePickupFailure extends Error {
   readonly failure;
   readonly automationId?: string;
 
-  constructor(error: unknown, context: { debug?: boolean; automationId?: string } = {}) {
+  constructor(
+    error: unknown,
+    context: { debug?: boolean; automationId?: string; scan?: boolean } = {},
+  ) {
     const failure = workflowFailure(error, 'issue-pickup-observation-unavailable');
     super(error instanceof Error ? error.message : failure.code, { cause: error });
     this.code =
@@ -22,6 +25,7 @@ export default class IssuePickupFailure extends Error {
       status: 'error' as const,
       ...failure,
       ...issuePickupReport({
+        scan: context.scan,
         outcome: { status: 'failed', ...failure },
         debug: context.debug,
       }),

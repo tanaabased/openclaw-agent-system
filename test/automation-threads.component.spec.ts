@@ -1,9 +1,11 @@
+import { withRegistrationThread } from '../agent/storage/automation-backend.ts';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { bindSqliteStorage } from '../agent/storage/agent-database.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 
 import { nativeObject } from '../utils/native-object.ts';
+import { createAutomationGateway } from '../agent/automations/automation-gateway.ts';
 import { AutomationError } from '../agent/automations/automation-errors.ts';
 import AutomationThreads, {
   AutomationThreadSettingsError,
@@ -68,6 +70,40 @@ describe('agent/automation-threads', () => {
     };
     const store = new AutomationThreads({ scope: runtime, runtime }, adapter, storage.agent);
     return { store, adapter, native, creates: () => creates };
+  }
+  for (const runtime of ['openclaw', 'codex'] as const) {
+    it(`preserves both destinations across overlapping ${runtime} registration handoffs`, async () => {
+      const f = fixture(runtime);
+      const handoff = (id: string, selected?: (target: string) => Promise<void>) =>
+        withRegistrationThread(
+          storage.agent,
+          runtime,
+          async () => {
+            const target = (await f.store.resolve(jobs('Activity', [id]), true)).get(id)!.id;
+            await selected?.(target);
+            return target;
+          },
+          [automationThreadSelection(jobs('Activity', [id])[0]!, runtime)!.key],
+        );
+      const held = Promise.withResolvers<string>();
+      const release = Promise.withResolvers<void>();
+      const first = handoff('first', async (target) => {
+        held.resolve(target);
+        await release.promise;
+      });
+      const target = await Promise.race([first, held.promise]);
+      const distinct = handoff('second');
+      try {
+        assert.notEqual(await distinct, target);
+      } finally {
+        release.resolve();
+      }
+      const same = handoff('first');
+      await Promise.all([first, distinct, same]);
+      assert.equal(await same, target);
+      assert.notEqual(await distinct, target);
+      assert.equal(f.creates(), 2);
+    });
   }
   it('should share and reuse one chat for commands and prompts with the same explicit id', async () => {
     const f = fixture('openclaw');
@@ -413,6 +449,48 @@ describe('agent/automation-threads', () => {
     assert.equal(writes, 0);
     assert.equal(f.creates(), 1);
   });
+  for (const outcome of ['transient', 'persistent', 'committed', 'changed'] as const)
+    it(`should reconcile an unavailable settings patch when the result is ${outcome}`, async () => {
+      const workspaceDir = await realpath(root);
+      const row = {
+        key: 'chat',
+        sessionId: 'same',
+        workspaceDir,
+        lifecycleRevision: 'r1',
+        model: 'test/old',
+      };
+      let writes = 0;
+      const request = createAutomationGateway(async (method, _options, input) => {
+        if (method === 'sessions.resolve') return { ok: true, key: row.key, agentId: 'a' };
+        if (method === 'sessions.list') return { sessions: [row] };
+        assert.equal(method, 'sessions.patch');
+        writes++;
+        assert.equal((input as Record<string, unknown>).expectedLifecycleRevision, 'r1');
+        if (outcome === 'changed') row.lifecycleRevision = 'r2';
+        if (outcome === 'committed' || (writes === 2 && outcome === 'transient')) {
+          row.model = 'test/new';
+          row.lifecycleRevision = 'r2';
+          if (outcome === 'transient') return { ok: true };
+        }
+        throw new GatewayClientRequestError({
+          code: 'UNAVAILABLE',
+          message: 'Session patch failed unexpectedly. Retry the request.',
+        });
+      });
+      const adapter = automationThreadGateway(request, {
+        agentId: 'a',
+        workspaceDir,
+        scope: 'native',
+      });
+      const current = await adapter.lookup(row.key);
+      const change = adapter.updateSettings!(current!, { model: 'test/new' });
+      if (outcome === 'persistent')
+        await assert.rejects(change, rejects('automation-thread-settings-busy'));
+      else if (outcome === 'changed')
+        await assert.rejects(change, rejects('automation-thread-settings-uncertain'));
+      else await change;
+      assert.equal(writes, outcome === 'committed' || outcome === 'changed' ? 1 : 2);
+    });
   it('should select through the native adapter after registration and reconcile a committed lost acknowledgement', async () => {
     const workspaceDir = await realpath(root);
     const native = new Map<string, Record<string, unknown>>();
@@ -469,7 +547,10 @@ describe('agent/automation-threads', () => {
     );
     const declarations = jobs('Reports', ['report']);
     declarations[0]!.overrides.openclaw = { model: 'test/requested', effort: 'high' };
-    const id = (await store.resolve(declarations, true)).get('report')!.id;
+    const first = (await store.syncSchedules(declarations)).get('report')!;
+    const id = first.id;
+    assert.equal(first.settingsCode, 'automation-model-unavailable');
+    assert.equal(native.get(id)!.model, undefined);
     await assert.rejects(
       store.selectSettings(declarations),
       rejects('automation-model-unavailable'),
@@ -477,11 +558,19 @@ describe('agent/automation-threads', () => {
     assert.equal((await store.read()).records[0]!.settingsUpdate, undefined);
     assert.equal((await store.resolve(declarations)).get('report')!.settings, undefined);
     available = true;
-    await store.selectSettings(declarations);
+    native.get(id)!.status = 'running';
+    assert.equal(
+      (await store.syncSchedules(declarations)).get('report')!.settingsCode,
+      'automation-thread-settings-busy',
+    );
+    assert.equal(selections, 2);
+    native.get(id)!.status = 'done';
+    assert.equal((await store.syncSchedules(declarations)).get('report')!.id, id);
+    await store.syncSchedules(declarations);
     await store.selectSettings(declarations);
     assert.equal(native.get(id)!.model, 'test/requested');
     assert.equal(native.get(id)!.thinkingLevel, 'high');
-    assert.equal(selections, 2);
+    assert.equal(selections, 3);
     assert.equal(native.size, 1);
   });
   for (const phase of ['denied', 'uncertain', 'busy', 'unsupported', 'unavailable'] as const)
@@ -507,6 +596,7 @@ describe('agent/automation-threads', () => {
       await f.store.resolve(declarations, true);
       assert.deepEqual(await f.store.read(), saved);
       if (phase === 'denied' || phase === 'uncertain') {
+        await assert.rejects(f.store.syncSchedules(declarations), rejects(code));
         await assert.rejects(f.store.selectSettings(declarations), rejects(code));
         assert.equal(writes, 1);
       }

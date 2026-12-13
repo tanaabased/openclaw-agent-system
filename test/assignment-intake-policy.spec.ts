@@ -97,9 +97,13 @@ describe('assignment intake policy', () => {
       manifest.debug = true;
       assert.deepEqual(jobs(manifest)[0], before);
       assert.equal(assignmentIntakePolicy(manifest, runtime)?.policy.maxConcurrentItems, 8);
+      const digest = assignmentIntakePolicy(manifest, runtime)?.digest;
       policy.intervalMinutes = 17;
       assert.notDeepEqual(jobs(manifest)[0]!.schedule, before.schedule);
       assert.deepEqual(jobs(manifest)[0]!.payload, before.payload);
+      policy.issueAssignment!.intervalMinutes = 5;
+      assert.deepEqual(jobs(manifest)[0], before);
+      assert.equal(assignmentIntakePolicy(manifest, runtime)?.digest, digest);
     });
   }
 });

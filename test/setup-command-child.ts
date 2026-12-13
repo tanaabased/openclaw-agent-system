@@ -21,10 +21,14 @@ registerAgentSystemCli(program, {
   installService: { install: unavailable },
   input: process.stdin,
   manifestService: { loadForAgentId: unavailable, loadForCommandDirectory: unavailable },
-  output: {
-    writeStderr: (value) => process.stderr.write(value),
-    writeStdout: (value) => process.stdout.write(value),
-  },
+  ...(process.env.TEST_STREAM_COMMAND
+    ? {}
+    : {
+        output: {
+          writeStderr: (value: string) => process.stderr.write(value),
+          writeStdout: (value: string) => process.stdout.write(value),
+        },
+      }),
   toolRegistry: {
     invoke: unavailable,
     hostFallback: (command) => (['git', 'gh'].includes(command) ? command : undefined),

@@ -1,3 +1,4 @@
+import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import itemReadFailure from '../provider/item-read-failure.ts';
 import repositoryScope, { type RepositoryScopeDecision } from '../repository-scope.ts';
 import authorizeProjectAssignment, {
@@ -47,6 +48,7 @@ interface AssignmentScanResult {
   status: 'ready' | 'blocked';
   changed: boolean;
   code?: string;
+  providerDiagnostic?: ProviderDiagnostic;
   recovered?: boolean;
   admitted?: number;
   baselineAt?: number;
@@ -87,7 +89,14 @@ export default async function scanAssignments(
         'intake-assignment-history-incomplete',
       ].includes(previous.blocker.code)
     ) {
-      const result = { status: 'blocked' as const, changed: false, code: previous.blocker.code };
+      const result = {
+        status: 'blocked' as const,
+        changed: false,
+        code: previous.blocker.code,
+        ...(previous.blocker.providerDiagnostic && {
+          providerDiagnostic: previous.blocker.providerDiagnostic,
+        }),
+      };
       return result;
     }
     const budget = input.budget ?? new DiscoveryBudget(20000);
@@ -196,12 +205,15 @@ export default async function scanAssignments(
         await save(state!);
         return value;
       }
+      // Discovery only: never retain failures or carry scope across pages or resumed scans.
+      const repositories = new Map<string, Awaited<ReturnType<typeof client.getRepository>>>();
       for (const candidate of candidates) {
         if (input.readPolicy) {
           const live = await budget.read('assignment-policy', () => input.readPolicy!());
           await budget.read('assignment-identities', () =>
             identities.resolve(live.policy, client, 'assignment'),
           );
+          if (input.policyDigest !== live.digest) repositories.clear();
           input = { ...input, policy: live.policy, policyDigest: live.digest };
         }
         budget.check();
@@ -211,9 +223,13 @@ export default async function scanAssignments(
           if (candidate.itemType !== 'issue') return;
           const coordinates = githubRepositoryPath(candidate.repositoryPath);
           // search paths and saved observations may predate a rename or transfer.
-          const repository = await budget.read('assignment-repository', () =>
-            client.getRepository(coordinates.owner, coordinates.name),
-          );
+          let repository = repositories.get(candidate.repositoryPath);
+          if (!repository) {
+            repository = await budget.read('assignment-repository', () =>
+              client.getRepository(coordinates.owner, coordinates.name),
+            );
+            repositories.set(candidate.repositoryPath, repository);
+          }
           const scope = repositoryScope(input.policy, repository, 'issue-assignment');
           const scopeKey = JSON.stringify(scope);
           scopeCounts.set(scopeKey, {
@@ -443,7 +459,10 @@ export default async function scanAssignments(
     } catch (error) {
       if (error === persistenceError) throw error;
       if (error instanceof DiscoveryPaused || budget.exhausted) {
-        if (state) {
+        // A timed-out read cannot use that same expired signal to save again.
+        // Resume from the last durable checkpoint; never mask a failed persist above.
+        const expired = previous && signal.aborted && signal.reason?.name === 'TimeoutError';
+        if (state && !expired) {
           state.lastAttemptAt = input.now;
           await save(state);
         } else if (!previous) throw error;
@@ -495,6 +514,7 @@ export default async function scanAssignments(
           status: 'blocked' as const,
           code,
           changed,
+          ...(diagnostic && { providerDiagnostic: diagnostic }),
           diagnostic: {
             phase: budget.operation,
             elapsedMs: Math.max(0, budget.clock() - started),

@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { taskResponse } from '../response/task-response.ts';
 import codexReview from '../review/codex-review.ts';
 import { realpath } from 'node:fs/promises';
@@ -338,7 +339,12 @@ async function executeCodexDispatch(
             },
             code: record.blocker,
             feedback: record.feedback && {
-              events: record.feedback.events.map(({ id, phase, code }) => ({ id, phase, code })),
+              events: record.feedback.events.map(({ id, phase, code, mismatchAcknowledgment }) => ({
+                id,
+                phase,
+                code,
+                ...(mismatchAcknowledgment ? { mismatchAcknowledgment } : {}),
+              })),
             },
             workflowStatus: workflowStatus(record),
             assignmentObservation: record.assignmentObservation,
@@ -376,15 +382,48 @@ async function executeCodexDispatch(
     throw new Error('dispatch-operator-caller-required');
   if (!operatorAction && !childAction && caller !== activation.sourceThreadId)
     throw new Error('dispatch-intake-caller-required');
-  const admitted = managedIssueState(await current.store.read(), (await store.read()).records);
+  const intake = await current.store.read();
+  const dispatchState = await store.read();
+  const admitted = managedIssueState(intake, dispatchState.records);
   if (!admitted) throw new Error('dispatch-policy-reconciliation-required');
   current.policy ??= retainedIntakePolicy(current.manifest, admitted, 'codex');
   const now = (deps.now ?? Date.now)();
-  const waitForLock = childAction || action === 'report';
+  const overlappingAutomation =
+    'nativeId' in activation &&
+    !!activation.nativeId &&
+    !!dispatchState.run &&
+    dispatchState.run.automationId !== activation.nativeId;
+  const waitForLock =
+    operatorAction ||
+    childAction ||
+    action === 'report' ||
+    (overlappingAutomation && ['observe-denials', 'next'].includes(action));
+  const reportOccurrence =
+    action === 'report'
+      ? await withNative(current, deps, (host) => host.occurrence(caller))
+      : undefined;
+  const checks = codexCommit(current.policy.policy.maxConcurrentItems, undefined, 'dispatch');
+  const resource = operatorAction || childAction ? 'task:' + String(input.id) : 'intake:' + caller;
+  const options = { ...checks, resource, wait: waitForLock };
   return store
-    .exclusive(async (state, save, signal) => {
+    .scoped(options, async (state, save, signal) => {
+      if (reportOccurrence && dispatchState.resetGeneration !== state.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      if (
+        reportOccurrence &&
+        dispatchState.run?.id !== state.run?.id &&
+        reportOccurrence.id !== state.run?.id
+      )
+        throw new Error('dispatch-occurrence-mismatch');
       if (!operatorAction && !childAction) {
-        const occurrence = await withNative(current, deps, (host) => host.occurrence(caller));
+        const occurrence =
+          reportOccurrence ?? (await withNative(current, deps, (host) => host.occurrence(caller)));
+        if (
+          'nativeId' in activation &&
+          activation.nativeId &&
+          activation.nativeId !== occurrence.automationId
+        )
+          throw new Error('dispatch-occurrence-mismatch');
         await acceptCodexIntakeOccurrence(
           state,
           occurrence,
@@ -442,6 +481,7 @@ async function executeCodexDispatch(
           state,
           admitted,
           intakeStore: current.store,
+          claimStore: deps.claimStore,
           now,
           save,
           debug: current.manifest.debug,
@@ -450,7 +490,8 @@ async function executeCodexDispatch(
       if (action === 'observe-denials') {
         // reconcile anchored refusals before selecting or reclassifying any pending operation.
         for (const record of state.records.filter(
-          (entry) => !entry.supersededBy && !entry.reset && !entry.retirement,
+          (entry) =>
+            !entry.reviewAdmission && !entry.supersededBy && !entry.reset && !entry.retirement,
         )) {
           try {
             await reconcileIntakeDenial(record, tx);
@@ -649,7 +690,7 @@ async function executeCodexDispatch(
         }
       }
       throw new Error('dispatch-action-invalid');
-    }, waitForLock)
+    })
     .then(async (result) => {
       if (
         operatorRetire &&
@@ -666,10 +707,11 @@ async function executeCodexDispatch(
     })
     .catch((error: unknown) => {
       if (nativeObject(error) && error.code === 'private-state-file-lock-busy') {
-        const contention = workflowFailure(error, error.code).contention;
+        const { contention, origin } = workflowFailure(error, error.code);
         return {
           status: 'busy',
           changed: false,
+          ...(origin ? { origin } : {}),
           ...(contention ? { contention } : {}),
           ...(childAction
             ? {

@@ -1,4 +1,4 @@
-import automationModels from './automation-models.ts';
+import automationModels, { coordinatorProfile } from './automation-models.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import { issuePickupConfigurationCode } from '../../channels/github/issue-pickup-schema.ts';
@@ -57,7 +57,7 @@ export default function issuePickupJobs(
         runtimes: [runtime],
         schedule: policy.issuePickup.scanSchedule,
         thread: policy.issuePickup.thread ?? { name: 'ISSUE PICKUP' },
-        model: settings.model ?? 'default',
+        model: settings.model ?? coordinatorProfile(manifest.models),
         ...(settings.effort === undefined ? {} : { effort: settings.effort }),
         overrides: {},
         payload: { kind: 'prompt', prompt },

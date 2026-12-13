@@ -5,7 +5,7 @@ interface CodexRuntimeIdentity {
   pluginData: string;
 }
 
-/** scheduled transport exposes complete runtime output without performing native effects. */
+/** scheduled transport forwards fresh feedback directly through the native approval boundary. */
 export default function codexDispatchHandoff(runtime: CodexRuntimeIdentity) {
   return `const runtime = ${JSON.stringify({ entrypoint: runtime.entrypoint, pluginData: runtime.pluginData })};
 ${String.raw`const actions = {
@@ -42,9 +42,15 @@ while (true) {
     result = await tools.write_stdin({session_id: result.session_id, chars: '', max_output_tokens: 32000});
     output += result.output;
   }
-  text({...result, output});
   let response;
   try { response = JSON.parse(output); } catch { /* raw host-access failures may not be json */ }
+  if (result.exit_code === 0 && response?.status === 'feedback-prepared' &&
+      input.action === 'next' && (runtimeRoute === 'dispatch' || runtimeRoute === 'feedback')) {
+    text({status: 'feedback-send-attempt', source: response.source});
+    text(await tools.mcp__codex_app__send_message_to_thread(response.request));
+    return response;
+  }
+  text({...result, output});
   if (result.exit_code === 127 && /\bnode: (?:command )?not found\b|\bcommand not found: node\b/u.test(output)) {
     throw new Error('codex-node-unavailable: put a Node.js version supported by this plugin package.json#engines.node on the configured host PATH, then retry; no automation rewrite is needed. The runtime failure formatter cannot start until Node is available.');
   }

@@ -1,12 +1,49 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { nativeObject } from '../../../utils/native-object.ts';
+import providerErrorMessage from '../../../utils/provider-error-message.ts';
 import creationHistory from './codex-dispatch-creation-history.ts';
 import type { CodexThreadRequest } from '../../codex-thread-client.ts';
 import type { DispatchRecord } from './codex-dispatch-state.ts';
 
 type CreationRequest = NonNullable<DispatchRecord['request']>;
 type RejectedCreation = { kind: 'catalog-missing' | 'unsupported'; message: string };
+
+/** Consume proof of non-creation and preserve the selected settings and bounded retry count. */
+export function recordUnsubmittedCreation(
+  record: DispatchRecord,
+  proof: { turnId: string; rejection?: RejectedCreation },
+  now: number,
+) {
+  record.creationRecovery = {
+    attempts: (record.creationRecovery?.attempts ?? 0) + 1,
+    denialRecovered: record.creationRecovery?.denialRecovered,
+    latest: {
+      kind: proof.rejection ? 'rejected' : 'unsubmitted',
+      turnId: proof.turnId,
+      createdAt: record.createdAt,
+      recoveredAt: now,
+    },
+  };
+  if (proof.rejection) {
+    const count = (record.creationFailure?.count ?? 0) + 1;
+    record.creationFailure = {
+      count,
+      model: record.request!.model,
+      thinking: record.request!.thinking,
+      message: providerErrorMessage(proof.rejection.message)!,
+      terminal: proof.rejection.kind === 'unsupported' || count >= 3,
+    };
+    if (record.creationFailure.terminal)
+      record.blocker =
+        proof.rejection.kind === 'unsupported'
+          ? 'dispatch-creation-settings-unsupported'
+          : 'dispatch-creation-exhausted';
+  }
+  delete record.request;
+  delete record.preparationTurnId;
+  delete record.creationAfterItemId;
+}
 
 function rejectedCreation(
   item: Record<string, unknown>,

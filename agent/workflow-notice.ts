@@ -1,3 +1,5 @@
+import type { LockDiagnostic, PrivateStateContention } from '../core/private-state-file-lock.ts';
+import { intakeRemediation } from '../channels/github/intake/record-store.ts';
 import debugCard from '../channels/github/presentation/debug.ts';
 import retirementNotice from './tasks/retirement/retirement-notice.ts';
 import workflowRecovery from './tasks/workflow-recovery.ts';
@@ -31,7 +33,7 @@ const events: Record<Exclude<IssueNoticeEvent, 'failure'>, NoticeCopy> = {
   },
 };
 
-function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
+function failure(code: string, diagnostic?: ProviderDiagnostic, scan?: string): NoticeCopy {
   if (storageMigrationNotice(code))
     return {
       severity: 'warning',
@@ -42,13 +44,20 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
         : 'Installation database needs an update before this operation can continue.',
       next: 'Run Agent System Install, then retry this operation.',
     };
+  if (code === 'dispatch-assessment-guidance-unreadable')
+    return {
+      severity: 'error',
+      title: 'Configured guidance is unavailable',
+      summary: 'The configured guidance could not be read.',
+      next: 'Check the configured guidance and restore a readable source.',
+    };
   if (code === 'feedback-send-unresolved')
     return {
       severity: 'warning',
       title: 'Comment delivery is unresolved',
       summary:
         'The comment is retained, but native evidence has not confirmed delivery or that no send was attempted.',
-      next: 'Reconcile the original native send. A later assignment scan can recover it only after verifying that no send occurred; do not send a duplicate manually.',
+      next: 'The next scan will check the original send again. Leave delivery to the coordinator to avoid sending the comment twice.',
     };
   if (code === 'assessment-render-request-invalid')
     return {
@@ -124,12 +133,15 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       summary: 'A retained reset must be reconciled before this operation can continue.',
       next: 'Reconcile the existing reset and native receipt; preserve the chat and worktree.',
     };
-  if (code === 'dispatch-native-occurrence-unavailable')
+  if (
+    code === 'dispatch-native-occurrence-unavailable' ||
+    code === 'dispatch-native-turn-unavailable'
+  )
     return {
-      severity: 'warning',
-      title: 'Waiting for a scheduled intake run',
-      summary: 'This operation could not verify a current native scheduled intake run.',
-      next: 'After an ordinary operator message, wait for the next scheduled intake. Do not repeat the authorization or reuse an earlier trigger. If this happens during a scheduled run, inspect its native trigger and retained state; do not reset assignments or create replacement chats.',
+      severity: 'error',
+      title: 'Scan blocked',
+      summary: 'Codex could not verify the current automation run.',
+      next: 'Check the registered coordinator and its native run evidence before resuming.',
     };
   if (code === 'delivery-body-required')
     return {
@@ -158,7 +170,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       severity: 'warning',
       title: 'Tracking files are temporarily busy',
       summary:
-        'Another operation is updating the tracking files. This attempt could not finish within its bounded wait.',
+        'This attempt could not acquire the tracking file lock within its acquisition policy.',
       next: 'The next scheduled check will retry. Keep existing work and receipts. Do not delete the lock or reset the chat; if this persists, inspect the operation holding the journal.',
     };
   if (code === 'dispatch-recovery-stale')
@@ -250,8 +262,7 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
     return {
       severity: 'warning',
       title: 'Tracking state changed during the update',
-      summary:
-        'Another update changed the saved private-state snapshot before this change could be retained.',
+      summary: 'The proposed change failed a private-state consistency check and was not saved.',
       next: 'Preserve the existing records and work. Read the latest snapshot, reconcile the intended update against it, and retry only after checking for concurrent changes.',
     };
 
@@ -351,6 +362,19 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
       summary: 'Repository preparation stopped. Existing files have not been cleared for a retry.',
       next: 'Check the reported repository location and access. Preserve existing files while resolving the specific conflict.',
     };
+  if (scan)
+    return {
+      severity: 'error',
+      title: 'Scan blocked',
+      summary: `The ${scan.toLowerCase()} scan could not finish.`,
+      next: code.startsWith('intake-')
+        ? intakeRemediation(code)
+        : code.startsWith('automation-')
+          ? /sync|required|disabled|ownership/u.test(code)
+            ? 'Run Agent System Install to reconcile the automation.'
+            : 'Check the schedule and its execution health in Agent System Doctor before retrying.'
+          : 'Check the diagnostic before the next scan. Preserve pending work and any existing attempts.',
+    };
   return {
     severity: 'error',
     title: 'The issue workflow could not continue',
@@ -360,14 +384,18 @@ function failure(code: string, diagnostic?: ProviderDiagnostic): NoticeCopy {
 }
 
 /** classify user impact independently of polling status and never render raw errors. */
-export default function codexIssueNotice(input: {
+export default function workflowNotice(input: {
   event: IssueNoticeEvent;
+  scan?: 'Issue assignments' | 'Issue pickup' | 'Review requests';
   changed: boolean;
   emoji?: string;
   code?: string;
+  origin?: LockDiagnostic;
+  contention?: PrivateStateContention;
   providerDiagnostic?: ProviderDiagnostic;
   issue?: { label: string; url: string };
   actionMarkdown?: string;
+  conflictReason?: string;
   facts?: { label: string; value: string }[];
 }) {
   const diagnostic = input.providerDiagnostic
@@ -379,9 +407,16 @@ export default function codexIssueNotice(input: {
       )
     : undefined;
   const code = input.code && /^[a-z][a-z0-9-]{0,127}$/u.test(input.code) ? input.code : undefined;
-  const copy =
-    input.event === 'failure' ? failure(code ?? 'unknown', diagnostic) : events[input.event];
+  const reason =
+    input.event === 'failure'
+      ? failure(code ?? 'unknown', diagnostic, input.scan)
+      : events[input.event];
+  const copy: NoticeCopy =
+    input.scan && !storageMigrationNotice(code)
+      ? { ...reason, severity: 'error', emoji: '❌', title: 'Scan blocked' }
+      : reason;
   const facts = [
+    ...(input.scan ? [{ label: 'Workflow', value: text(input.scan) }] : []),
     ...(input.issue
       ? [{ label: 'Issue', value: `[${text(input.issue.label)}](${input.issue.url})` }]
       : []),
@@ -390,7 +425,26 @@ export default function codexIssueNotice(input: {
       label: code === 'delivery-linkage-retried' ? 'Outcome' : 'Next step',
       value: input.actionMarkdown ?? copy.next,
     },
+    ...(code === 'private-state-snapshot-conflict' && input.conflictReason
+      ? [{ label: 'Conflict check', value: text(input.conflictReason) }]
+      : []),
     ...(input.facts ?? []),
+    ...(input.origin
+      ? [
+          {
+            label: 'Lock diagnostic',
+            value: [
+              input.contention?.operation,
+              input.origin.reason,
+              `${input.origin.elapsedMs} ms elapsed`,
+              input.origin.budgetMs !== undefined && `${input.origin.budgetMs} ms budget`,
+              `holder: ${input.contention?.holderOperation ?? 'unknown'}`,
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          },
+        ]
+      : []),
     ...(diagnostic?.httpStatus
       ? [{ label: 'HTTP status', value: String(diagnostic.httpStatus) }]
       : []),

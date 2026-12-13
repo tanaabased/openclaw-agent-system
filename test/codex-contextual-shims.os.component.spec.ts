@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { buffer } from 'node:stream/consumers';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -49,10 +51,24 @@ describe('standalone contextual commands', () => {
       PATH: [shims, bin, dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
     };
     await writeFile(join(host, '.gitconfig'), '[user]\n name = Host\n email = host@example.test\n');
+    const identityFixture = join(root, 'github-identity.mjs');
+    await writeFile(
+      identityFixture,
+      `
+      import assert from 'node:assert/strict';
+      globalThis.fetch = async (url, init) => {
+        assert.equal(url, 'https://api.github.com/user');
+        assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-token');
+        return Response.json({ login: 'manager', node_id: 'M' });
+      };
+    `,
+    );
     await script(
       'agent-system',
       'exec "' +
         process.execPath +
+        '" --import "' +
+        identityFixture +
         '" "' +
         runtime +
         '" operator --plugin-data "' +
@@ -108,19 +124,21 @@ esac`,
     await installCodexSetup(data, undefined, { codexHome: profile, baseEnvironment: env });
     await declaredShims(shims, join(bin, 'agent-system'), commands, true, profile, commands);
   }
-  it('uses the configured accounts in the workspace and linked checkout and the host accounts elsewhere', async () => {
+  it('uses the bound accounts in the workspace, linked checkout and another agent repository', async () => {
     ok(workspace, 'git', ['init', '-q']);
     ok(workspace, 'git', ['commit', '--allow-empty', '-qm', 'fixture']);
     const tree = join(workspace, 'trees', 'repo', 'feature');
     ok(workspace, 'git', ['worktree', 'add', '--detach', tree]);
     await configure();
+    ok(host, 'git', ['init', '-q']);
+    await writeFile(
+      join(host, 'agent.yaml'),
+      'schema-version: 1\nagent: { id: other, name: Other }\n',
+    );
     for (const cwd of [workspace, tree, host]) {
-      assert.equal(ok(cwd, 'git', ['config', 'user.name']), cwd === host ? 'Host' : 'Managed');
-      assert.equal(
-        JSON.parse(ok(cwd, 'gh', ['api', 'user'])).login,
-        cwd === host ? 'host' : 'manager',
-      );
-      assert.equal(ok(cwd, 'gog', ['drive', 'ls']), cwd === host ? 'host' : 'one@example.com');
+      assert.equal(ok(cwd, 'git', ['config', 'user.name']), 'Managed');
+      assert.equal(JSON.parse(ok(cwd, 'gh', ['api', 'user'])).login, 'manager');
+      assert.equal(ok(cwd, 'gog', ['drive', 'ls']), 'one@example.com');
     }
     // A real gh may share its bin directory with an alias into a different profile.
     const other = join(root, 'other/plugins/data/agent-system-other/declared-bin');
@@ -132,7 +150,10 @@ esac`,
     assert.equal(nested.stdout, 'native\ntwo words; literal\ninput\n');
     assert.equal(nested.stderr, 'diagnostic\n');
     await rm(join(bin, 'git'));
-    const calls = await readFile(join(host, 'calls'), 'utf8');
+    assert.equal(
+      JSON.parse(ok(host, 'agent-system', ['tool', 'gh', '--', 'api', 'user'])).login,
+      'manager',
+    );
     for (const [cmd, ...args] of [
       ['gh', 'release', 'create', 'v1'],
       ['gog', '--account=other', 'drive', 'ls'],
@@ -141,12 +162,72 @@ esac`,
     ]) {
       assert.notEqual(run(tree, cmd!, args).status, 0);
     }
+    assert.notEqual(run(host, 'gog', ['drive', 'upload', 'agent.yaml']).status, 0);
     await writeFile(join(host, 'mismatch'), 'yes');
     assert.notEqual(run(tree, 'gog', ['drive', 'ls']).status, 0);
-    assert.notEqual(run(host, 'agent-system', ['tool', 'gh', '--', 'api', 'user']).status, 0);
-    assert.equal(await readFile(join(host, 'calls'), 'utf8'), calls);
+    assert.notEqual(run(host, 'gh', ['release', 'create', 'v1']).status, 0);
+    await assert.rejects(readFile(join(host, 'calls')), { code: 'ENOENT' });
   });
-  it('requires a completed profile-owned worktree and its live git registration', async () => {
+  it('resolves leading git -C directories with the bound identity in the target repository', async () => {
+    ok(host, 'git', ['init', '-q']);
+    ok(host, 'git', ['remote', 'add', 'origin', 'https://example.test/mercury.git']);
+    ok(workspace, 'git', ['init', '-q']);
+    await writeFile(join(host, 'tracked file'), 'fixture');
+    ok(host, 'git', ['add', 'tracked file']);
+    await configure();
+    const name = ['config', 'user.name'];
+    assert.equal(ok(host, 'git', ['-C', workspace, ...name]), 'Managed');
+    assert.equal(ok(workspace, 'git', ['-C', '..', '-C', 'host', '-C', '', ...name]), 'Managed');
+    for (const args of [
+      ['config', '--get', 'remote.origin.url'],
+      ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    ]) {
+      assert.equal(ok(workspace, 'git', ['-C', host, ...args]), ok(host, 'git', args));
+    }
+    assert.notEqual(
+      run(host, 'git', ['-C', workspace, '-c', 'user.name=Other', ...name]).status,
+      0,
+    );
+    assert.notEqual(run(workspace, 'git', ['-C']).status, 0);
+    assert.notEqual(run(workspace, 'git', ['-C', 'missing', '-C', host, ...name]).status, 0);
+    assert.equal(
+      ok(workspace, 'agent-system', ['tool', 'git', '--', '-C', host, ...name]),
+      'Managed',
+    );
+  });
+  it('lists tracked files while caller stdin is still open', async () => {
+    ok(workspace, 'git', ['init', '-q']);
+    await writeFile(join(workspace, 'tracked file'), 'fixture');
+    ok(workspace, 'git', ['add', 'tracked file']);
+    await configure();
+
+    const args = ['ls-files', '--cached', '-z'];
+    assert.equal(ok(workspace, 'git', args), 'tracked file\0');
+
+    const child = spawn('git', args, {
+      cwd: workspace,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const closed = once(child, 'close');
+    const output = buffer(child.stdout);
+    const errors = buffer(child.stderr);
+    const deadline = AbortSignal.timeout(3000);
+    try {
+      const [status, signal] = await once(child, 'exit', { signal: deadline }).catch((error) => {
+        if (!deadline.aborted) throw error;
+        assert.fail('managed git did not exit while its stdin pipe stayed open');
+      });
+      assert.equal(status, 0, String(await errors));
+      assert.equal(signal, null);
+      assert.deepEqual(await output, Buffer.from('tracked file\0'));
+    } finally {
+      child.stdin.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await Promise.allSettled([closed, output, errors]);
+    }
+  });
+  it('admits local google files only in a verified worktree or the bound workspace', async () => {
     const checkout = join(root, 'native-worktree');
     ok(workspace, 'git', ['init', '-q']);
     ok(workspace, 'git', ['commit', '--allow-empty', '-qm', 'fixture']);
@@ -182,16 +263,19 @@ esac`,
       });
       await save();
     });
-    assert.notEqual(run(checkout, 'gh', ['api', 'user']).status, 0);
+    const upload = ['drive', 'upload', 'sample.txt'];
+    await writeFile(join(checkout, 'sample.txt'), 'fixture');
+    await writeFile(join(nested, 'sample.txt'), 'fixture');
+    assert.notEqual(run(checkout, 'gog', upload).status, 0);
     await journal.exclusive(async (state, save) => {
       Object.assign(state.records[0]!, { dispatchedAt: 2, effective: { status: 'verified' } });
       await save();
     });
-    assert.equal(JSON.parse(ok(checkout, 'gh', ['api', 'user'])).login, 'manager');
+    ok(checkout, 'gog', upload);
     await rm(join(checkout, '.git'));
-    assert.notEqual(run(checkout, 'gh', ['api', 'user']).status, 0);
+    assert.notEqual(run(checkout, 'gog', upload).status, 0);
     // A repository nested in an unowned linked checkout still has uncertain scope.
-    assert.notEqual(run(nested, 'gh', ['api', 'user']).status, 0);
+    assert.notEqual(run(nested, 'gog', upload).status, 0);
     await assert.rejects(readFile(join(host, 'calls')), { code: 'ENOENT' });
   });
   it('signs with the manifest key and supplies the configured ssh authentication identity', async () => {

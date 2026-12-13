@@ -14,7 +14,8 @@ export default function codexFeedbackProblem(record: DispatchRecord) {
     return true;
   return feedback.events.some(
     (event) =>
-      ['queued', 'prepared', 'running'].includes(event.phase) ||
-      (event.phase === 'blocked' && event.attempt && !record.nativeInactive),
+      !event.mismatchAcknowledgment &&
+      (['queued', 'prepared', 'running'].includes(event.phase) ||
+        (event.phase === 'blocked' && event.attempt && !record.nativeInactive)),
   );
 }

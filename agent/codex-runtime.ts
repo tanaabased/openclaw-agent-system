@@ -38,7 +38,7 @@ import codexHeartbeat, { codexHeartbeatEnvelope } from './codex-heartbeat.ts';
 import codexHostAccess from './codex-host-access.ts';
 import { inspectCodexIntake, runCodexIntake, runCodexIssuePickup } from './codex-intake.ts';
 import { selectCodexTaskContext } from './tasks/context/codex-task-context.ts';
-import codexIssueNotice from './codex-issue-notice.ts';
+import workflowNotice from './workflow-notice.ts';
 import workflowNoticeInstructions from './tasks/workflow-notice-instructions.ts';
 
 import { CodexAutomationError } from './automations/automation-errors.ts';
@@ -560,7 +560,12 @@ async function runScopedCodexRuntime(args: string[]): Promise<void> {
         !/^[a-z][a-z0-9-]{0,127}$/u.test(input.code)
       )
         throw new Error('heartbeat-request-invalid');
-      const notice = codexIssueNotice({ event: 'failure', changed: true, code: input.code });
+      const notice = workflowNotice({
+        event: 'failure',
+        scan: 'Issue assignments',
+        changed: true,
+        code: input.code,
+      });
       writeJson({
         status: 'failure',
         response: codexHeartbeatEnvelope(input.automationId, notice.message, true),
@@ -756,10 +761,17 @@ runCodexRuntime().catch((error: unknown) => {
     ['intake', 'dispatch', 'review', 'continuation', 'delivery', 'model-routing'].includes(
       process.argv[2] ?? '',
     )
-      ? codexIssueNotice({
+      ? workflowNotice({
           event: 'failure',
           changed: true,
           code: 'code' in details ? details.code : undefined,
+          ...(process.argv[2] === 'intake' && process.argv[3] === 'scan'
+            ? { scan: 'Issue assignments' }
+            : process.argv[2] === 'dispatch' &&
+                process.argv[3] === 'review' &&
+                process.argv[4] === 'scan'
+              ? { scan: 'Review requests' }
+              : {}),
           providerDiagnostic: evidence.providerDiagnostic,
         })
       : undefined;

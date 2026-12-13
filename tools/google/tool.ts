@@ -79,11 +79,13 @@ export default function createGoogleTool(store: GoogleStore) {
         };
       },
       async workingDirectory(input, _configuration, scope) {
-        const cwd = await resolveToolWorkingDirectory(
-          scope.workspaceDir,
-          scope.commandWorkingDirectory ?? '.',
-          scope.admittedWorkingDirectories,
-        );
+        const cwd =
+          scope.inheritedWorkingDirectory ??
+          (await resolveToolWorkingDirectory(
+            scope.workspaceDir,
+            scope.commandWorkingDirectory ?? '.',
+            scope.admittedWorkingDirectories,
+          ));
         await validateGoogleFiles(input, cwd, [
           scope.workspaceDir,
           ...(scope.admittedWorkingDirectories ?? []),

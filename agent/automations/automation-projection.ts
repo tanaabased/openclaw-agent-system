@@ -17,7 +17,14 @@ export interface AutomationProjectionContext {
   timezone: string;
   threads?: Map<
     string,
-    { id: string; outcome: string; name?: string; settings?: AutomationThreadModelObservation }
+    {
+      id: string;
+      outcome: string;
+      name?: string;
+      settings?: AutomationThreadModelObservation;
+      settingsCode?: string;
+      settingsChanged?: boolean;
+    }
   >;
 }
 export type NativeAutomationSpec = Record<string, unknown> & {

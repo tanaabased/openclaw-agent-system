@@ -273,7 +273,7 @@ try {
     );
   }
   for (const path of [
-    'dist/codex/codex-runtime.js',
+    'codex/codex-runtime.js',
     'hooks/hooks.json',
     'agent/tasks/assessment/assessment-result.ts',
     'channels/github/PRESENTATION.md',

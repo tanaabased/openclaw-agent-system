@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
 import { resolve } from 'node:path';
 import { Type } from 'typebox';
@@ -38,6 +39,7 @@ import feedbackContextMaterial from './feedback-context-material.ts';
 import { feedbackConversationMode } from './feedback-conversation-mode.ts';
 import { feedbackInputContext } from './feedback-input.ts';
 import feedbackPresentation from './feedback-presentation.ts';
+import { feedbackTarget } from './reply-target.ts';
 import { observeFeedbackPolicy } from './feedback-source.ts';
 import { retainedIssueProgression } from '../issue-progression.ts';
 import { WorkflowPolicyHeld } from '../live-workflow-policy.ts';
@@ -103,7 +105,7 @@ async function runCodexFeedbackScoped(
       inspectCodexFeedbackActivation(data, dependencies ?? {}, caller));
   const nativeContext =
     input.action !== 'next' &&
-    (await store.read()).records.some(
+    (await store.readOwnerSnapshot({ threadId: caller })).records.some(
       (record) =>
         record.id === input.id &&
         record.threadId === caller &&
@@ -115,7 +117,7 @@ async function runCodexFeedbackScoped(
   const schedule = activation?.schedule;
   const workflow =
     schedule?.current.workflow ??
-    ((await store.read()).records.some(
+    ((await store.readOwnerSnapshot({ threadId: caller })).records.some(
       (record) => record.threadId === caller && record.reviewAdmission,
     )
       ? 'review-request'
@@ -126,6 +128,8 @@ async function runCodexFeedbackScoped(
     caller !== activation!.sourceThreadId
   )
     throw new Error('feedback-schedule-caller-required');
+  // Older schedules may still ask for feedback after formal review intake.
+  if (workflow === 'review-request' && input.action === 'next') return { status: 'unchanged' };
   const nativeConnection = deps.native
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
@@ -149,11 +153,15 @@ async function runCodexFeedbackScoped(
     if (occurrence && schedule && occurrence.automationId !== schedule.current.automationId)
       throw new Error('feedback-occurrence-mismatch');
     const snapshot = input.action === 'next' ? await store.read() : undefined;
+    const ownsFeedback = (record: DispatchRecord) =>
+      Boolean(record.reviewAdmission) === (workflow === 'review-request');
     const budget = new DiscoveryBudget();
     const scanTime = (deps.now ?? Date.now)();
     let discoveryFailure: ReturnType<typeof workflowFailure> | undefined;
     const scans =
-      snapshot && occurrence && snapshot.records.some((record) => record.threadId)
+      snapshot &&
+      occurrence &&
+      snapshot.records.some((record) => ownsFeedback(record) && record.threadId)
         ? await (async () =>
             scanCodexFeedback({
               state: snapshot,
@@ -183,19 +191,21 @@ async function runCodexFeedbackScoped(
       if (fresh.sourceThreadId !== activation!.sourceThreadId)
         throw new Error('feedback-schedule-owner-changed');
     }
-    const response = await store.exclusive(async (state, save, signal) => {
+    const checks = codexCommit(undefined, undefined, 'feedback');
+    const response = await store.transaction(async (state, save, signal) => {
       if (applyFeedbackScans(state.records, scans)) await save();
       if (input.action === 'next') {
         let policyObserved = false;
         for (const record of state.records) {
-          if (record.supersededBy || record.reset || !record.feedback) continue;
+          if (!ownsFeedback(record) || record.supersededBy || record.reset || !record.feedback)
+            continue;
           const enabled = record.feedback.admission?.enabled;
           const observedAt = record.feedback.admission?.observedAt;
           observeFeedbackPolicy(
             record.feedback,
             current.manifest.github?.notifications,
             scanTime,
-            record.reviewAdmission ? 'review-request' : 'issue-assignment',
+            workflow,
           );
           policyObserved ||=
             enabled !== record.feedback.admission?.enabled ||
@@ -203,10 +213,10 @@ async function runCodexFeedbackScoped(
         }
         if (policyObserved) await save();
       }
-      if (snapshot && occurrence) {
+      if (snapshot && occurrence && workflow === 'issue-assignment') {
         const cycleAt = state.discoveryCycleAt ?? scanTime;
         const owners = state.records.filter(
-          (r) => !r.supersededBy && !r.retirement && !r.reset && r.threadId,
+          (r) => ownsFeedback(r) && !r.supersededBy && !r.retirement && !r.reset && r.threadId,
         );
         if (
           owners.some(
@@ -241,9 +251,10 @@ async function runCodexFeedbackScoped(
       };
       const records = state.records.filter(
         (record) =>
-          Boolean(record.reviewAdmission) === (workflow === 'review-request') &&
+          ownsFeedback(record) &&
           !record.supersededBy &&
           !record.reset &&
+          (input.action !== 'next' || !record.retirement) &&
           record.threadId,
       );
       const reconcileInput = async (
@@ -257,9 +268,28 @@ async function runCodexFeedbackScoped(
         if (receipt.status === 'uncertain') return { status: 'pending' };
         if (receipt.status === 'verified' && attempt.turnId && attempt.turnId !== receipt.turnId)
           throw new Error('feedback-turn-changed');
-        // A completed send with altered content is not proof that this exact comment arrived.
-        // Keep its original attempt for reconciliation; never turn mismatch into delivery.
-        if (receipt.status === 'mismatch') return { status: 'pending' };
+        if (receipt.status === 'mismatch') {
+          const sender = attempt.sourceThreadId ?? record.sourceThreadId;
+          const competing = state.records.some((other) =>
+            other.feedback?.events.some(
+              ({ attempt: candidate }) =>
+                candidate &&
+                candidate !== attempt &&
+                (candidate.sourceThreadId ?? other.sourceThreadId) === sender &&
+                candidate.sourceTurnId === attempt.sourceTurnId &&
+                candidate.request.threadId === attempt.request.threadId,
+            ),
+          );
+          if (competing || (attempt.turnId && attempt.turnId !== receipt.turnId))
+            return { status: 'pending' };
+          if (input.action === 'next' || input.action === 'reconcile') {
+            const { callId, requestDigest, turnId } = receipt;
+            event.mismatchAcknowledgment = { callId, requestDigest, turnId };
+            event.code = receipt.code;
+            await save();
+          }
+          return { status: 'held', code: receipt.code };
+        }
         if (!input.material) {
           if ('turnId' in receipt) attempt.turnId = receipt.turnId;
           if (receipt.status === 'blocked') {
@@ -285,8 +315,9 @@ async function runCodexFeedbackScoped(
         !records.some((record) =>
           record.feedback?.events.some(
             (event) =>
-              (event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
-              (!event.policyHeld && ['queued', 'prepared', 'running'].includes(event.phase)),
+              !event.mismatchAcknowledgment &&
+              ((event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
+                (!event.policyHeld && ['queued', 'prepared', 'running'].includes(event.phase))),
           ),
         )
       )
@@ -306,8 +337,9 @@ async function runCodexFeedbackScoped(
             ? feedback.events
                 .filter(
                   (event) =>
-                    (event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
-                    (event.phase === 'queued' && !event.policyHeld),
+                    !event.mismatchAcknowledgment &&
+                    ((event.attempt && !['delivered', 'blocked'].includes(event.phase)) ||
+                      (event.phase === 'queued' && !event.policyHeld)),
                 )
                 .sort((a, b) => a.createdAt - b.createdAt)
             : [feedback.events.find((event) => event.id === input.eventId)];
@@ -315,10 +347,14 @@ async function runCodexFeedbackScoped(
         for (const event of events) {
           let sourcePresentation: string | undefined;
           try {
+            if (event?.mismatchAcknowledgment)
+              return { status: 'confirmed-mismatch', id: record.id, eventId: event.id };
             if (event?.phase === 'blocked')
               return { status: 'blocked', id: record.id, eventId: event.id, code: event.code };
             if (event?.attempt && ['next', 'reconcile'].includes(input.action)) {
               const receipt = await reconcileInput(record, event);
+              if (event.mismatchAcknowledgment && input.action === 'reconcile')
+                return { status: 'confirmed-mismatch', id: record.id, eventId: event.id };
               if (receipt.status !== 'pending') continue;
               // Recover only a completed sender turn with complete native proof that no
               // send was invoked. Missing acknowledgments and actual refusals never replay.
@@ -407,7 +443,7 @@ async function runCodexFeedbackScoped(
                 if (role !== workflow) throw new Error('feedback-source-owner-changed');
               }
             }
-            sourcePresentation = feedbackPresentation(event, owner + '/' + name);
+            sourcePresentation = feedbackPresentation(event, owner + '/' + name, workflow);
             const selfFeedback = source.author?.nodeId === provider.comments.identity.nodeId;
             const authorize = async () => {
               if (!nativeContext) {
@@ -485,6 +521,7 @@ async function runCodexFeedbackScoped(
               });
               return {
                 status: 'feedback-prepared',
+                source: feedbackTarget(owner + '/' + name, event),
                 id: record.id,
                 eventId: event.id,
                 request: attempt.request,
@@ -563,7 +600,7 @@ async function runCodexFeedbackScoped(
         }
       }
       return { status: 'idle' };
-    }, !['next', 'reconcile'].includes(input.action));
+    }, checks);
     if (input.action === 'context' && response.status === 'verified')
       return feedbackContextMaterial(
         response,

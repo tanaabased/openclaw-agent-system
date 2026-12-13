@@ -1,7 +1,9 @@
+import { hasIssueTarget } from '../task-admission.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { type default as IntakeRecordStore } from '../../../channels/github/intake/record-store.ts';
 import { githubNotificationMarkdownCode as inlineCode } from '../../../channels/github/presentation/card.ts';
 import { RepositoryPreparationError } from '../../../tools/git/repository-service.ts';
+import type AssignmentClaimStore from './assignment-claim-store.ts';
 import requireDispatchCheck from './codex-dispatch-check.ts';
 import {
   code,
@@ -12,7 +14,7 @@ import {
 import prepareDispatchReport from './codex-dispatch-report.ts';
 import { type DispatchRecord, type DispatchState } from './codex-dispatch-state.ts';
 import codexHostAccess from '../../codex-host-access.ts';
-import codexIssueNotice from '../../codex-issue-notice.ts';
+import workflowNotice from '../../workflow-notice.ts';
 import { scheduleDispatchRetry } from './dispatch-retry.ts';
 import { WorkflowPolicyHeld } from '../live-workflow-policy.ts';
 import {
@@ -30,6 +32,7 @@ export default async function reportDispatch(
     state: DispatchState;
     admitted: IntakeState;
     intakeStore: IntakeRecordStore;
+    claimStore?: AssignmentClaimStore;
     now: number;
     slots: number;
     debug?: boolean;
@@ -38,14 +41,18 @@ export default async function reportDispatch(
 ) {
   const { state, intakeStore, now, save, slots } = context;
   if (
-    Object.keys(input).some((key) => !['automationId', 'currentTimeIso'].includes(key)) ||
+    Object.keys(input).some((key) => !['runId', 'automationId', 'currentTimeIso'].includes(key)) ||
     typeof input.automationId !== 'string' ||
     typeof input.currentTimeIso !== 'string'
   )
     throw new Error('dispatch-request-invalid');
   const run = state.run;
   if (!run) throw new Error('dispatch-native-occurrence-unavailable');
-  if (input.automationId !== run.automationId || input.currentTimeIso !== run.currentTimeIso)
+  if (
+    (input.runId !== undefined && input.runId !== run.id) ||
+    input.automationId !== run.automationId ||
+    input.currentTimeIso !== run.currentTimeIso
+  )
     return {
       status: 'continue',
       nextAction: 'next',
@@ -73,10 +80,11 @@ export default async function reportDispatch(
       };
     }
   }
+  const issues = state.records.filter(hasIssueTarget(scan.records));
   const pendingDiscovery = Boolean(
     scan.discovery ||
     state.discoveryCycleAt ||
-    state.records.some(
+    issues.some(
       (r) =>
         !r.reset &&
         (r.feedback?.discoveryPending || Object.keys(r.feedback?.discovery ?? {}).length),
@@ -85,7 +93,7 @@ export default async function reportDispatch(
   if (pendingDiscovery || state.discoveryProgress)
     state.discoveryProgress = {
       pending: pendingDiscovery,
-      sources: state.records.filter((r) => !r.reset && r.threadId).length,
+      sources: issues.filter((r) => !r.reset && r.threadId).length,
       ...(state.discoveryProgress?.pending === pendingDiscovery
         ? { reported: state.discoveryProgress.reported }
         : {}),
@@ -93,10 +101,18 @@ export default async function reportDispatch(
   const report = prepareDispatchReport({
     state,
     intake: scan,
+    claims: issues.some(
+      (record) => record.claimPass && !record.effective && !record.retirement && !record.reset,
+    )
+      ? await context.claimStore?.read()
+      : undefined,
     slots,
     automationId: input.automationId,
     currentTimeIso: input.currentTimeIso,
   });
+  for (const record of state.records)
+    if (record.retirement && report.cleanupReported.includes(record.id))
+      record.retirement.cleanupReportedAt = now;
   for (const record of state.records)
     if (report.started.includes(record.id)) record.intakeReportedAt = now;
   for (const record of state.records)
@@ -114,7 +130,7 @@ function remediation(value: string) {
   if (value.startsWith('dispatch-denial-'))
     return 'Native refusal history is incomplete, ambiguous, or conflicts with execution evidence. Stop this intake occurrence. Restore access to the original native turn and inspect the retained operation before using exact operator recovery; do not clear tracking, infer non-execution, or retry the denied action.';
   if (value === 'model-routing-metadata-conflict')
-    return codexIssueNotice({ event: 'failure', code: value, changed: false }).next;
+    return workflowNotice({ event: 'failure', code: value, changed: false }).next;
   const recovery = workflowRecovery(value);
   if (recovery) return recovery.next;
   if (value === 'dispatch-native-receipt-reused')
@@ -198,7 +214,7 @@ export function notice(record: DispatchRecord, intake?: IntakeRecord) {
     ...(failure
       ? {
           code: failure.code,
-          ...codexIssueNotice({
+          ...workflowNotice({
             event: 'failure',
             changed: true,
             code: failure.code,

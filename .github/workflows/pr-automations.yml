@@ -67,6 +67,8 @@ jobs:
       - name: Pack prepared plugin
         id: pack
         uses: tanaabased/actions/npm-pack@v1
+        with:
+          package-directory: dist
       - name: Run Leia-backed example
         shell: bash
         env:

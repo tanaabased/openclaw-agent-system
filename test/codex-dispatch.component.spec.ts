@@ -916,6 +916,10 @@ describe('agent/codex dispatch', () => {
     const first = await fixtureState.next();
     assert.equal(first.status, 'claim-waiting', JSON.stringify(first));
     assert.equal((await fixtureState.next()).status, 'idle');
+    assert.match(
+      String((await fixtureState.report()).response),
+      /Pending locally:\*\* 1\n> - \*\*Owned elsewhere:\*\* 0/,
+    );
     assert.deepEqual(fixtureState.gitCalls, []);
     assert.equal(comments.length, 1);
     fixtureState.now += 300000;
@@ -974,8 +978,13 @@ describe('agent/codex dispatch', () => {
     });
     assert.equal((await fixtureState.next()).status, 'claim-waiting');
     fixtureState.now += 300000;
+    await runCodexIntake(fixtureState.pluginData, false, fixtureState.deps);
     const loser = await fixtureState.next();
     assert.equal((loser.claim as { status: string }).status, 'other-owner');
+    await fixtureState.next();
+    const report = await fixtureState.report();
+    assert.match(String(report.response), /Pending locally:\*\* 0\n> - \*\*Owned elsewhere:\*\* 1/);
+    assert.doesNotMatch(String(report.response), /1 issue pending|on the next check/i);
     assert.deepEqual(fixtureState.gitCalls, []);
     assert.equal(
       (
@@ -1129,15 +1138,42 @@ describe('agent/codex dispatch', () => {
     });
     fixtureState.now += 300001;
     await runCodexIntake(fixtureState.pluginData, false, fixtureState.deps);
+    // An older creation has no corresponding intake record. Its receipt must survive,
+    // but it must not take the newly available slot or return a targetless action.
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const orphanId = 'c'.repeat(64);
+    await journal.exclusive(async (state, save) => {
+      const owner = state.records[0]!;
+      state.records.push({
+        id: orphanId,
+        issueKey: 'a'.repeat(64),
+        intakeId: 'b'.repeat(64),
+        manifestDigest: owner.manifestDigest,
+        sourceThreadId: owner.sourceThreadId,
+        createdAt: owner.createdAt,
+        project: owner.project,
+        context: owner.context,
+        routing: owner.routing,
+        request: { ...owner.request!, prompt: 'earlier assignment' },
+        nativeInactive: true,
+      });
+      await save();
+    });
     const third = await launch(5);
     assert.notEqual(third.id, second.id);
     assert.deepEqual(await fixtureState.next(), { status: 'at-capacity', changed: false });
     const completed = await fixtureState.report();
-    assert.match(String(completed.response), /1 ISSUE STARTED/);
+    assert.match(String(completed.response), new RegExp(orphanId));
+    assert.equal(String(completed.response).split('](codex://threads/').length - 1, 1);
     assert.doesNotMatch(String(completed.response), /#3|PLAN READY/);
     assert.match(String(completed.response), /repo#5/);
     assert.equal((await fixtureState.report()).status, 'report');
-    assert.equal(((await fixtureState.readDispatchState()).records as unknown[]).length, 3);
+    const final = await journal.read();
+    assert.equal(final.records.length, 4);
+    assert.equal(
+      final.records.find((record) => record.id === orphanId)?.request?.prompt,
+      'earlier assignment',
+    );
   });
 
   it('should retry a verified denial only through a fresh operator recovery preview', async () => {
@@ -1797,7 +1833,7 @@ describe('agent/codex dispatch', () => {
     const report = await fixtureState.report();
     assert.match(String(report.response), /Creation attempts:\*\* 3/);
     assert.match(String(report.response), /Desktop model catalog lookup failed/);
-    assert.match(String(report.response), /Pending:\*\* 0/);
+    assert.match(String(report.response), /Pending locally:\*\* 0/);
     fixtureState.now += 300001;
     assert.equal((await fixtureState.next()).status, 'idle');
     await fixtureState.addPendingSecondIssue();
@@ -2297,7 +2333,11 @@ describe('agent/codex dispatch', () => {
     assert.equal((await fixtureState.request('reconcile', { id: prepared.id })).status, 'created');
   });
 
-  it('should suppress an overlapping poll while the first owns the dispatch journal', async () => {
+  it('should isolate a stalled poll while suppressing duplicate intake', async () => {
+    fixtureState.deps.activation = async () => ({
+      sourceThreadId: 'intake-thread',
+      nativeId: 'native-intake',
+    });
     let entered!: () => void, release!: () => void;
     const started = new Promise<void>((resolve) => {
       entered = resolve;
@@ -2313,8 +2353,13 @@ describe('agent/codex dispatch', () => {
     };
     const first = fixtureState.next();
     await started;
-    assert.equal((await fixtureState.next()).status, 'busy');
-    release();
+    try {
+      const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+      await journal.exclusive(async () => {}, false, 'review-dispatch');
+      assert.equal((await fixtureState.next()).status, 'busy');
+    } finally {
+      release();
+    }
     assert.equal((await first).status, 'routing-required');
   });
 
@@ -2353,7 +2398,7 @@ describe('agent/codex dispatch', () => {
     }
   });
 
-  it('should leave reporting unconsumed when the bounded journal wait is exhausted', async () => {
+  it('should report once when the unrelated journal lease is unavailable', async () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
     await fixtureState.request('reconcile', {
@@ -2361,7 +2406,6 @@ describe('agent/codex dispatch', () => {
       receipt: { threadId: 'issue-thread' },
     });
     await fixtureState.next();
-    const before = await fixtureState.readDispatchState();
     const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
     const lockPath = current.journal.contract.persistence.lockPath;
     const lock = properLockfile.lock;
@@ -2373,8 +2417,7 @@ describe('agent/codex dispatch', () => {
       return lock(path, options);
     };
     try {
-      assert.deepEqual(await fixtureState.report(), { status: 'busy', changed: false });
-      assert.deepEqual(await fixtureState.readDispatchState(), before);
+      assert.equal((await fixtureState.report()).status, 'report');
     } finally {
       properLockfile.lock = lock;
     }
@@ -2384,7 +2427,7 @@ describe('agent/codex dispatch', () => {
     assert.deepEqual(await fixtureState.report(), recovered);
   });
 
-  it('should wait for the journal lease for context and leave it untouched when formatting', async () => {
+  it('should read context and format without taking the journal lease', async () => {
     const prepared = await fixtureState.prepare();
     fixtureState.created();
     const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
@@ -2406,7 +2449,7 @@ describe('agent/codex dispatch', () => {
           .status,
         'verified',
       );
-      refuse = true;
+      assert.equal(refuse, true);
       assert.equal(
         (await fixtureState.renderAssessment(fixtureState.result, { threadId: 'issue-thread' }))
           .status,
@@ -2492,28 +2535,37 @@ describe('agent/codex dispatch', () => {
     assert.deepEqual(await fixtureState.readDispatchState(), before);
   });
 
-  it('should defer pre-transaction continuation contention without consuming work or action counters', async () => {
+  it('should preserve work and the last action after pre-transaction continuation contention', async () => {
     const work = await fixtureState.workIssue();
-    const current = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
-    const store = current.journal;
-    const before = await store.read();
-    const lock = properLockfile.lock;
-    properLockfile.lock = async (path, options) => {
-      if (String(path) === store.contract.persistence.lockPath)
-        throw Object.assign(new Error('acquisition exhausted'), {
-          code: 'private-state-file-lock-busy',
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const before = await journal.read();
+    const native = work.continuation.native!;
+    work.continuation.native = {
+      ...native,
+      occurrence: async (...args) => {
+        const occurrence = await native.occurrence(...args);
+        // Commit another writer's progress after next reads but before it claims an action.
+        await journal.transaction(async (state, save) => {
+          state.continuationRun = { id: occurrence.id, actions: 11 };
+          state.records.find((record) => record.id === work.id)!.intakeReportedAt =
+            fixtureState.now;
+          await save();
         });
-      return lock(path, options);
+        return occurrence;
+      },
     };
-    try {
-      const response = await work.run('next');
-      assert.equal(response.status, 'busy');
-      assert.ok('changed' in response && response.changed === false);
-      assert.deepEqual(await store.read(), before);
-    } finally {
-      properLockfile.lock = lock;
-    }
+    await assert.rejects(work.run('next'), { code: 'private-state-snapshot-conflict' });
+    work.continuation.native = native;
+    const expected = structuredClone(before);
+    expected.records.find((record) => record.id === work.id)!.intakeReportedAt = fixtureState.now;
+    const { id } = await native.occurrence('intake-thread');
+    expected.continuationRun = { id, actions: 11 };
+    assert.deepEqual(await journal.read(), expected);
     assert.equal((await work.run('next')).status, 'reconciled');
+    expected.continuationRun.actions = 12;
+    assert.deepEqual(await journal.read(), expected);
+    assert.equal((await work.run('next')).status, 'budget-exhausted');
+    assert.deepEqual(await journal.read(), expected);
   });
 
   for (const mode of ['work', 'auto'] as const)
@@ -2756,11 +2808,11 @@ describe('agent/codex dispatch', () => {
       receipt: { threadId: 'issue-thread' },
     });
     await fixtureState.next();
-    assert.match(String((await fixtureState.report()).response), /\*\*Pending:\*\* 0/);
+    assert.match(String((await fixtureState.report()).response), /\*\*Pending locally:\*\* 0/);
     await reassign();
     assert.equal((await fixtureState.next()).status, 'idle');
     const response = String((await fixtureState.report()).response);
-    assert.match(response, /\*\*Active:\*\* 1 issues · \*\*Pending:\*\* 0/);
+    assert.match(response, /\*\*Active:\*\* 1 issues\n> - \*\*Pending locally:\*\* 0/);
     assert.doesNotMatch(response, /issues? pending/);
     assert.equal(((await fixtureState.readDispatchState()).records as unknown[]).length, 1);
   });

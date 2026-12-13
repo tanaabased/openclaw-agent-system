@@ -58,7 +58,9 @@ For standalone Codex, use `$agent-system-install` in the app, then
 
 Install creates the native `github-issue-assignment` automation and its intake chat;
 subsequent installs reuse them. You do not need a separate entry under `automations`.
-OpenClaw intake uses `models.default`; Codex uses `models.low`. The initial intake
+Both runtimes use `models.low` for coordination when configured, otherwise `models.default`.
+The coordinator assesses complexity before the new chat starts. Each task uses its own
+[model routing](../../MANIFEST.md#models), independent of the coordinator’s model. The initial intake
 baseline excludes existing assignments; assign new work after verifying the first run.
 
 | Runtime  | Schedule                                                                                                           | Intake chat                                |
@@ -134,6 +136,11 @@ github:
 The agent asks when it needs clarification. Once the PR is ready, mention
 `@tanaabot` in PR comments or inline review replies to request changes to the same
 work. Configured reviewers can direct these follow-ups; merging remains your decision.
+
+In OpenClaw and standalone Codex, you can explicitly ask the agent to publish a
+follow-up PR from a fresh branch in the same issue conversation. Keep the issue
+open and merge or close the previous PR first. If a previous publication is still
+uncertain, reconcile it on its original branch before publishing another.
 
 ### Let the agent choose whether to plan or implement
 

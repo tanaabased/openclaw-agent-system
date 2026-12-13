@@ -98,6 +98,11 @@ describe('channels/github/provider/review-feedback', () => {
       assert.ok(card.includes('```diff\n@@ -1 +1 @@\n+return values[0]\n```'));
       if (comment.feedback.receipt.kind === 'review') {
         assert.ok(card.includes('\n> Quoted context.'));
+      } else {
+        const reviewer = reviewFeedbackPresentation(comment, 'review-request');
+        assert.ok(reviewer.startsWith('> First paragraph.'));
+        assert.ok(reviewer.includes('> ```diff\n> @@ -1 +1 @@'));
+        assert.ok(reviewer.includes(finding.url));
       }
       const source = comment.feedback.receipt.kind === 'review' ? review.url : finding.url;
       assert.ok(card.includes(`*[Review comment ↗](${source}) from [@${comment.author!.login}]`));

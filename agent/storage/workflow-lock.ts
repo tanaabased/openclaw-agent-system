@@ -1,7 +1,9 @@
+import properLockfile from 'proper-lockfile';
 import { automationHash } from '../automation-hash.ts';
 import { basename, dirname, join } from 'node:path';
 import ensurePrivateStateDirectories from '../../core/ensure-private-state-directories.ts';
 import acquirePrivateStateFileLock, {
+  PrivateStateFileLockBusyError,
   type PrivateStateFileLockOptions,
 } from '../../core/private-state-file-lock.ts';
 import {
@@ -9,16 +11,18 @@ import {
   withPrivateStateLock,
 } from '../../core/private-state-lock-context.ts';
 
-export type AgentLockFamily =
-  'dispatch' | 'notification-reset' | 'implementation' | 'automation-threads';
+export type AgentLockFamily = 'dispatch' | 'notification-reset' | 'automation-threads';
 
 /** Lock the same SQLite resource regardless of the caller's legacy journal directory. */
 export function agentWorkflowLockPath(database: string, family: AgentLockFamily, scope: string) {
   return join(dirname(database), family + '-' + automationHash([basename(database), scope]));
 }
 
-export function assignmentClaimLockPath(installationRoot: string) {
-  return join(installationRoot, 'assignment-claims');
+const staleMs = 30_000;
+
+export async function assertWorkflowIdle(path: string) {
+  if (await properLockfile.check(path, { realpath: false, stale: staleMs }))
+    throw new PrivateStateFileLockBusyError();
 }
 
 /** Hold ownership through an external effect and its receipt. */
@@ -34,7 +38,7 @@ export default async function withWorkflowLock<T>(
     label,
   });
   const lock = await acquirePrivateStateFileLock(path, {
-    staleMs: 30_000,
+    staleMs,
     retries: { retries: 0, factor: 1, minTimeout: 25, maxTimeout: 25 },
     ...options,
   });

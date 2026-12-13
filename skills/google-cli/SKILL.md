@@ -32,7 +32,7 @@ Use `agent_system_google` for Google data operations in OpenClaw when the active
 agent configures `google`. Agent System supplies one verified account, a fixed
 OAuth client, and an isolated encrypted file keyring.
 
-In standalone Codex with `google` configured, use `agent-system tool gog -- <args>` from the bound workspace or a verified worktree. Install also exposes `gog` by name. Stop on managed authorization or credential failure.
+In standalone Codex with `google` configured, use `agent-system tool gog -- <args>` from the invoking directory. Install also exposes `gog` by name. Stop on managed authorization or credential failure.
 
 ## When to Use
 

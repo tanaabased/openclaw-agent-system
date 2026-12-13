@@ -80,9 +80,7 @@ function fixture(results: (Record<string, unknown> | Error)[], failCreation = fa
       tools: context.tools,
       text: context.text,
     });
-  const feedback = (request: { threadId: string; prompt: string }) =>
-    send(codexNativeHandoff('send_message_to_thread', request));
-  return { execute, send, feedback, commands, polls, creations, output };
+  return { execute, send, commands, polls, creations, output };
 }
 
 describe('agent/codex-dispatch-handoff', () => {
@@ -125,27 +123,37 @@ describe('agent/codex-dispatch-handoff', () => {
     assert.equal(denied.creations.length, 0);
   });
 
-  it('should send exact issue, pr and inline feedback without a preceding store write', async () => {
+  it('should forward the parsed issue, pr and review feedback once through the native send', async () => {
     for (const item of [
       'issues/42#issuecomment-1',
       'pull/42#issuecomment-1',
       'pull/42#discussion_r1',
+      'pull/42#pullrequestreview-17',
     ]) {
       for (const fail of [false, true]) {
         const feedback = {
           status: 'feedback-prepared',
           id: 'issue-owner',
           eventId: 'comment-event',
+          source: 'https://github.com/org/repo/' + item,
           request: {
             threadId: 'existing-issue-chat',
             prompt:
               `> @pirog plan only; do not push.\n[Comment ↗](https://github.com/org/repo/${item})` +
-              '\n> `quoted` "text" $literal \n> line two',
+              '\n```diff\n+  const quoted = "`$literal`";\n }\n```',
           },
         };
-        const test = fixture([success({ status: 'delivered' })], fail);
-        if (fail) await assert.rejects(test.feedback(feedback.request), /native rejection/);
-        else await test.feedback(feedback.request);
+        const test = fixture([success(feedback), success({ status: 'delivered' })], fail);
+        const next = test.execute(
+          { action: 'next' },
+          item.startsWith('issues') ? 'dispatch' : 'feedback',
+        );
+        if (fail) await assert.rejects(next, /native rejection/);
+        else await next;
+        assert.deepEqual(JSON.parse(JSON.stringify(test.output[0])), {
+          status: 'feedback-send-attempt',
+          source: feedback.source,
+        });
         assert.deepEqual(JSON.parse(JSON.stringify(test.creations)), [feedback.request]);
         await test.execute(
           { action: 'reconcile', source: `https://github.com/org/repo/${item}` },
@@ -156,7 +164,8 @@ describe('agent/codex-dispatch-handoff', () => {
           action: 'reconcile',
           source: `https://github.com/org/repo/${item}`,
         });
-        assert.equal(test.commands.length, 1);
+        assert.equal(test.commands.length, 2);
+        assert.equal(test.creations.length, 1);
       }
     }
   });

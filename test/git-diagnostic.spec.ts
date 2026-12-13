@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import gitDiagnostic from '../tools/git/diagnostic.ts';
-import codexIssueNotice from '../agent/codex-issue-notice.ts';
+import workflowNotice from '../agent/workflow-notice.ts';
 import githubDiagnostic from '../credentials/github-diagnostic.ts';
 
 describe('tools/git/diagnostic', () => {
@@ -11,7 +11,7 @@ describe('tools/git/diagnostic', () => {
     );
     assert.equal(denied.provider, 'git');
     assert.equal(denied.classification, 'permission');
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       changed: true,
       code: 'delivery-provider-failed',
@@ -32,7 +32,7 @@ describe('tools/git/diagnostic', () => {
     );
   });
   it('should show github status and safe upstream detail without treating throttling as denied permission', () => {
-    const notice = codexIssueNotice({
+    const notice = workflowNotice({
       event: 'failure',
       changed: true,
       code: 'github-notification-request-failed',

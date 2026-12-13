@@ -1,3 +1,4 @@
+import type { IssueDeliveryState } from '../delivery/issue-delivery-state.ts';
 import { deliveryHasEffects } from '../delivery/delivery-base.ts';
 import type { IntakeRecord } from '../../../channels/github/intake/record-store.ts';
 import {
@@ -18,6 +19,7 @@ export default async function codexIssueBranch(input: {
   git?: DispatchGit;
   signal?: AbortSignal;
   prepare?: boolean;
+  successorOf?: IssueDeliveryState;
 }) {
   const { record, intake, save, signal } = input;
   if (!record.project || !record.worktree || !record.threadId)
@@ -48,6 +50,7 @@ export default async function codexIssueBranch(input: {
       binding.threadId !== record.threadId ||
       binding.worktree !== cwd ||
       (!input.prepare &&
+        input.successorOf !== delivery &&
         current !== (delivery.localBranch ?? record.issueBranch?.name ?? binding.branch))
     )
       throw new Error('codex-branch-owner-mismatch');

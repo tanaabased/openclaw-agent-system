@@ -9,8 +9,9 @@ export default async function observeIssueActivity(
   request: DispatchRequest,
   record: OpenClawDispatchRecord,
   config: OpenClawConfig,
+  scope: 'feedback' | 'capacity' = 'feedback',
 ) {
-  const sessionId = await describeIssueSession(request, record, config, 'feedback');
+  const sessionId = await describeIssueSession(request, record, config, scope);
   const history = sessionObject(
     await request('chat.history', { sessionKey: record.threadId, limit: 1 }),
   );

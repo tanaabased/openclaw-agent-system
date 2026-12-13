@@ -859,6 +859,9 @@ describe('agent/feedback-source', () => {
     const parent = reviewCommentFixture({ databaseId: 70, nodeId: 'parent', reviewId: 60 });
     const reviews = reviewClientFixture(review, [reply, parent]);
     reviews.getReviewComments = async () => [reply];
+    reviews.getReview = async () => {
+      throw new Error('redundant review read unavailable');
+    };
     const input = {
       state,
       policy,

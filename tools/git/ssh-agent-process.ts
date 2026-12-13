@@ -58,11 +58,15 @@ export default async function startGitSshAgent(
     });
   });
   const dispose = async () => {
-    if (!exited) signalProcess(child, 'SIGTERM');
-    await Promise.race([completion, delay(1_000)]);
-    if (!exited) {
-      signalProcess(child, 'SIGKILL');
+    if (exited) return;
+    signalProcess(child, 'SIGTERM');
+    const deadline = setTimeout(() => {
+      if (!exited) signalProcess(child, 'SIGKILL');
+    }, 1_000);
+    try {
       await completion;
+    } finally {
+      clearTimeout(deadline);
     }
   };
 

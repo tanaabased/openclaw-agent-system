@@ -1,6 +1,9 @@
 import { retainOpenClawTurnInput } from '../agent/openclaw-turn-binding.ts';
 import { nativeInputEvent } from '../agent/openclaw-session-input.ts';
+import AutomationLifecycleAuthority from '../agent/automations/automation-lifecycle-authority.ts';
+import registerAutomationLifecycleHooks from '../core/automation-lifecycle-hook.ts';
 import registerAgentSystemHooks from '../core/register-hooks.ts';
+import { AgentSystemLifecycleError } from '../core/lifecycle-registry.ts';
 import assert from 'node:assert/strict';
 import { ContextMaterialError } from '../agent/tasks/implementation/implementation-material.ts';
 
@@ -22,6 +25,9 @@ import { parseDirectImplementationRequest } from '../tools/dispatch/implementati
 
 interface HookContext {
   jobId?: string;
+  trigger?: string;
+  workspaceDir?: string;
+  abortSignal?: AbortSignal;
   requester?: { senderIsOwner?: boolean };
   agentId?: string;
   sessionKey?: string;
@@ -61,7 +67,6 @@ describe('tools/dispatch/tool', () => {
   };
 
   function fixture(caller = coordinator) {
-    const logs: string[] = [];
     const workspaceDir = `/workspaces/${caller.agentId}`;
     const hooks = new Map<string, Hook>();
     const factories: Array<OpenClawPluginToolFactory | OpenClawPluginToolFactory<2>> = [];
@@ -102,7 +107,6 @@ describe('tools/dispatch/tool', () => {
       async manifest() {},
     };
     const api = {
-      logger: { debug: (message: string) => logs.push(message) },
       runContext,
       source: '/plugin/index.ts',
       runtimeSource: '/plugin/dist/index.js',
@@ -126,8 +130,10 @@ describe('tools/dispatch/tool', () => {
         },
       },
     } as unknown as OpenClawPluginApi;
+    const automationLifecycle = new AutomationLifecycleAuthority();
     const adapter = createDispatchTool({
       api,
+      automationLifecycle,
       config: () => ({}),
       manifestService: {
         async loadForAgentId() {
@@ -187,7 +193,7 @@ describe('tools/dispatch/tool', () => {
       reads,
       adapter,
       manifest,
-      logs,
+      automationLifecycle,
     };
   }
 
@@ -214,23 +220,27 @@ describe('tools/dispatch/tool', () => {
 
   it('should carry native cron identity only into its exact invocation', async () => {
     const f = fixture();
-    await f.hooks.get('before_prompt_build')!(event, { ...coordinator, jobId: 'native-job' });
-    assert.ok(
-      f.logs.some(
-        (line) =>
-          line.includes('code=dispatch-discovery ') &&
-          JSON.parse(line.split('code=dispatch-discovery ')[1]!).hasJobId === true,
-      ),
-    );
-    await f.hook(event, coordinator);
+    registerAutomationLifecycleHooks(f.api, f.automationLifecycle);
+    await f.hooks.get('before_agent_reply')!(event, {
+      ...coordinator,
+      trigger: 'cron',
+      workspaceDir: '/workspaces/receiver',
+      jobId: 'native-job',
+    });
+    const context = { ...coordinator, abortSignal: new AbortController().signal };
+    await f.hook(event, context);
     await f.build().execute(event.toolCallId, event.params);
     assert.equal(f.calls[0]?.jobId, 'native-job');
     await f.hook(
       { ...event, runId: 'other-run', toolCallId: 'other-call' },
-      { ...coordinator, runId: 'other-run' },
+      { ...context, runId: 'other-run' },
     );
     await f.build().execute('other-call', event.params);
     assert.equal(f.calls[1]?.jobId, undefined);
+    await f.hooks.get('agent_end')!(event, coordinator);
+    await f.hook(event, context);
+    await f.build().execute(event.toolCallId, event.params);
+    assert.equal(f.calls[2]?.jobId, undefined);
   });
 
   it('should resolve context through a no-argument tool and reject selectors before execution', async () => {
@@ -465,6 +475,8 @@ describe('tools/dispatch/tool', () => {
       >;
       assert.ok(notice);
       assert.equal(typeof presentationInstructions, 'string');
+      if (code === 'dispatch-operation-failed')
+        assert.match((notice as { message: string }).message, /dispatch:next · dispatch · error/);
       if (code === 'implementation-material-stale')
         assert.match(
           String((recovery as { instruction: string }).instruction),
@@ -480,6 +492,38 @@ describe('tools/dispatch/tool', () => {
       });
       assert.ok(!JSON.stringify(result).includes('private fixture'));
     }
+  });
+
+  it('should preserve pending database updates in the fresh review scan presentation', async () => {
+    for (const component of ['agent-storage', 'agent-system-storage']) {
+      const f = fixture();
+      const code = component + '-migrations-pending';
+      f.adapter.service.runModel = async () => {
+        throw new AgentSystemLifecycleError(component, code, 'private database path');
+      };
+      const call = { ...event, params: { action: 'review', operation: 'scan' } };
+      await f.hook(call, coordinator);
+      const result = await f.build().execute(call.toolCallId, call.params);
+      const details = result.details as { code: string; presentation: string };
+      assert.equal(details.code, code);
+      assert.match(details.presentation, /✨ UPDATE REQUIRED[\s\S]*Review requests/);
+      assert.match(details.presentation, /Run Agent System Install/);
+      assert.doesNotMatch(JSON.stringify(result), /private database path|SCAN BLOCKED/);
+    }
+  });
+
+  it('identifies the review operation on an unscoped snapshot conflict', async () => {
+    const f = fixture();
+    f.adapter.service.runModel = async () => {
+      throw new Error('private-state-snapshot-conflict');
+    };
+    const call = { ...event, params: { action: 'review', operation: 'next' } };
+    await f.hook(call, coordinator);
+    const result = await f.build().execute(call.toolCallId, call.params);
+    const details = result.details as { notice: { message: string }; presentation: string };
+    assert.equal(typeof details.presentation, 'string', JSON.stringify(details));
+    assert.match(details.presentation, /dispatch:review:next · dispatch/);
+    assert.equal(details.presentation, details.notice.message);
   });
 
   it('should return a redacted git provider failure card from the native dispatch boundary', async () => {

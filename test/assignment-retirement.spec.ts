@@ -1027,6 +1027,25 @@ describe('assignment retirement', () => {
     assert.equal(h.record.nativeInactive, true);
     assert.equal(h.cleanups(), 0);
   });
+  it('should retire closed issues before busy checkouts can be cleaned and resume without retiring again', async () => {
+    const h = setup();
+    h.fixture.item.state = 'closed';
+    h.setBusy(true);
+    await h.run();
+    assert.equal(h.record.retirement?.retiredAt, undefined);
+    assert.equal(workflowStatus(h.record), 'retirement-pending');
+    h.advance(60);
+    await h.run();
+    assert.equal(h.record.retirement?.retiredAt, baseline + 60 * 60_000);
+    assert.equal(h.record.retirement?.code, 'retirement-native-work-unresolved');
+    assert.equal(h.cleanups(), 0);
+    h.setBusy(false);
+    h.advance(1);
+    await h.run();
+    assert.equal(h.cleanups(), 1);
+    assert.equal(h.records.length, 0);
+  });
+
   it('should cancel cleanup when an issue reopens during grace', async () => {
     const h = setup();
     h.fixture.item.state = 'closed';

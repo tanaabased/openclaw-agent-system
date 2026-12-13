@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { Value } from 'typebox/value';
 import launchPending from './launch-pending.ts';
 import { routingInstructionsDigest } from '../../models/routing-instructions.ts';
@@ -76,7 +77,11 @@ export default async function codexIssueLaunch(
       return admitted;
     }
     if (!('id' in admitted)) throw new Error('launch-owner-unavailable');
-    return journal.exclusive(async (state, save, lockSignal) => {
+    const options = {
+      ...codexCommit(current.policy?.policy.maxConcurrentItems, admitted.id, 'dispatch'),
+      resource: 'task:' + admitted.id,
+    };
+    return journal.scoped(options, async (state, save, lockSignal) => {
       const record = state.records.find((entry) => entry.id === admitted.id);
       if (
         !record?.manualIssue ||
@@ -147,6 +152,6 @@ export default async function codexIssueLaunch(
         issue,
         tx,
       );
-    }, true);
+    });
   });
 }

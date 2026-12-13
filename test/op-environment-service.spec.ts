@@ -6,6 +6,80 @@ import OpCredentialService from '../credentials/op-service.ts';
 import KeychainCredentialStore from '../credentials/keychain-store.ts';
 
 describe('environment/op-service', () => {
+  it('should overlap two reads, deduplicate references and preserve declaration order', async () => {
+    const gate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const service = new OpEnvironmentService({
+      createClient: async () => ({
+        async resolveSecret(reference) {
+          calls.push(reference);
+          await gate.promise;
+          return 'synthetic-secret';
+        },
+        async getVariables(id) {
+          calls.push(id);
+          return { variables: [{ name: 'KEY', value: id, masked: false }] };
+        },
+      }),
+      credentialService: {
+        async resolveServiceAccountToken() {
+          return {
+            status: 'resolved',
+            source: { id: 'file', type: 'store' },
+            token: 'test-token',
+          } as const;
+        },
+      },
+      integrationVersion: 'test',
+    });
+    const pending = service.load('data', {
+      environmentIds: ['first', 'second', 'second', 'first'],
+      secrets: [{ name: 'KEY', reference: 'op://test/private/value' }],
+    });
+    await new Promise<void>((done) => setImmediate(done));
+    gate.resolve();
+    assert.deepEqual(calls, ['op://test/private/value', 'first']);
+    const result = await pending;
+    assert.equal(result.status, 'loaded');
+    assert.deepEqual(calls, ['op://test/private/value', 'first', 'second']);
+    assert.deepEqual(
+      result.sources.map((source) => source.values.KEY),
+      ['first', 'second', 'second', 'first'],
+    );
+  });
+
+  it('should redact concurrent values and stop after the failing pair', async () => {
+    const service = new OpEnvironmentService({
+      createClient: async () => ({
+        async resolveSecret() {
+          throw new Error('HTTP 403: denied synthetic-private-value');
+        },
+        async getVariables(id) {
+          assert.equal(id, 'first');
+          return { variables: [{ name: 'KEY', value: 'synthetic-private-value', masked: true }] };
+        },
+      }),
+      credentialService: {
+        async resolveServiceAccountToken() {
+          return {
+            status: 'resolved',
+            source: { id: 'file', type: 'store' },
+            token: 'test-token',
+          } as const;
+        },
+      },
+      integrationVersion: 'test',
+    });
+    const result = await service.load('data', {
+      environmentIds: ['first', 'second'],
+      secrets: [{ name: 'KEY', reference: 'op://test/private/value' }],
+    });
+    assert.equal(result.status, 'invalid');
+    assert.equal(result.diagnostics[0]?.code, 'op-secret-unavailable');
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-private-value/u);
+    assert.equal(service.status().counts.resourceReads, 2);
+  });
+
   it('should remain lazy when no op resources are declared', async () => {
     let credentialCalls = 0;
     let clientCalls = 0;

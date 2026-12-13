@@ -1,6 +1,6 @@
+import { redactCommandOutput } from './command-output.ts';
 import type { Static, TSchema } from 'typebox';
 import { resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 
 import cliOutputComplete from './cli-output-complete.ts';
 import type { AgentManifest } from '../manifest/types.ts';
@@ -8,7 +8,7 @@ import resolveToolWorkingDirectory from './resolve-working-directory.ts';
 import { excludedToolExecutableDirectories } from './executable-requirements.ts';
 import AgentSystemToolError from './error.ts';
 import { managedCommandTimeoutMs, metadataCommandTimeoutMs } from './cli-budget.ts';
-import isManagedWorktreeWorkspace from '../tools/git/worktree-workspace.ts';
+import isAgentSessionWorkspace from './session-workspace.ts';
 import type {
   AgentSystemCliResult,
   AgentSystemCliRunner,
@@ -112,7 +112,7 @@ export default async function executeAgentSystemCliTool<
   if (
     executionWorkingDirectory &&
     resolve(executionWorkingDirectory) !== resolve(workspaceDir) &&
-    !(await isManagedWorktreeWorkspace(
+    !(await isAgentSessionWorkspace(
       workspaceDir,
       manifest.git?.worktrees,
       executionWorkingDirectory,
@@ -122,7 +122,10 @@ export default async function executeAgentSystemCliTool<
       'agent_not_resolved',
       'The managed execution workspace changed before command execution.',
     );
+  const inheritedWorkingDirectory =
+    options.scope.source === 'agent-command' ? options.scope.inheritedWorkingDirectory : undefined;
   const workingDirectoryScope = {
+    ...(inheritedWorkingDirectory ? { inheritedWorkingDirectory } : {}),
     ...(executionWorkingDirectory ? { executionWorkingDirectory } : {}),
     ...(options.scope.source === 'agent-command' && options.scope.admittedWorkingDirectories
       ? { admittedWorkingDirectories: options.scope.admittedWorkingDirectories }
@@ -143,6 +146,8 @@ export default async function executeAgentSystemCliTool<
       );
       if (requestedDirectory === undefined) {
         childWorkingDirectory = executionWorkingDirectory ?? workspaceDir;
+      } else if (inheritedWorkingDirectory && requestedDirectory === inheritedWorkingDirectory) {
+        childWorkingDirectory = inheritedWorkingDirectory;
       } else {
         const admitted =
           (await options.definition.runner.admittedWorkingDirectories?.(
@@ -190,6 +195,7 @@ export default async function executeAgentSystemCliTool<
     }) ?? {},
   );
   const secretValues: string[] = [];
+  const boundCredentials = new Map<string, string>();
   for (const [childName, binding] of Object.entries(
     options.definition.runner.credentialBindings?.(resolvedConfiguration) ?? {},
   )) {
@@ -203,6 +209,7 @@ export default async function executeAgentSystemCliTool<
       );
     }
     childEnvironment[childName] = value;
+    boundCredentials.set(childName, value);
     secretValues.push(value);
   }
 
@@ -256,6 +263,10 @@ export default async function executeAgentSystemCliTool<
           'execution_timed_out',
           'The managed command execution budget is exhausted.',
         );
+      const output =
+        !control && options.scope.writeOutput
+          ? redactCommandOutput(options.scope.writeOutput, secretValues)
+          : undefined;
       const result = await options.runCli({
         argv,
         cwd: childWorkingDirectory,
@@ -270,10 +281,16 @@ export default async function executeAgentSystemCliTool<
           ? {}
           : { maxOutputBytes: options.definition.runner.maxOutputBytes }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(!control && options.scope.inheritStdio ? { inheritStdio: true } : {}),
         ...(stdin === undefined ? {} : { stdin }),
+        ...(!control && stdin === undefined && options.scope.stdinStream
+          ? { stdinStream: options.scope.stdinStream }
+          : {}),
+        ...(output ? { writeOutput: output.write } : {}),
         timeoutMs: control ? Math.min(metadataCommandTimeoutMs, remaining) : remaining,
       });
-      throwIfCancelled();
+      await output?.flush();
+      if (control || !options.scope.inheritStdio) throwIfCancelled();
       if (control && !result.timedOut && !cliOutputComplete(result))
         throw new AgentSystemToolError(
           'execution_failed',
@@ -304,10 +321,20 @@ export default async function executeAgentSystemCliTool<
         options.input,
         resolvedConfiguration,
         {
-          credentialScope: createHash('sha256')
-            .update(JSON.stringify([agentId, workspaceDir, secretValues]))
-            .digest('hex'),
+          credential: (name) => boundCredentials.get(name),
+          requestSignal() {
+            throwIfCancelled();
+            const remaining = Math.floor(deadline - now());
+            if (remaining <= 0)
+              throw new AgentSystemToolError(
+                'execution_timed_out',
+                'The managed command execution budget is exhausted.',
+              );
+            const budget = AbortSignal.timeout(Math.min(metadataCommandTimeoutMs, remaining));
+            return options.signal ? AbortSignal.any([budget, options.signal]) : budget;
+          },
           cwd: childWorkingDirectory,
+          ...(options.scope.stdinStream ? { stdinStream: options.scope.stdinStream } : {}),
           async run(argv, stdin) {
             const result = sanitize(await runRequest(argv, stdin, true));
             if (result.timedOut) {
@@ -356,7 +383,13 @@ export default async function executeAgentSystemCliTool<
     }
     const output = options.definition.tool.normalize(commandResult, resolvedConfiguration);
     await disposeResources();
-    return { commandResult, kind: 'cli', output };
+    return {
+      commandResult: options.scope.writeOutput
+        ? { ...commandResult, stdout: '', stderr: '' }
+        : commandResult,
+      kind: 'cli',
+      output,
+    };
   } catch (error) {
     await disposeResources();
     throw error;

@@ -167,6 +167,15 @@ describe('api/cli-runner', () => {
     }
   });
 
+  it('should preserve the operator shell status when a child exits by signal', async () => {
+    const runCli = createToolCliRunner(async (_argv, options) => {
+      assert.ok(typeof options === 'object');
+      assert.equal(options.inheritStdio, 'all');
+      return { ...successfulResult, code: null, signal: 'SIGTERM', termination: 'signal' };
+    });
+    assert.equal((await runCli({ ...request(), inheritStdio: true })).exitCode, 143);
+  });
+
   it('should pass cancellation to the host without classifying it as a timeout', async () => {
     const controller = new AbortController();
     controller.abort();

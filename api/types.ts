@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+
 import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
@@ -47,15 +49,20 @@ export interface AgentSystemCliResult {
   killed?: boolean;
 }
 
+export type CommandOutput = (stream: 'stdout' | 'stderr', chunk: Buffer) => Promise<void>;
+
 export interface AgentSystemCliRunRequest {
   argv: string[];
   cwd: string;
   environment: NodeJS.ProcessEnv;
   executable: string;
   excludedExecutableDirectories?: string[];
+  inheritStdio?: boolean;
   maxOutputBytes?: number;
   signal?: AbortSignal;
   stdin?: string;
+  stdinStream?: Readable;
+  writeOutput?: CommandOutput;
   timeoutMs: number;
 }
 
@@ -68,9 +75,14 @@ export interface AgentSystemToolScope {
   source: 'agent-command' | 'command' | 'tool';
   /** trusted caller's monotonic execution deadline; never model input or credential expiry. */
   executionDeadline?: number;
+  /** Native standalone process cwd, independent of file-transfer roots. */
+  inheritedWorkingDirectory?: string;
   admittedWorkingDirectories?: readonly string[];
   agentId?: string;
   terminalColumns?: number;
+  inheritStdio?: boolean;
+  stdinStream?: Readable;
+  writeOutput?: CommandOutput;
   toolCallId?: string;
   toolContext?: OpenClawPluginToolContext;
   workspaceDir?: string;
@@ -196,9 +208,10 @@ export interface AgentSystemCliToolDefinition<
       input: Static<TParameters>,
       configuration: TResolvedConfiguration,
       scope: {
-        /** Opaque process-local credential binding; never contains credential values. */
-        credentialScope?: string;
+        credential(name: string): string | undefined;
+        requestSignal(): AbortSignal;
         cwd: string;
+        stdinStream?: Readable;
         run(argv: string[], stdin?: string): Promise<AgentSystemCliResult>;
       },
     ): Promise<{ argv: string[]; stdin?: string }>;
@@ -228,6 +241,7 @@ export interface AgentSystemCliToolDefinition<
       configuration: TResolvedConfiguration,
       scope: {
         commandWorkingDirectory?: string;
+        inheritedWorkingDirectory?: string;
         executionWorkingDirectory?: string;
         admittedWorkingDirectories?: readonly string[];
         source: AgentSystemToolScope['source'];

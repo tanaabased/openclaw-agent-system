@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 
+import {
+  admitReviewFeedback,
+  reviewFeedback,
+} from '../channels/github/provider/review-feedback.ts';
+import { parseReviewRequest } from '../tools/dispatch/review-schema.ts';
+import { assertDispatchModelRequest } from '../tools/dispatch/tool-schema.ts';
 import reviewPublisher from '../channels/github/publication/review-publisher.ts';
 import { reviewEventState, type ReviewDraft } from '../channels/github/provider/review-draft.ts';
 import type { GitHubPullRequestReview } from '../channels/github/provider/review-types.ts';
@@ -11,10 +17,19 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
   const f = intakeFixture();
   const pr = fixturePullRequest(f);
   pr.draft = false;
+  const reviewedBase = pr.baseRef;
   const draft: ReviewDraft = {
     event,
     body: 'Reviewed the current change.',
-    comments: [{ path: 'api/example.ts', line: 1, side: 'RIGHT', body: 'Handle the empty list.' }],
+    comments: [
+      { path: 'api/example.ts', line: 1, side: 'RIGHT', body: 'Handle the empty list.' },
+      {
+        path: 'api/other.ts',
+        line: 7,
+        side: 'RIGHT',
+        body: 'Preserve `@literal` and @mentions.\nSecond paragraph.',
+      },
+    ],
   };
   const state = {
     ci: { head: pr.headSha, state: 'settled', passing: true } as ReviewCI,
@@ -24,6 +39,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
     allowed: true,
     drop: false,
     inlineChanged: false,
+    readbackLimit: 8_000,
   };
   const publisher = () =>
     reviewPublisher(
@@ -36,7 +52,9 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
           number: 3,
         },
         publicationId: 'first-review',
+        authorLogin: 'operator',
         head: '1'.repeat(40),
+        baseRef: reviewedBase,
         draft,
       },
       {
@@ -48,17 +66,24 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
         },
         connect: async () => ({
           identity: account,
+          maximumCommentCharacters: state.readbackLimit,
           getItem: f.client.getItem,
           getReviewCI: async () => state.ci,
           reviews: {
             listReviews: async () => ({ values: state.reviews, nextPage: 1 }),
-            getReviewComments: async () => [
-              reviewCommentFixture({
-                author: account,
-                originalCommitId: pr.headSha,
-                body: state.inlineChanged ? 'changed externally' : draft.comments[0]!.body,
-              }),
-            ],
+            getReviewComments: async () =>
+              draft.comments.map((finding, index) =>
+                reviewCommentFixture({
+                  databaseId: 82 + index,
+                  url: 'https://github.com/owner/repo/pull/3#discussion_r' + (82 + index),
+                  author: account,
+                  path: finding.path,
+                  originalLine: finding.line,
+                  side: finding.side,
+                  originalCommitId: pr.headSha,
+                  body: state.inlineChanged ? 'changed externally' : finding.body,
+                }),
+              ),
             submit: async (_owner, _name, _number, head, submitted) => {
               state.writes++;
               const result = reviewFixture({
@@ -79,10 +104,87 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
 }
 
 describe('channels/github/publication/formal review', () => {
+  it('addresses a summary-only review to the author for feedback admission', async () => {
+    for (const body of [
+      'Add line five.',
+      '> @operator add line five.',
+      '@somebody Add line five.',
+      '@operator Add line five.',
+    ]) {
+      const f = fixture();
+      f.draft.comments = [];
+      f.draft.body = body;
+      await f.publisher().publish();
+      const review = f.state.reviews[0]!;
+      assert.ok(
+        review.body.startsWith(body.startsWith('@operator ') ? body : '@operator\n\n' + body),
+      );
+      const admission = admitReviewFeedback({
+        account: f.pr.author!,
+        configuration: { approvedFeedbackAuthors: [account] },
+        comment: reviewFeedback(review, []),
+      });
+      assert.equal(admission.disposition, 'approved');
+    }
+  });
+
+  it('should accept long review bodies at both runtime ingresses and the publisher', async () => {
+    const f = fixture('REQUEST_CHANGES');
+    f.draft.body = 's'.repeat(900);
+    f.draft.comments[0]!.body = 'a'.repeat(807);
+    f.draft.comments[1]!.body = 'b'.repeat(572);
+    const request = { action: 'review', operation: 'publish', draft: f.draft };
+    assertDispatchModelRequest(request);
+    parseReviewRequest(request);
+    assert.equal((await f.publisher().publish()).status, 'published');
+    assert.equal(f.state.writes, 1);
+  });
+
+  it('should name the affected field before attempting a review that would truncate readback', async () => {
+    const f = fixture();
+    f.state.readbackLimit = 1_000;
+    f.draft.body = 's'.repeat(1_000);
+    await assert.rejects(f.publisher().publish(), /draft\.body.*readback.*1000 characters/u);
+    f.draft.body = 'Synthetic summary.';
+    f.draft.comments[0]!.body = 'a'.repeat(1_001);
+    await assert.rejects(f.publisher().publish(), /draft\.comments\.0\.body.*readback/u);
+    assert.equal(f.state.attempts, 0);
+    assert.equal(f.state.writes, 0);
+  });
+
+  it('should identify an invalid inline anchor at both runtime ingresses', () => {
+    const f = fixture();
+    f.draft.comments[0]!.path = 'first.ts\nsecond.ts';
+    const request = { action: 'review', operation: 'publish', draft: f.draft };
+    for (const validate of [
+      () => assertDispatchModelRequest(request),
+      () => parseReviewRequest(request),
+    ])
+      assert.throws(validate, /draft\.comments\.0\.path.*single-line path/u);
+  });
+
   it('should publish first-pass approval with grouped inline findings and verify the readback', async () => {
     const f = fixture('APPROVE');
-    assert.equal((await f.publisher().publish()).status, 'published');
-    assert.equal((await f.publisher().reconcile())?.status, 'reconciled');
+    const published = await f.publisher().publish();
+    assert.equal(published.status, 'published');
+    assert.ok(
+      'presentation' in published.receipt && typeof published.receipt.presentation === 'string',
+    );
+    assert.match(f.state.reviews[0]!.body, /^@operator\n\n/u);
+    assert.ok(published.receipt.presentation.includes('[@operator](https://github.com/operator)'));
+    for (const [index, finding] of f.draft.comments.entries()) {
+      for (const line of finding.body.split('\n'))
+        assert.ok(published.receipt.presentation.includes('> ' + line));
+      assert.ok(published.receipt.presentation.includes(finding.path + ':' + finding.line));
+      assert.ok(published.receipt.presentation.includes('#discussion_r' + (82 + index)));
+    }
+    const reconciled = await f.publisher().reconcile();
+    assert.equal(reconciled?.status, 'reconciled');
+    assert.ok(
+      reconciled &&
+        'presentation' in reconciled.receipt &&
+        reconciled.receipt.presentation === published.receipt.presentation,
+    );
     assert.equal(f.state.writes, 1);
   });
 
@@ -111,6 +213,9 @@ describe('channels/github/publication/formal review', () => {
       },
       (f: ReturnType<typeof fixture>) => {
         f.pr.headSha = '2'.repeat(40);
+      },
+      (f: ReturnType<typeof fixture>) => {
+        f.pr.baseRef = 'main';
       },
       (f: ReturnType<typeof fixture>) => {
         f.pr.author = account;

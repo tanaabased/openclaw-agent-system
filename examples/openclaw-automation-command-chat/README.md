@@ -42,17 +42,27 @@ export NODE_OPTIONS="--import=$GITHUB_WORKSPACE/examples/openclaw-automation-com
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service --model openai/gpt-5.5
 openclaw-aimock prepare --scenario openclaw-automation-command-chat
 openclaw config set models.mode merge
+# load the hosted harness at boot, before installation schedules codex work
+openclaw config set plugins.entries.codex.enabled true --strict-json
 openclaw config set memory.search.enabled false --strict-json
 openclaw config set plugins.entries.codex.config.codexDynamicToolsLoading direct
 openclaw config set plugins.entries.codex.config.appServer.command "$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat/codex-hook-trace.mjs"
 openclaw config set plugins.entries.codex.config.appServer.args '["-c","openai_base_url=\"http://127.0.0.1:4010/v1\"","app-server","--listen","stdio://"]' --strict-json
 openclaw config set plugins.entries.agent-system.hooks.allowConversationAccess true --strict-json
+# Publish the Codex model before boot so a model reload cannot race the reporting chat's effort patch.
+openclaw config set agents.entries.command-chat-codex-tanaabot "$(jq -nc --arg workspace "$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat/codex" '{workspace:$workspace,name:"Command Chat Codex Tanaabot",identity:{name:"Command Chat Codex Tanaabot"},model:{primary:"openai/gpt-5.5"},models:{"openai/gpt-5.5":{agentRuntime:{id:"codex"}}},thinkingDefault:"medium"}')" --strict-json
 OPENCLAW_LOG_LEVEL=debug openclaw-gateway start
 for runtime in openclaw codex; do
   workspace="$GITHUB_WORKSPACE/examples/openclaw-automation-command-chat"
   if test "$runtime" = codex; then workspace="$workspace/codex"; fi
   cd "$workspace"
-  openclaw agent-system install --yes --json
+  if ! openclaw agent-system install --yes --json; then
+    grep -E 'sessions.patch|harness.*registered|config hot reload applied' "$(openclaw-gateway log-path)" | tail -n 12 | node "$(dirname "$(command -v openclaw-gateway)")/lib/redact-stream.mjs" >&2 || true
+    agent=command-chat-tanaabot
+    if test "$runtime" = codex; then agent=command-chat-codex-tanaabot; fi
+    openclaw-fixture-gateway sessions.list --params "$(jq -nc --arg agent "$agent" '{agentId:$agent,archived:"all",includeLastMessage:false,includeDerivedTitles:false}')" --json | jq -c '[.sessions[] | {model,modelProvider,thinkingLevel,status,archived}]' >&2
+    exit 1
+  fi
   openclaw agent-system automations list --json > "$TMPDIR/chat-jobs-$runtime.json"
   jq -e '([.jobs[].routing] | unique | length) == 1 and all(.jobs[]; .routing | startswith("session:"))' "$TMPDIR/chat-jobs-$runtime.json"
 done

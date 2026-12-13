@@ -10,7 +10,7 @@ conversation remains usable independently of the schedule.
 - Retired repository-owner configuration is rejected before binding, with direction to routing.
 - Installed runtime/caller/receipt boundaries before managed workflow effects.
 - Built-in assignment model/effort selection with real app-server chat readback, without activating its schedule or generating a model response.
-- A native schedule request using the installed runtime and bound plugin data, without global scanner rules; its saved launch block survives replacement of the host PATH Node executable.
+- Native schedule requests with independent polling intervals and bound plugin data, without global scanner rules. The saved launch block survives replacement of the host PATH Node executable.
 
 ## What Does Not Belong Here
 
@@ -22,6 +22,8 @@ conversation remains usable independently of the schedule.
 
 - **Checkout diagnostics (native desktop acceptance):** in Codex and OpenClaw, start from a known branch or tag with a different PR base and inspect the initial debug card. Require separate **Checkout starting point** and **PR base** facts: original commit plus known source name, and effective target branch. Continue after a commit or working-branch change and confirm neither replaces the original source. Repeat with an existing PR's non-default base, missing source metadata, and a failed optional metadata read; independently known facts remain visible and unavailable pieces say `unknown` without blocking work. With debug off, no new facts or diagnostic lookup should appear. Later authorized base changes remain allowed. Component cases cover controlled metadata; native rendering remains unverified until host evidence is captured.
 
+- **Feedback reconciliation:** verify that a uniquely matched altered send leaves the queue without resending or authorizing a reply. A confirmed closed source leaves the queue even if delivery was uncertain. An ambiguous send for active work remains pending.
+- **Reviewer chat creation:** when Desktop rejects the exact scheduled reviewer request during model validation, verify retry with the original settings after a transient catalog failure. Unsupported settings or three catalog rejections stop that request. An ambiguous creation still requires reconciliation.
 - **Repaired preparation (native desktop acceptance):** fail preparation with an unsupported Codex model provider, correct the profile, and let normal intake resume the same assignment after its retry deadline. For a retained Desktop model-catalog rejection before chat creation, verify later scans use the original settings, stop after three failed calls, and release the slot. With a newer eligible assignment already admitted, verify one chat opens without toggling assignment or resetting state. Repeat the preparation check after resolving ambiguous saved project selection, repairing local Git configuration, replacing an unsuitable saved checkout, clearing a fetch lock, or restoring safe checkout permissions. Recheck repository preparation after local disk/I/O repair; preserve existing attempt ownership and provider retry delays. Require one native creation without reassignment or reset; an actual denied or uncertain creation must remain protected. Component tests cover recovery and retry classification; these desktop checks remain unrun until native receipts are captured.
 - **Fresh skill discovery (native desktop acceptance):** in a feedback turn, require the configured active-stage and reply skills in the same usable context. Change the selected skill before the next turn and verify fresh discovery; a missing stage skill must leave verified task facts and an available reply skill usable. Run the same journey in OpenClaw. Component tests measure one successful catalog read per context request in both runtimes; installed context consumption does not independently prove that request count.
 
@@ -35,21 +37,21 @@ conversation remains usable independently of the schedule.
 
 ### Native Acceptance Inventory
 
-- **Independent first review (Codex):** request one individual reviewer through an approved immutable requester in a disposable PR in `tanaabased/big-test-bucket`. Keep CI running across two scheduled checks: retain the request with no reviewer turn or comment. Let one test fail and verify the ordinary coordinator creates one separate reviewer chat and exact-head checkout, using the reviewer's profiles and verified linked-issue Complexity. Verify a grouped formal review mentions the author and suggests a repair, without edits, commits, pushes or executed reruns. Repeat with first-pass approval, missing/ambiguous issue links and explicit operator model selection. Force uncertain creation and review publication; reconcile provider/native receipts without duplicates. Restart same-head CI before publication and verify quiet waiting followed by one evidence-driven resumption. After the first review, answer its question without changing code, then push a repair while the reviewer is busy. Verify the exact reply and subsequent formal decision use the original reviewer chat. Edit only the PR description and rerun CI on the same commit: verify changed evidence arrives once, unchanged scans stay quiet, and a racing push prevents stale approval. Verify closure retires only idle unpinned resources, and missing optional cards/coordinator readback never blocks review. Capture actual native and GitHub receipts; local components and the headless blocks below do not establish this native journey. OpenClaw native review activation remains outside this scenario.
+- **Independent first review (Codex):** request one individual reviewer through an approved immutable requester in a disposable PR in `tanaabased/big-test-bucket`. Keep CI running across two scheduled checks: retain the request with no reviewer turn or comment. Let one test fail and verify the ordinary coordinator creates one separate reviewer chat and exact-head checkout, using the reviewer's profiles and verified linked-issue Complexity. Verify a grouped formal review mentions the author and suggests a repair, without edits, commits, pushes or executed reruns. Repeat with first-pass approval, missing/ambiguous issue links and explicit operator model selection. Force uncertain creation and review publication; reconcile provider/native receipts without duplicates. Restart same-head CI before publication and verify quiet waiting followed by one evidence-driven resumption. After the first review, answer its question without changing code, then push a repair while the reviewer is busy. Verify the exact reply and subsequent formal decision use the original reviewer chat. Edit only the PR description and rerun CI on the same commit: verify changed evidence arrives once, unchanged scans stay quiet, and a racing push prevents stale approval. Verify closure retires only idle unpinned resources, and missing optional cards/coordinator readback never blocks review. Capture actual native and GitHub receipts; local components and the headless blocks below do not establish this native journey. OpenClaw native review activation remains outside this scenario. Compare the opening card and normalized title with the requested PR. Publish two inline findings and compare each displayed body, author, original line and permalink with GitHub. Recover the review display through reconcile and count one review. Answer an incoming reply within its thread, then re-request on a new head and verify approval in the same chat. Compare an explicit empty Run Now result with a failed scan and an unchanged scheduled heartbeat.
 
 - **Incoming publication metadata (native desktop acceptance):** forward an approved comment and a review containing valid Agent System publication markers in both Codex and OpenClaw. Inspect native input and context readback: metadata must be absent from displayed prose, while inline/fenced marker examples, mentions, links, quotes and attribution remain visible. Retained provider bodies and revisions must remain unchanged. Exercise fallback presentation under controlled formatter failure. Capture actual display evidence separately; focused string/component checks do not establish browser rendering. This extension is not executed by the headless blocks below.
 
 - **Feedback delivery notices:** in a native scheduled occurrence, deliver one approved issue comment and one comment on its linked PR. Require the final intake report to acknowledge the verified deliveries with accurate counts and the owning issue chat link, even when the remaining queue is empty. Re-read the same occurrence, then run a quiet scan; preserve the cached response without a second notification and announce no delivery again. Prepared, uncertain, and denied sends must not appear as successful. Withhold or fail final report publication and verify the issue still consumes the feedback once and continues work without another send. Controlled components cover both runtimes; these headless checks do not establish native Codex scheduling or final report delivery.
 
-- **Native scheduled trigger:** run assignment intake from the installed desktop scheduler and verify its current occurrence reaches a completed scan and report. Capture the native trigger shape and app/plugin revisions; both legacy user-message and `codex_app.automation_update` tool-output heartbeats must retain the same occurrence binding. Controlled reader tests cover string and text-array output and rejection of unrelated tool output; they do not establish a successful scheduled run. For interrupted creation, feedback sends, and retirement, input-only tool output and hook prompts must not prevent recovery, while actual calls and denials retain their existing safeguards. OpenClaw uses its own native scheduler adapter.
+- **Native scheduled trigger:** exercise assignment, pickup and review scans with their enrolled desktop coordinators. Verify a completed scan and report after pause/resume, including when the app-server omits the heartbeat item. Retain legacy user-message and tool-output heartbeat coverage. An ordinary coordinator question must not authorize a scheduled write, and a new turn must not reuse an earlier report. During an overlapping review discovery and assignment scan, verify assignment intake can register its occurrence while GitHub review results are outstanding. Verify the same blocker presentation for a failed scan in each coordinator. For interrupted creation, feedback sends, and retirement, input-only tool output and hook prompts must not prevent recovery, while actual calls and denials retain their existing safeguards. OpenClaw uses its own native scheduler adapter.
 
 - **Accepted pickup after pause:** capture a selection in a native pickup occurrence, pause pickup, and complete that same occurrence. Verify exactly one assignment and its report, with later paused occurrences making no new assignment. Repeat beside an independently damaged task record; preserve that record and its reserved capacity. Cancellation and changed native ownership must still stop the operation. Controlled adapter tests cover these cases; desktop receipts remain unverified.
 
 - **Malformed task isolation:** in isolated Codex desktop state, retain two independently owned issue chats and damage only the second slim task’s `createdAt`, leaving an unresolved effect in that record. Continue the first chat: its native hook and ordinary tools must read context and save progress without changing the damaged record or effect. The damaged chat must report `dispatch-task-record-invalid`, not become unmanaged. Repeat with a conflicting checkout or unknown ownership and require refusal without writes. Capture actual native receipts; controlled adapter coverage does not establish desktop behavior. OpenClaw’s installed check reuses the existing refresh turn in [assessment recovery](../openclaw-issue-assessment-recovery/README.md). This Codex desktop check remains unrun.
 
-- **Assignment and feedback handoffs:** execute the returned assignment `nativeHandoff` without JavaScript store/load support and verify one issue chat with its configured model, effort, and checkout. Then admit one approved issue comment, PR comment, and inline review comment. Execute each returned `nativeHandoff` the same way and verify the exact source reaches its existing issue chat once. In Codex and OpenClaw, inspect incoming issue, PR and review cards with ordinary body @mentions alongside code, links and email addresses. Follow mention and author links to their GitHub profiles and the source link to the exact comment; verify literals and retained provider text stay unchanged. Capture native display and link behavior separately; headless checks cannot establish them. For assignment and feedback separately, end one coordinator turn after preparation but before the native call; the next occurrence must use complete native history to recover the unsubmitted operation. Lose a native response after acceptance and verify reconciliation does not repeat creation or delivery. Denied sends and incomplete history must remain visible obstacles while unrelated comments continue. These are Codex desktop checks; the headless scenario cannot establish native delivery. OpenClaw already sends through its enrolled session adapter and does not use this Codex handoff.
+- **Assignment and feedback handoffs:** execute the returned assignment `nativeHandoff` without JavaScript store/load support and verify one issue chat with its configured model, effort, and checkout. Then admit an approved issue comment, PR comment, and a review with a fenced diff. Run the scheduled block for each and verify the exact prepared text reaches its existing issue chat once and can authorize a reply at the original source. In Codex and OpenClaw, inspect incoming issue, PR and review cards with ordinary body @mentions alongside code, links and email addresses. Follow mention and author links to their GitHub profiles and the source link to the exact comment; verify literals and retained provider text stay unchanged. Capture native display and link behavior separately; headless checks cannot establish them. For assignment and feedback separately, end one coordinator turn after preparation but before the native call; the next occurrence must use complete native history to recover the unsubmitted operation. Lose a native response after acceptance and verify reconciliation does not repeat creation or delivery. Denied sends and incomplete history must remain visible obstacles while unrelated comments continue. These are Codex desktop checks; the headless scenario cannot establish native delivery. OpenClaw already sends through its enrolled session adapter and does not use this Codex handoff.
 
-- **Grouped review replies:** in both Codex and OpenClaw, admit one review with inline findings, then select a retained member comment for the reply. Verify the parent review remains the authorized source and one answer appears in the selected inline thread, not the PR conversation. Reject a nonmember and a cross-review comment without publishing. Lose the publication response and reconcile the original thread without a second send. Controlled runtime components cover membership and thread continuity; installed native acceptance remains unrun until actual receipts are captured.
+- **Grouped review replies:** in both Codex and OpenClaw, admit one review with inline findings, then select a retained member comment for the reply. Move its current line with a PR update while the draft is unsent and refresh the draft. Verify the parent review remains the authorized source and one answer appears in the selected inline thread, not the PR conversation. Reject a nonmember and a cross-review comment without publishing. Lose the publication response and reconcile the original thread without a second send. Controlled runtime components cover membership and thread continuity; installed native acceptance remains unrun until actual receipts are captured.
 
 - **Selected automation isolation:** in isolated Codex desktop state, activate assignment and pickup, then add an unrelated malformed or unsupported saved definition. Verify each healthy selected job can still accept eligible work. Invalid selected definitions and copied ownership claims must still stop activation; Install must still reject an invalid full inventory. OpenClaw receives structured jobs from its native scheduler rather than parsing saved Codex TOML, so this read-isolation defect is Codex-specific. Controlled fixtures cover both activation consumers; native desktop execution remains unrun until actual receipts are captured.
 
@@ -57,7 +59,7 @@ conversation remains usable independently of the schedule.
 
 - **Whole-agent reset:** with issue assignment enabled and pickup installed but paused, preview and confirm one reset. Verify both chats are listed and replaced, accepted/running pickup work finishes without cancellation before tracking clears, and each schedule returns to its prior state. Verify minimum uncertain-assignment, unconsumed handoff and allowance evidence survives while discovery is discarded; resume one interrupted native action without repeating it. A replaced pickup heartbeat must retain enrollment and bind its new native ID without Install. Capture app/plugin revision and actual native receipts separately; these desktop checks remain unrun by this headless scenario.
 
-- **Swarm assignments:** in two isolated installations using the same receiving account, configure equivalent `swarm` routes (for example, `owner/*` on one and `owner/repo` on the other). With ordinary schedules inactive, run two explicit native intake passes for one disposable assignment. Retain claim comments and native creation receipts; verify one owner creates work and the other stops before checkout/chat creation. Repeat with one OpenClaw participant. Switch the losing participant to `local` and verify the visible claim blocks admission; restart the owner and reconcile its original receipt. Capture plugin revisions and actual provider/native evidence. These checks remain unrun until captured and do not prove atomic election under omitted provider reads. Pickup and independent-review coordination are outside this assignment check. Repeat with a UUID target and an unordered UUID pool: the excluded installation must create no claim, checkout or chat, even with a later matching local rule. Verify one eligible owner across two machines, retained ownership after pool edits and restart, no fallback for unknown/offline/full targets, and a hold when a pending claimant is removed before native creation. Swap scalar/singleton forms and pool order without creating new ownership. Include an OpenClaw participant; capture these native receipts separately from controlled component results.
+- **Swarm assignments:** in two isolated installations using the same receiving account, configure equivalent `swarm` routes (for example, `owner/*` on one and `owner/repo` on the other). With ordinary schedules inactive, run two explicit native intake passes for one disposable assignment. Retain claim comments and native creation receipts; verify one owner creates work and the other stops before checkout/chat creation. On a losing Codex participant, verify the assignment card counts the issue as owned elsewhere with zero pending locally. Repeat with one OpenClaw participant. Switch the losing participant to `local` and verify the visible claim blocks admission; restart the owner and reconcile its original receipt. Capture plugin revisions and actual provider/native evidence. These checks remain unrun until captured and do not prove atomic election under omitted provider reads. Pickup and independent-review coordination are outside this assignment check. Repeat with a UUID target and an unordered UUID pool: the excluded installation must create no claim, checkout or chat, even with a later matching local rule. Verify one eligible owner across two machines, retained ownership after pool edits and restart, no fallback for unknown/offline/full targets, and a hold when a pending claimant is removed before native creation. Swap scalar/singleton forms and pool order without creating new ownership. Include an OpenClaw participant; capture these native receipts separately from controlled component results.
 
 - **Chat title normalization:** prepare a disposable issue with a description containing repeated matching repository/issue prefixes, including a dash and a whitespace-only separator. Verify the native chat shows one `#<number>: UPPERCASE DESCRIPTION` title and intake succeeds. Meaningful description text and unrelated references must remain. Controlled formatter and admission tests do not establish desktop creation or display; this native check remains unrun until receipts are captured.
 
@@ -155,7 +157,7 @@ codex-tools cache check --repo-root "$root/package/package" --json | tee "$root/
 # should diagnose missing workflow input before accessing private state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 status=0
 node "$runtime" dispatch context --plugin-data "$root/uncreated-input-data" < /dev/null > "$root/input-stdout.txt" 2> "$root/input-result.json" || status=$?
 test "$status" -ne 0
@@ -166,7 +168,7 @@ test ! -e "$root/uncreated-input-data"
 # should reject an unattended reset without an explicit target before accessing private state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 status=0
 node "$runtime" notifications reset --plugin-data "$root/uncreated-reset-data" > "$root/reset-stdout.txt" 2> "$root/reset-result.json" <<'JSON' || status=$?
 {"yes":true}
@@ -179,28 +181,28 @@ test ! -e "$root/uncreated-reset-data"
 # should explain a host permission failure in one heartbeat without accessing tracking state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"codex-host-access-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-failure-data" \
-  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>")) and (.response | endswith("</heartbeat>")) and (.response | contains("<decision>NOTIFY</decision>")) and (.response | contains("> ## ⚠️ CODEX NEEDS ACCESS TO ITS TRACKING FILES\n>\n>")) and (.response | contains("> - **Technical detail:**")) and (.response | contains("native host approval")) and (.response | contains("codex-host-access-required"))'
+  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`codex-host-access-required`") and contains("native host approval"))'
 test ! -e "$root/uncreated-failure-data"
 
 # should distinguish a required automation update from first-time setup in the packaged failure response
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"intake-automation-update-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-update-data" \
-  | jq -e '.status == "failure" and (.response | contains("<decision>NOTIFY</decision>")) and (.response | contains("✨")) and (.response | contains("New intake is paused")) and (.response | contains("intake-automation-update-required"))'
+  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`intake-automation-update-required`") and contains("New intake is paused") and contains("Install to apply the update"))'
 printf '%s\n' '{"automationId":"fixture-native-intake","code":"intake-activation-required"}' \
   | node "$runtime" intake failure-response --plugin-data "$root/uncreated-update-data" \
-  | jq -e '.status == "failure" and (.response | contains("⚠️")) and (.response | contains("intake-activation-required")) and (.response | contains("✨") | not)'
+  | jq -e '.status == "failure" and (.response | startswith("<heartbeat>") and endswith("</heartbeat>") and ([scan("<heartbeat>|</heartbeat>")] == ["<heartbeat>", "</heartbeat>"]) and ([scan("<decision>[^<]*</decision>")] == ["<decision>NOTIFY</decision>"]) and contains("`intake-activation-required`") and contains("has not been activated") and contains("Install to activate intake"))'
 test ! -e "$root/uncreated-update-data"
 
 # should format a packaged quiet heartbeat without activating intake or changing its state
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","currentTimeIso":"2026-10-09T12:00:00.000Z","intake":{"status":"ready","changed":false},"dispatch":[{"status":"at-capacity","changed":false}]}' \
   | TZ=UTC node "$runtime" intake quiet-response --plugin-data "$root/quiet-data" \
   | jq -e '.status == "quiet" and .period == "afternoon" and (.message | length > 0) and .response == ("<heartbeat>\n  <automation_id>fixture-native-intake</automation_id>\n  <decision>DONT_NOTIFY</decision>\n  <message>" + .message + "</message>\n</heartbeat>")'
@@ -209,7 +211,7 @@ test ! -e "$root/quiet-data"
 # should preserve an actionable earlier result instead of replacing it with quiet text
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"automationId":"fixture-native-intake","currentTimeIso":"2026-10-09T12:00:00.000Z","intake":{"status":"ready","changed":false},"dispatch":[{"status":"completed","changed":true},{"status":"idle","changed":false}]}' \
   | node "$runtime" intake quiet-response --plugin-data "$root/quiet-data" \
   | jq -e '.status == "not-quiet" and (has("response") | not)'
@@ -217,7 +219,7 @@ printf '%s\n' '{"automationId":"fixture-native-intake","currentTimeIso":"2026-10
 # should plan independent assignment and review schedules without activating either
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/active" --confirm \
   | jq -e '.status == "bound" and .preview.manifest.status == "valid"'
@@ -239,7 +241,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose the packaged reviewer skill and reject an unowned review caller
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 test -f "$plugin_root/skills/task-review/SKILL.md"
 if output=$(printf '%s\n' '{"action":"review","operation":"context"}' | env -u CODEX_THREAD_ID node "$runtime" dispatch review context --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "review-native-caller-required"'
@@ -248,7 +250,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose direct reply without intake activation while requiring an actual native caller
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 if output=$(printf '%s\n' '{"action":"reply","operation":"compose","target":"https://github.com/tanaabased/big-test-bucket/issues/1","privateText":"A supplied response."}' | env -u CODEX_THREAD_ID node "$runtime" feedback reply compose --plugin-data "$plugin_data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "reply-native-caller-required"'
@@ -259,7 +261,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose manual launch without granting authority to a headless caller
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 if output=$(printf '%s\n' '{"action":"launch","operation":"context","target":"tanaabased/big-test-bucket#1"}' | env -u CODEX_THREAD_ID node "$runtime" dispatch launch context --plugin-data "$plugin_data" 2>&1); then exit 1; fi
 if ! printf '%s\n' "$output" | jq -e '.status == "error" and .code == "native-inventory-caller-required"'; then
@@ -273,7 +275,7 @@ test ! -d "$CODEX_HOME/automations"
 # should keep launch behind native operator input
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 if output=$(printf '%s\n' '{"action":"launch","operation":"context","target":"tanaabased/big-test-bucket#1","pullRequest":"https://github.com/tanaabased/big-test-bucket/pull/2"}' | env -u CODEX_THREAD_ID node "$runtime" dispatch launch context --plugin-data "$plugin_data" 2>&1); then exit 1; fi
 if ! printf '%s\n' "$output" | jq -e '.status == "error" and .code == "native-inventory-caller-required"'; then
@@ -284,7 +286,7 @@ fi
 # should reject copied bindings across packaged workflow commands
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 while IFS='|' read -r route action operation caller expected request; do
   args=("$route")
   [[ -z "$action" ]] || args+=("$action")
@@ -314,14 +316,14 @@ test ! -d "$GITHUB_WORKSPACE/examples/codex-notifications/active/.agent-system/r
 # should require a native caller for semantic-only delivery
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(printf '%s\n' '{"pullRequest":"https://github.com/tanaabased/big-test-bucket/pull/2"}' | env -u CODEX_THREAD_ID node "$runtime" delivery bind --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "turn-context-native-caller-required"'
 
 # should reject unsupported configuration before binding
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 sed 's/  schema-version: 3/  schema-version: 3\n  notifications: {obsolete: true}/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/unsupported-agent.yaml"
 cp "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" "$root/original-agent.yaml"
 trap 'cp "$root/original-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"' EXIT
@@ -334,7 +336,7 @@ node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-no
 # should reject removed global feedback before binding or activation
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/removed-feedback" \
   | jq -e '.manifest.status == "invalid" and any(.manifest.diagnostics[]; .code == "manifest-unknown-key")'
 test ! -d "$CODEX_HOME/automations"
@@ -342,7 +344,7 @@ test ! -d "$CODEX_HOME/automations"
 # should reject retired repository scope before binding or activation
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/retired-repository-scope" \
   | jq -e '.manifest.status == "invalid" and any(.manifest.diagnostics[]; .code == "github-repository-owners-removed" and (.message | contains("github.routing")))'
 test ! -d "$CODEX_HOME/automations"
@@ -350,7 +352,7 @@ test ! -d "$CODEX_HOME/automations"
 # should reject retired pickup spellings before binding or activation
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/fixtures/retired-pickup" \
   | jq -e '.manifest.status == "invalid" and any(.manifest.diagnostics[]; .code == "github-project-pickup-removed") and any(.manifest.diagnostics[]; .code == "github-routing-project-pickup-removed")'
 test ! -d "$CODEX_HOME/automations"
@@ -358,7 +360,7 @@ test ! -d "$CODEX_HOME/automations"
 # should validate routed multi-repository pickup and reject copied native inventory
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/issue-pickup" \
   | jq -e '.manifest.status == "valid"'
 test ! -d "$CODEX_HOME/automations"
@@ -370,7 +372,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose packaged dispatch without creating work
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 printf '%s\n' '{"action":"inspect"}' | node "$runtime" dispatch --plugin-data "$plugin_data" \
   | jq -e '.version == 4 and .records == []'
@@ -381,7 +383,7 @@ test ! -d "$GITHUB_WORKSPACE/examples/codex-notifications/active/.agent-system/r
 # should correct a rejected assessment shape without opening workflow state or exposing its source
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 cat > "$TMPDIR/assessment-shape.json" <<'JSON'
 {"action":"assessment","operation":"render","target":"https://github.com/tanaabased/big-test-bucket/issues/1","result":{"outcome":"plan-ready","reviewSummary":"You can review the documented change."}}
 JSON
@@ -393,7 +395,7 @@ node "$runtime" dispatch assessment render --plugin-data "$root/notification-dat
 # should reject packaged continuation without newly reconciled work authority
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(printf '%s\n' '{"action":"next"}' | CODEX_THREAD_ID=fixture-intake node "$runtime" continuation --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "dispatch-activation-required"'
 test ! -d "$CODEX_HOME/automations"
@@ -401,7 +403,7 @@ test ! -d "$CODEX_HOME/automations"
 # should reject packaged feedback without a freshly reconciled intake schedule
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(printf '%s\n' '{"action":"next"}' | CODEX_THREAD_ID=fixture-intake node "$runtime" feedback --plugin-data "$root/notification-data" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "dispatch-activation-required"'
 test ! -d "$CODEX_HOME/automations"
@@ -409,7 +411,7 @@ test ! -d "$CODEX_HOME/automations"
 # should expose packaged delivery while rejecting malformed envelopes
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" delivery --help | grep -F 'present renders the card and notices even when attachment is pending'
 printf '%s\n' '{"status":"prepared","publishRequest":{"action":"publish","id":"missing"}}' > "$root/prepared-delivery.json"
 if output=$(node "$runtime" delivery prepare --plugin-data "$root/notification-data" < "$root/prepared-delivery.json" 2>&1); then exit 1; fi
@@ -419,7 +421,7 @@ printf '%s\n' "$output" | jq -e '.status == "error" and .code == "workflow-prepa
 # should retain a paused declaration and diagnose its inverse compatibility alias
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/disabled-notification-data"
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_WORKSPACE/examples/codex-notifications/disabled" --confirm \
   | jq -e '.status == "bound" and .preview.manifest.status == "valid"'
@@ -433,14 +435,14 @@ test ! -d "$CODEX_HOME/automations"
 # should plan intake conversation setup without a global scanner rule or reload acknowledgment
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 printf '%s\n' '{"nativeInventory":{"schemaVersion":4,"sections":[],"unavailableHosts":[],"unavailableSources":[]}}' | node "$runtime" automations plan --plugin-data "$root/notification-data" | jq -e '.status == "requires-native-app-sync" and any(.findings[]; .code == "automation-thread-sync-required")'
 test ! -d "$CODEX_HOME/rules"
 
 # should bind work preparation to the installed runtime with explicit sidebar fixtures
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 sed 's/mode: auto/mode: work/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/work-agent.yaml"
 mv "$root/work-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"
@@ -516,16 +518,16 @@ rmSync(node);
 await assert.rejects(run(), /codex-node-unavailable:.*PATH/u);
 NODE
 
-# should update planned cadence without replacing the activated workflow authority
+# should plan independent polling intervals without changing the assignment prompt
 root="$TMPDIR/agent-system-codex-notifications"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/notification-data"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/before-timing.json"
-sed 's/  schema-version: 3/  schema-version: 3\n  interval-minutes: 17\n  max-concurrent-items: 8/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"
+sed -e 's/  schema-version: 3/  schema-version: 3\n  interval-minutes: 17\n  max-concurrent-items: 8/' -e 's/  review-request:/  review-request:\n    interval-minutes: 60/' "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml" > "$root/timing-agent.yaml"
 mv "$root/timing-agent.yaml" "$GITHUB_WORKSPACE/examples/codex-notifications/active/agent.yaml"
 node "$runtime" automations plan --plugin-data "$plugin_data" < "$root/sidebar-input.json" > "$root/after-timing.json"
-jq -es '.[0].actions[0].expected.prompt as $before | .[1].actions[0].expected | (.prompt != null and .prompt == $before) and (.rrule | contains("INTERVAL=17"))' "$root/before-timing.json" "$root/after-timing.json"
+jq -es '[.[0].actions[] | select(.manifestId == "github-issue-assignment")][0].expected.prompt as $before | .[1].actions | any(.[]; .manifestId == "github-issue-assignment" and .expected.prompt == $before and .expected.rrule == "FREQ=MINUTELY;INTERVAL=17") and any(.[]; .manifestId == "github-review-request" and .expected.rrule == "FREQ=HOURLY;INTERVAL=1")' "$root/before-timing.json" "$root/after-timing.json"
 test ! -d "$CODEX_HOME/automations"
 
 ```

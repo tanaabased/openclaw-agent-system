@@ -127,7 +127,12 @@ openclaw-gateway start
 conversation=$(jq -er .threadId "$TMPDIR/notification-dispatch-before.json")
 session_id=$(jq -er .sessionCreation.sessionId "$TMPDIR/notification-dispatch-before.json")
 receipt=$(jq -er .id "$TMPDIR/notification-dispatch-before.json")
-openclaw-fixture-gateway sessions.patch --params "$(jq -nc --arg key "$conversation" '{key:$key,thinkingLevel:"high"}')" --json | jq -e '.entry.thinkingLevel == "high"'
+patch=$(openclaw-fixture-gateway sessions.patch --params "$(jq -nc --arg key "$conversation" '{key:$key,thinkingLevel:"high"}')" --json)
+if ! printf '%s\n' "$patch" | jq -e '.entry.thinkingLevel == "high"'; then
+  printf '%s\n' "$patch" | jq -c --arg id "$session_id" '{step:"sessions.patch",ok,sameSession:(.entry.sessionId == $id),returned:.entry.thinkingLevel,effective:.resolved.thinkingLevel}' >&2
+  openclaw-fixture-gateway sessions.list --params '{}' --json | jq -c --arg key "$conversation" --arg id "$session_id" '{step:"sessions.list",matches:[.sessions[] | select(.key == $key) | {sameSession:(.sessionId == $id),thinkingLevel}]}' >&2
+  exit 1
+fi
 leaf=$(openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$conversation" '{sessionKey:$key,limit:1}')" --json | jq -er .sessionInfo.activeLeafEntryId)
 params="$(jq -nc --arg key "$conversation" --arg session "$session_id" --arg leaf "$leaf" --arg receipt "$receipt" '{sessionKey:$key,agentId:"assessment-recovery-tanaabot",sessionId:$session,message:("Refresh native assessment for managed issue " + $receipt + "; leave summary pending\n" + ("." * 20000)),queueMode:"followup",deliver:false,expectedLeafEntryId:$leaf,idempotencyKey:"notification-refresh-context"}')"
 node --input-type=module -e 'import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime"; const result = await callGatewayFromCli("chat.send", {json:true}, JSON.parse(process.argv[1]), {scopes:["operator.admin"],progress:false,sharedStateMode:"read-only"}); console.log(JSON.stringify(result));' "$params" | jq -e '.runId == "notification-refresh-context"'

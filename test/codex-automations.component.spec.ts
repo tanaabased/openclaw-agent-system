@@ -1,12 +1,16 @@
+import { codexAutomationDefinition } from '../agent/automations/codex-automation-plan.ts';
 import {
   readCodexAutomationSnapshot,
   type CodexAutomationDependencies,
 } from '../agent/automations/codex-automation-snapshot.ts';
+import { automationThreadSelection } from '../agent/automations/automation-thread-selection.ts';
+import { withRegistrationThread } from '../agent/storage/automation-backend.ts';
 import { scheduleHeader, scheduleHeaderRow } from '../agent/storage/automation-rows.ts';
 import type { AgentRows } from '../agent/storage/workflow-records.ts';
 import { codexInstanceStore } from '../agent/tasks/dispatch/codex-assignment-claims.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import { codexPickupStore } from '../agent/storage/codex-storage.ts';
+import { DatabaseSync } from 'node:sqlite';
 import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import selectionFixture from './issue-pickup-selection-fixture.ts';
 import checkCodexActivationIsolation from './codex-activation-fixture.ts';
@@ -46,7 +50,10 @@ import {
   reconcileCodexAutomationRetirements,
   syncCodexAutomationThreads,
 } from '../agent/automations/codex-automations.ts';
-import { inspectCodexPickupActivation } from '../agent/automations/codex-automation-activation.ts';
+import {
+  inspectCodexPickupActivation,
+  inspectCodexReviewActivation,
+} from '../agent/automations/codex-automation-activation.ts';
 import codexAutomationSchedule from '../agent/automations/codex-automation-schedule.ts';
 import {
   parseSavedAutomation,
@@ -964,6 +971,30 @@ describe('agent/codex-automations', () => {
     assert.ok(!ready.findings.some(({ code }) => code === 'automation-thread-schedule-conflict'));
     await syncThreads(dependencies);
     const sameChat = await inspectCodexAutomations(pluginData, inputs(), dependencies);
+    await writeFile(
+      join(workspace, 'agent.yaml'),
+      (await readFile(join(workspace, 'agent.yaml'), 'utf8')) + '\n# unrelated edit\n',
+    );
+    assert.equal(
+      (await inspectCodexAutomations(pluginData, inputs(), dependencies)).digest,
+      sameChat.digest,
+    );
+    const owned = await readCodexAutomationSnapshot(pluginData, dependencies);
+    const assignment = owned.jobs.find((job) => job.id === 'github-issue-assignment')!;
+    await withRegistrationThread(
+      owned.agentStorage,
+      owned.scope,
+      () =>
+        prepareCodexAutomation(
+          pluginData,
+          sameChat.digest,
+          inputs(),
+          dependencies,
+          'github-issue-pickup',
+        ),
+      [automationThreadSelection(assignment, 'codex')!.key],
+    );
+    await cancelCodexAutomation(pluginData, sameChat.digest, dependencies);
     const sameChatReplacement = sameChat.actions.find(
       ({ manifestId }) => manifestId === 'github-issue-pickup',
     )!;
@@ -1018,6 +1049,33 @@ describe('agent/codex-automations', () => {
     await unrelatedDamagedLedger();
     const active = await inspectCodexPickupActivation(pluginData, dependencies);
     assert.equal(active.nativeId, first.nativeId);
+    {
+      using db = new DatabaseSync(join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite'));
+      const projection = await readCodexAutomationSnapshot(
+        pluginData,
+        dependencies,
+        'github-issue-pickup',
+      );
+      assert.deepEqual(
+        projection.ledger.records.map((row) => row.nativeId),
+        [active.nativeId],
+      );
+      await assert.rejects(
+        projection.writeLedger(projection.ledger),
+        /automation-ownership-invalid/,
+      );
+      await assert.rejects(projection.confirmOwner(), /automation-ownership-invalid/);
+      const update = db.prepare('UPDATE automation_registrations SET data=? WHERE native_job_id=?');
+      const sibling = db
+        .prepare(
+          'SELECT native_job_id, data FROM automation_registrations WHERE native_job_id != ?',
+        )
+        .get(active.nativeId)!;
+      assert.equal(update.run('broken', sibling.native_job_id!).changes, 1);
+      await assert.rejects(ownership(), /automation-ownership-invalid/);
+      assert.deepEqual(await inspectCodexPickupActivation(pluginData, dependencies), active);
+      update.run(sibling.data!, sibling.native_job_id!);
+    }
     await checkCodexActivationIsolation(
       codexHome,
       active.nativeId,
@@ -1090,7 +1148,16 @@ describe('agent/codex-automations', () => {
     assert.ok(resetBefore && resetBefore.definition.kind === 'heartbeat');
     conversations.get(resetBefore.definition.targetThreadId)!.archived = true;
     await rm(join(codexHome, 'automations', saved.id), { recursive: true });
-    const resetCreate = await replaceCoordinator(resetBefore, dependencies, 'github-issue-pickup');
+    const snapshot = await readCodexAutomationSnapshot(pluginData, dependencies);
+    const unrelated = snapshot.jobs.find(
+      (job) => job.id !== 'github-issue-pickup' && automationThreadSelection(job, 'codex'),
+    )!;
+    const resetCreate = await withRegistrationThread(
+      snapshot.agentStorage,
+      snapshot.scope,
+      () => replaceCoordinator(resetBefore, dependencies, 'github-issue-pickup'),
+      [automationThreadSelection(unrelated, 'codex')!.key],
+    );
     assert.ok(
       resetCreate.status === 'native-action' && resetCreate.request.tool === 'automation_update',
     );
@@ -1241,6 +1308,72 @@ describe('agent/codex-automations', () => {
       assert.equal(saved.length, 2);
       assert.equal(saved.find(({ id }) => id === 'peer-schedule')?.definition.status, 'PAUSED');
     });
+
+  it('should save a changed review cadence without replacing the assignment schedule', async () => {
+    const configure = (interval?: number) =>
+      writeFile(
+        join(workspace, 'agent.yaml'),
+        JSON.stringify({
+          'schema-version': 1,
+          agent: { id: 'fixture' },
+          github: {
+            username: 'receiver',
+            routing: ['owner/*'],
+            'issue-assignment': { model: 'openai/gpt-6-luna', effort: 'medium' },
+            'review-request': {
+              model: 'openai/gpt-6-luna',
+              effort: 'medium',
+              'interval-minutes': interval,
+            },
+          },
+        }),
+      );
+    const chats = new Map<string, AutomationThread>();
+    const { client } = intakeFixture();
+    const dependencies: CodexAutomationDependencies = {
+      ...deps(),
+      intake: { connect: async () => client },
+      threadAdapter: {
+        async lookup(id) {
+          return chats.get(id) ?? null;
+        },
+        async create(_record, save, _fresh, settings) {
+          const id = `notification-chat-${chats.size}`;
+          await save(id);
+          chats.set(id, { id, ...settings });
+          return id;
+        },
+        async rename(id, name) {
+          chats.get(id)!.name = name;
+        },
+      },
+    };
+    await configure();
+    await syncThreads(dependencies);
+    await syncOne(dependencies, 'notification-schedule-one');
+    await syncOne(dependencies, 'notification-schedule-two');
+    await configure(60);
+    const plan = await inspectCodexAutomations(pluginData, inputs(), dependencies);
+    assert.deepEqual(
+      plan.actions.map(({ manifestId }) => manifestId),
+      ['github-review-request'],
+    );
+    await syncOne(dependencies);
+    assert.equal(
+      (await inspectCodexAutomations(pluginData, inputs(), dependencies)).status,
+      'aligned',
+    );
+    const saved = await readCodexAutomations(codexHome);
+    assert.equal(saved.length, 2);
+    assert.equal(
+      saved.find(({ definition }) => definition.name === '📥 ISSUE ASSIGNMENTS')?.definition.rrule,
+      'FREQ=MINUTELY;INTERVAL=5',
+    );
+    assert.equal(
+      saved.find(({ definition }) => definition.name === '🔎 REVIEW REQUESTS')?.definition.rrule,
+      'FREQ=HOURLY;INTERVAL=1',
+    );
+  });
 
   it('should preserve intake on coordinator repair and retarget a reset only while paused', async () => {
     await writeFile(
@@ -1978,6 +2111,77 @@ describe('agent/codex-automations', () => {
     assert.equal(conversations.size, 1);
   });
 
+  it('should initialize a legacy review registration once using verified native activation or upgrade time', async () => {
+    await writeFile(
+      join(workspace, 'agent.yaml'),
+      JSON.stringify({
+        'schema-version': 1,
+        agent: { id: 'fixture' },
+        models: { default: { model: 'openai/gpt-6-astra', effort: 'high' } },
+        github: {
+          username: 'receiver',
+          runtimes: ['codex'],
+          routing: ['owner/*'],
+          'review-request': { allowed: [{ login: 'receiver', 'node-id': 'U_receiver' }] },
+        },
+      }),
+    );
+    let now = Date.parse('2026-12-01T12:00:00Z');
+    const dependencies = { ...deps(), now: () => now };
+    const selected = await readCodexAutomationSnapshot(pluginData, dependencies);
+    const job = selected.jobs.find((job) => job.id === 'github-review-request');
+    assert.ok(job?.payload.kind === 'prompt');
+    const nativeId = 'fixture-review';
+    const definition: NativeAutomation = {
+      ...codexAutomationDefinition({ ...job, payload: job.payload }, selected.scope, 'fixture'),
+      kind: 'heartbeat',
+      destination: 'thread',
+      targetThreadId: 'review-chat',
+      notificationPolicy: null,
+    };
+    await nativeWrite(definition, nativeId);
+    selected.ledger.records.push({ id: job.id, nativeId, removed: false, definition });
+    selected.ledger.binding = {
+      agentId: 'fixture',
+      workspace: selected.workspace,
+      codexHome: selected.codexHome,
+    };
+    await selected.writeLedger(selected.ledger);
+    const savedPath = join(codexHome, 'automations', nativeId, 'automation.toml');
+    const saved = parse(await readFile(savedPath, 'utf8'));
+    for (const unchanged of [false, true]) {
+      const original = await ownership();
+      delete original.ledger.records[0]!.reviewBaseline;
+      await original.writeLedger(original.ledger);
+      const created = now - 60000;
+      saved.created_at = created;
+      saved.updated_at = unchanged ? created : now - 2000;
+      await writeFile(savedPath, stringify(saved));
+      const cutoff = unchanged ? created : now;
+      const activation = await inspectCodexReviewActivation(pluginData, dependencies);
+      const stale = await inspectCodexReviewActivation(pluginData, dependencies);
+      using db = new DatabaseSync(join(storage.sqliteInstallation.agentRoot, 'fixture.sqlite'));
+      db.prepare(
+        "INSERT INTO automation_registrations(scope,id,position,data,is_removed) VALUES (?,'sibling',99,'broken',0)",
+      ).run(selected.scope);
+      assert.equal(await activation.baseline('receiver'), cutoff);
+      await assert.rejects(stale.baseline('receiver'), /automation-journal-busy/);
+      assert.equal(
+        db
+          .prepare("DELETE FROM automation_registrations WHERE id='sibling' AND data='broken'")
+          .run().changes,
+        1,
+      );
+      now += 1000;
+      const restarted = await inspectCodexReviewActivation(pluginData, dependencies);
+      assert.equal(await restarted.baseline('receiver'), cutoff);
+      assert.deepEqual((await ownership()).ledger.records[0]!.reviewBaseline, {
+        login: 'receiver',
+        at: cutoff,
+        source: unchanged ? 'activation' : 'upgrade',
+      });
+    }
+  });
   it('should list owned state through the planner and report native occurrence gaps without writes', async () => {
     const before = await readdir(pluginData);
     const initial = await listCodexAutomations(pluginData, inputs(), deps());
@@ -2368,10 +2572,41 @@ describe('agent/codex-automations', () => {
     );
   });
 
-  it('should cancel a failed native write only while its original saved state remains unchanged', async () => {
+  for (const change of ['chat lock', 'prompt edit']) {
+    it(`retires an absent schedule independently of another job's ${change}`, async () => {
+      await syncOne();
+      await rm(join(codexHome, 'automations', 'fixture-native', 'automation.toml'));
+      const other = job('    thread: {name: Other}\n').replace('id: review', 'id: other');
+      await manifest(other);
+      const selected = await readCodexAutomationSnapshot(pluginData, deps());
+      const retire = () =>
+        reconcileCodexAutomationRetirements(pluginData, {
+          ...deps(),
+          async readAutomations(home, options) {
+            if (change === 'prompt edit')
+              await manifest(other.replace('Review this workspace.', 'New prompt.'));
+            return readCodexAutomations(home, options);
+          },
+        });
+      if (change === 'chat lock')
+        await withRegistrationThread(selected.agentStorage, selected.scope, retire, [
+          automationThreadSelection(selected.jobs[0]!, 'codex')!.key,
+        ]);
+      else await retire();
+      assert.equal((await ownership()).ledger.records[0]?.retired?.reason, 'native-job-absent');
+    });
+  }
+
+  it('should cancel a failed native write under an unrelated binding lease', async () => {
     const plan = await inspect();
     await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
-    await cancelCodexAutomation(pluginData, plan.digest, deps());
+    const selected = await readCodexAutomationSnapshot(pluginData, deps());
+    await withRegistrationThread(
+      selected.agentStorage,
+      selected.scope,
+      () => cancelCodexAutomation(pluginData, plan.digest, deps()),
+      ['unrelated'],
+    );
     assert.equal((await inspect()).status, 'requires-native-app-sync');
   });
 
@@ -2553,6 +2788,36 @@ describe('agent/codex-automations', () => {
     assert.equal(next.actions[0]?.mode, 'update');
     assert.equal(next.actions[0]?.id, 'fixture-native');
     assert.match(next.actions[0]!.expected.prompt, /Changed prompt/u);
+  });
+
+  it('prepares a managed change across personal schedule and other runtime edits', async () => {
+    const personal = parseSavedAutomation(
+      await capture('project'),
+      'agent-system-196-paused-fixture',
+    ).definition;
+    await nativeWrite(personal, 'personal');
+    const plan = await inspect();
+    await nativeWrite({ ...personal, prompt: 'Personal edit' }, 'personal');
+    await manifest(job() + job('    runtimes: [openclaw]\n').replace('id: review', 'id: other'));
+    const prepared = await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
+    assert.equal(prepared.status, 'prepared');
+    assert.deepEqual((await ownership()).ledger.pending?.action, plan.actions[0]);
+  });
+
+  it('verifies an outstanding native receipt while a different declared chat is locked', async () => {
+    const plan = await inspect();
+    await prepareCodexAutomation(pluginData, plan.digest, inputs(), deps());
+    await nativeWrite(plan.actions[0]!.expected);
+    await manifest(job() + job('    thread: {name: Other}\n').replace('id: review', 'id: other'));
+    const selected = await readCodexAutomationSnapshot(pluginData, deps());
+    const other = selected.jobs.find(({ id }) => id === 'other')!;
+    const result = await withRegistrationThread(
+      selected.agentStorage,
+      selected.scope,
+      () => acknowledgeCodexAutomation(pluginData, plan.digest, undefined, deps()),
+      [automationThreadSelection(other, 'codex')!.key],
+    );
+    assert.equal(result.status, 'verified');
   });
 
   it('should recover successful writes despite unrelated edits and manifest comments', async () => {

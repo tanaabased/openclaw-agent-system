@@ -162,51 +162,25 @@ describe('agent/automation-models', () => {
   for (const runtime of ['codex', 'openclaw'] as const) {
     it(`should resolve built-in defaults and explicit settings without changing issue routing in ${runtime}`, () => {
       const cases = [
-        {
-          settings: {},
-          assignment: runtime === 'codex' ? 'openai/small' : 'openai/default',
-          pickup: 'openai/default',
-          assignmentEffort: runtime === 'codex' ? 'high' : 'medium',
-          pickupEffort: 'medium',
-        },
-        {
-          settings: { model: 'high' },
-          assignment: 'openai/large',
-          pickup: 'openai/large',
-          assignmentEffort: 'xhigh',
-          pickupEffort: 'xhigh',
-        },
+        { settings: {}, expected: models.low },
+        { settings: { model: 'default' }, expected: models.default },
+        { settings: { model: 'high' }, expected: models.high },
         {
           settings: { model: 'low', effort: 'minimal' },
-          assignment: 'openai/small',
-          pickup: 'openai/small',
-          assignmentEffort: 'minimal',
-          pickupEffort: 'minimal',
+          expected: { ...models.low, effort: 'minimal' },
         },
         {
           settings: { model: 'openai/explicit' },
-          assignment: 'openai/explicit',
-          pickup: 'openai/explicit',
-          assignmentEffort: 'medium',
-          pickupEffort: 'medium',
+          expected: { model: 'openai/explicit', effort: 'medium' },
         },
         {
           settings: { model: 'openai/explicit', effort: 'low' },
-          assignment: 'openai/explicit',
-          pickup: 'openai/explicit',
-          assignmentEffort: 'low',
-          pickupEffort: 'low',
+          expected: { model: 'openai/explicit', effort: 'low' },
         },
-        {
-          settings: { effort: 'low' },
-          assignment: runtime === 'codex' ? 'openai/small' : 'openai/default',
-          pickup: 'openai/default',
-          assignmentEffort: 'low',
-          pickupEffort: 'low',
-        },
+        { settings: { effort: 'low' }, expected: { ...models.low, effort: 'low' } },
       ];
-      for (const c of cases) {
-        const result = builtinManifest(c.settings);
+      for (const { settings, expected } of cases) {
+        const result = builtinManifest(settings);
         assert.equal(result.status, 'valid', JSON.stringify(result));
         if (result.status !== 'valid') return;
         const before = structuredClone(result.manifest);
@@ -214,18 +188,34 @@ describe('agent/automation-models', () => {
           runtime === 'codex'
             ? codexIntakeJobs(result.manifest)
             : openclawIntakeJobs(result.manifest);
-        const native = (model: string) => (runtime === 'codex' ? model.slice(7) : model);
-        assert.deepEqual(nativeJobs[0]!.overrides[runtime], {
-          model: native(c.assignment),
-          effort: c.assignmentEffort,
-        });
-        assert.deepEqual(nativeJobs[1]!.overrides[runtime], {
-          model: native(c.pickup),
-          effort: c.pickupEffort,
-        });
+        assert.equal(nativeJobs.length, 2);
+        for (const job of nativeJobs)
+          assert.deepEqual(job.overrides[runtime], {
+            model: runtime === 'codex' ? expected.model.slice(7) : expected.model,
+            effort: expected.effort,
+          });
         assert.deepEqual(result.manifest, before);
         assert.deepEqual(result.manifest.models, models);
       }
+    });
+    it(`should fall back to the default for all coordinators without a low profile in ${runtime}`, () => {
+      const result = builtinManifest({}, { default: models.default });
+      assert.equal(result.status, 'valid');
+      if (result.status !== 'valid') return;
+      result.manifest.github!.notifications!.reviewRequest = {
+        paused: false,
+        allowed: [{ login: 'other', nodeId: 'U_other' }],
+      };
+      const projected =
+        runtime === 'codex'
+          ? codexIntakeJobs(result.manifest)
+          : openclawIntakeJobs(result.manifest);
+      assert.equal(projected.length, 3);
+      for (const job of projected)
+        assert.deepEqual(job.overrides[runtime], {
+          model: runtime === 'codex' ? 'default' : 'openai/default',
+          effort: models.default.effort,
+        });
     });
     it(`should allow an explicit built-in selection without the unused low profile in ${runtime}`, () => {
       const parsed = builtinManifest(

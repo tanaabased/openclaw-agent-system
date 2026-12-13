@@ -68,6 +68,44 @@ describe('agent/openclaw-intake-report', () => {
     assert.deepEqual(repeated.delivered, []);
     assert.doesNotMatch(repeated.response, /Feedback delivered to chat/);
   });
+  it('keeps retained closure debug-only without hiding actionable feedback failures', () => {
+    const journal = state();
+    const closed = {
+      id: 'closed',
+      threadId: 'chat',
+      sessionCreation: { verified: true },
+      intakeReportedAt: 1,
+      feedback: { code: 'dispatch-issue-closed', baseline: {}, events: [] },
+    } as unknown as OpenClawDispatchState['records'][number];
+    journal.records.push(closed);
+    const report = (debug = false) =>
+      openclawIntakeReport({
+        state: journal,
+        slots: 2,
+        observation: { status: 'ready', changed: false },
+        debug,
+      });
+    const quiet = report();
+    assert.equal(quiet.changed, false);
+    assert.deepEqual(quiet.problems, []);
+    assert.doesNotMatch(quiet.response, /⚠️|dispatch-issue-closed|latency|reopened/i);
+    const debug = report(true);
+    assert.equal(debug.changed, true);
+    assert.match(debug.response, /reopened and still assigned/i);
+    assert.doesNotMatch(debug.response, /⚠️|latency/);
+    journal.intakeReport = { ...debug, runId: 'debug' };
+    assert.equal(report(true).changed, false);
+    journal.records.push({
+      ...closed,
+      id: 'other',
+      feedback: { ...closed.feedback!, code: 'feedback-source-identity-changed' },
+    });
+    const mixed = report();
+    assert.match(mixed.response, /⚠️/);
+    assert.match(mixed.response, /feedback-source-identity-changed/);
+    assert.doesNotMatch(mixed.response, /dispatch-issue-closed|latency/);
+  });
+
   it('should count dormant owners separately without warning or starting them', () => {
     const journal = state();
     const record = {
@@ -233,13 +271,13 @@ describe('agent/openclaw-intake-report', () => {
     assert.equal(prepare().changed, false);
     const blocked = prepare('intake-automation-update-required');
     assert.equal(blocked.changed, true);
-    assert.match(blocked.response, /> ## ✨ UPDATE REQUIRED/);
+    assert.match(blocked.response, /> ## ❌ SCAN BLOCKED/);
     assert.match(blocked.response, /New intake is paused/);
     assert.match(blocked.response, /Existing chats and work are retained/);
     assert.match(blocked.response, /Agent System Install/);
     assert.match(blocked.response, /`intake-automation-update-required`/);
     const initial = prepare('intake-activation-required');
-    assert.match(initial.response, /> ## ⚠️ SET UP INTAKE AUTOMATION/);
+    assert.match(initial.response, /> ## ❌ SCAN BLOCKED/);
     assert.doesNotMatch(initial.response, /update available/);
     assert.doesNotMatch(blocked.response, /Pending:\*\* 0/);
     journal.intakeReport = { ...blocked, runId: 'one' };

@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 
 import codexDelegatedInput from '../../codex-delegated-input.ts';
+import codexScheduledInput from './codex-scheduled-input.ts';
 import codexDirectInput from '../../codex-direct-input.ts';
 import codexToolOutputText from '../../codex-tool-output-text.ts';
 import dispatchHistory, { dispatchHistoryPages } from './codex-dispatch-history.ts';
@@ -152,7 +153,7 @@ export function codexDispatchNative(request: CodexThreadRequest) {
       expected?: Parameters<typeof unsubmittedCreation>[5],
     ) => unsubmittedCreation(request, threadId, prepared, currentTurnId, 'create_thread', expected),
     operatorInput: (threadId: string) => codexDirectInput(request, threadId),
-    async occurrence(threadId: string) {
+    async occurrence(threadId: string, scanJob?: string | ((turnId: string) => Promise<string>)) {
       const result = await request('thread/turns/list', {
         threadId,
         itemsView: 'notLoaded',
@@ -162,6 +163,16 @@ export function codexDispatchNative(request: CodexThreadRequest) {
       const turn = Array.isArray(result.data) && result.data[0];
       if (!nativeObject(turn) || typeof turn.id !== 'string')
         throw new Error('dispatch-native-turn-unavailable');
+      const started =
+        typeof turn.startedAt === 'number' ? new Date(turn.startedAt * 1000) : undefined;
+      const currentTimeIso =
+        started && Number.isFinite(started.valueOf()) ? started.toISOString() : undefined;
+      if (scanJob && currentTimeIso)
+        return {
+          id: turn.id,
+          currentTimeIso,
+          automationId: typeof scanJob === 'string' ? scanJob : await scanJob(turn.id),
+        };
       const items = await request('thread/items/list', {
         threadId,
         turnId: turn.id,
@@ -172,15 +183,16 @@ export function codexDispatchNative(request: CodexThreadRequest) {
       const item = nativeObject(entry) && entry.turnId === turn.id && entry.item;
       const content = nativeObject(item) && item.type === 'userMessage' && item.content;
       const part = Array.isArray(content) && content[0];
-      const text =
+      let text =
         nativeObject(item) &&
         item.type === 'functionCallOutput' &&
-        item.namespace === 'codex_app' &&
-        item.name === 'automation_update'
+        ((item.namespace === 'codex_app' && item.name === 'automation_update') ||
+          (item.namespace === 'agent' && item.name === 'automation_run'))
           ? codexToolOutputText(item.output)
           : nativeObject(part) && part.type === 'text'
             ? part.text
             : undefined;
+      if (!text && currentTimeIso) text = await codexScheduledInput(request, threadId, turn.id);
       const match =
         typeof text === 'string'
           ? /^<heartbeat>\s*<automation_id>([^<]+)<\/automation_id>\s*<current_time_iso>([^<]+)<\/current_time_iso>/u.exec(
@@ -189,7 +201,7 @@ export function codexDispatchNative(request: CodexThreadRequest) {
           : null;
       if (!match || !Number.isFinite(Date.parse(match[2]!)))
         throw new Error('dispatch-native-occurrence-unavailable');
-      return { id: turn.id, automationId: match[1]!, currentTimeIso: match[2]! };
+      return { id: turn.id, automationId: match[1]!, currentTimeIso: currentTimeIso ?? match[2]! };
     },
     assessmentSkill: (cwd: string, id: string) => codexAssessmentSkill(request, cwd, id),
     async rename(threadId: string, title: string) {

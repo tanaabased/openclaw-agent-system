@@ -40,9 +40,10 @@ export default async function resolveOpenClawCommandWorktree(
     location.scope,
     sqliteDispatchPersistence(storage, location.scope),
   );
-  const owners = (await journal.read()).records.filter(
-    (record) => record.threadId === sessionKey || record.request?.key === sessionKey,
-  );
+  const { records: owners } = await journal.readOwnerSnapshot({
+    threadId: sessionKey,
+    alternate: 'requestKey',
+  });
   const [record] = owners;
   if (
     owners.length !== 1 ||

@@ -45,7 +45,7 @@ import connectCodexFeedback from '../feedback/codex-feedback-client.ts';
 import connectCodexGitHubAccount from '../../codex-github-client.ts';
 import codexHostAccess from '../../codex-host-access.ts';
 import codexIssueBranch from '../dispatch/codex-issue-branch.ts';
-import codexIssueNotice from '../../codex-issue-notice.ts';
+import workflowNotice from '../../workflow-notice.ts';
 import { connectCodexThreads, type CodexThreadRequest } from '../../codex-thread-client.ts';
 import deliveryAnnouncement, {
   announcementPrecedesDelivery,
@@ -55,6 +55,8 @@ import deliveryAnnouncement, {
 } from './delivery-announcement.ts';
 import {
   assertDeliveryBinding,
+  checkpointDeliverySuccessor,
+  prepareDeliverySuccessor,
   selectDeliveryDestination,
   deliveryContentUpdate,
 } from './delivery-preparation.ts';
@@ -126,7 +128,7 @@ export class CodexDeliveryFailure extends Error {
   constructor(
     error: unknown,
     readonly code: string,
-    readonly notices: Array<ReturnType<typeof codexIssueNotice>>,
+    readonly notices: Array<ReturnType<typeof workflowNotice>>,
     readonly pullRequest?: IssueDeliveryState['pullRequest'],
   ) {
     super(error instanceof Error ? error.message : code, { cause: error });
@@ -231,7 +233,6 @@ async function runCodexDeliveryScoped(
   const native = deps.native ?? codexDispatchNative(connection!.request);
   const commitOptions = {
     ...codexCommit(current.policy?.policy.maxConcurrentItems, input.id, 'delivery'),
-    operation: 'delivery-checkpoint' as const,
   };
   try {
     return await store.transaction(async (state, checkpoint, signal) => {
@@ -269,7 +270,7 @@ async function runCodexDeliveryScoped(
       if (!intake) throw new Error('delivery-admission-missing');
       const adoptedPullRequest = managedPullRequest(intake);
       const repository = `${intake.repository.owner.login}/${intake.repository.name}`;
-      const previous = record.delivery;
+      let previous = record.delivery;
       if (input.action === 'link') {
         if (deps.schedule) throw new Error('delivery-link-operator-required');
         const unchanged = isCurrentTaskPullRequest(record, intake, input.pullRequest);
@@ -441,7 +442,7 @@ async function runCodexDeliveryScoped(
                 (current.manifest.debug && record.delivery?.reconciled)),
           )
           .map((code) => ({
-            ...codexIssueNotice({ event: 'failure', changed: true, code }),
+            ...workflowNotice({ event: 'failure', changed: true, code }),
             code,
           }));
       const url = (number: number) => `https://github.com/${repository}/pull/${number}`;
@@ -604,16 +605,21 @@ async function runCodexDeliveryScoped(
         await deps.authorizeSchedule?.();
         if (!feedbackEvent) return;
         const live = await selectCodexTaskContext(pluginData, deps);
+        const provider = await (deps.feedbackConnect ?? connectCodexFeedback)(
+          current.workspace,
+          signal,
+        );
         await authorizeCodexFeedback({
           conversation: true,
           current: live,
           record,
           event: feedbackEvent,
           intake,
-          provider: await (deps.feedbackConnect ?? connectCodexFeedback)(current.workspace, signal),
+          provider,
         });
+        return provider;
       };
-      await authorizePublication();
+      const initialFeedback = await authorizePublication();
       if (deps.schedule) {
         if (deps.schedule.current.workflow !== 'issue-assignment')
           throw new Error('delivery-schedule-binding-mismatch');
@@ -636,10 +642,11 @@ async function runCodexDeliveryScoped(
           };
         else throw new WorkflowPolicyHeld('implementation-disabled');
       }
-      const connected = await (deps.connect ?? connectCodexGitHubAccount)(
-        current.workspace,
-        signal,
-      );
+      // Share only the initial read phase. Subsequent writes still verify the live host account.
+      const connected =
+        initialFeedback && !deps.connect && !deps.feedbackConnect
+          ? initialFeedback
+          : await (deps.connect ?? connectCodexGitHubAccount)(current.workspace, signal);
       const checked = await revalidateDispatchAssignment(
         current,
         intake,
@@ -707,15 +714,42 @@ async function runCodexDeliveryScoped(
           url: url(publication.expectedPullRequest.pullRequestNumber),
         };
       }
-      const adopted = previous?.adopted ?? record.adoptedPullRequest;
+      await verifyDispatchWorktree(record.project, found.cwd, repository, git, 'handoff');
+      const checkedOutBranch = (await git(found.cwd, ['branch', '--show-current'], signal)).trim();
+      const successor =
+        !adoptedPullRequest &&
+        (await prepareDeliverySuccessor({
+          record,
+          branch: checkedOutBranch,
+          operation: input.action,
+          issue: {
+            owner: intake.repository.owner.login,
+            name: intake.repository.name,
+            number: intake.issue.number,
+          },
+          binding: {
+            repositoryId: intake.repository.nodeId,
+            issueId: intake.issue.nodeId,
+            threadId: record.threadId,
+            worktree: record.worktree,
+            authorId: previous?.adopted?.authorId ?? connected.account.identity.nodeId,
+          },
+          authorizeOperator: async () => {
+            if (feedbackEvent || input.eventId || deps.schedule || !native.operatorInput)
+              throw new Error('delivery-successor-operator-required');
+            await native.operatorInput(caller!);
+          },
+          provider: new IssueDeliveryProvider(connected.account, deps.delay),
+          signal,
+        }));
+      const adopted = successor ? undefined : (previous?.adopted ?? record.adoptedPullRequest);
+      if (successor) previous = undefined;
       const { base, retainedBase } = selectDeliveryDestination({
         requestedBase: input.base,
         repositoryDefault: checked.repo.defaultBranch,
         selectedBase: adoptedPullRequest?.baseRef ?? adopted?.base,
         previous,
       });
-      await verifyDispatchWorktree(record.project, found.cwd, repository, git, 'handoff');
-      const checkedOutBranch = (await git(found.cwd, ['branch', '--show-current'], signal)).trim();
       let branch = checkedOutBranch;
       if (!branch || branch === base || (!retainedBase && branch === checked.repo.defaultBranch))
         throw new Error('delivery-branch-required');
@@ -728,6 +762,7 @@ async function runCodexDeliveryScoped(
         git,
         signal,
         save,
+        ...(successor ? { successorOf: successor } : {}),
       });
       if (previous?.localBranch && branch !== previous.localBranch)
         throw new Error('codex-branch-owner-mismatch');
@@ -798,7 +833,13 @@ async function runCodexDeliveryScoped(
             })
           : undefined;
       const delivery: IssueDeliveryState = {
-        id: previous?.id ?? automationHash({ admission: intake.id, threadId: record.threadId }),
+        id:
+          previous?.id ??
+          automationHash({
+            admission: intake.id,
+            threadId: record.threadId,
+            ...(successor ? { branch } : {}),
+          }),
         binding,
         title: input.title ?? previous?.title ?? existingContent?.title,
         body: input.body ?? previous?.body ?? existingContent?.body,
@@ -867,6 +908,10 @@ async function runCodexDeliveryScoped(
         };
       if (input.action === 'publish') {
         await authorizePublication();
+        if (successor) {
+          checkpointDeliverySuccessor(record, successor);
+          delete record.adoptedPullRequest;
+        }
         record.issueBranch = { attemptId: record.id, name: checkedOutBranch, phase: 'ready' };
         record.delivery = delivery;
         await save();
@@ -891,6 +936,11 @@ async function runCodexDeliveryScoped(
                 ? []
                 : (recipients ?? (intake.assignment ? undefined : [])),
             expectedPullRequest: delivery.pullRequest,
+            requireNewPullRequest: Boolean(
+              (successor || record.deliveryHistory?.length) &&
+              !delivery.creationAttempted &&
+              !delivery.pullRequest,
+            ),
             adopted,
             headSha: head,
             repositoryNodeId: intake.repository.nodeId,
@@ -935,7 +985,9 @@ async function runCodexDeliveryScoped(
                 signal,
               );
             },
-            authorize: authorizePublication,
+            authorize: async () => {
+              await authorizePublication();
+            },
             save,
           });
           return {
@@ -959,7 +1011,7 @@ async function runCodexDeliveryScoped(
           if (codexHostAccess(error)) throw error;
           const evidence = workflowFailure(error, 'delivery-provider-failed');
           const { code } = evidence;
-          const notice = codexIssueNotice({
+          const notice = workflowNotice({
             event: 'failure',
             changed: true,
             ...evidence,

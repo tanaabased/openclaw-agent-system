@@ -71,7 +71,7 @@ describe('bin/gh', () => {
     await mkdir(hostBin);
     await writeFile(
       join(hostBin, 'openclaw'),
-      "#!/usr/bin/env node\nconst { text } = require('node:stream/consumers');\ntext(process.stdin).then((input) => process.stdout.write(input));\n",
+      "#!/usr/bin/env node\nimport('node:stream/consumers').then(({ text }) => text(process.stdin)).then((input) => process.stdout.write(input));\n",
     );
     await chmod(join(hostBin, 'openclaw'), 0o755);
 

@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import type DispatchStore from '../dispatch/dispatch-state.ts';
+import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
 import type { RetirementEffect } from './retirement-effects.ts';
 import type { FeedbackProvider } from '../feedback/feedback-provider.ts';
 import type IssueDeliveryProvider from '../../../channels/github/publication/issue-delivery.ts';
@@ -6,7 +9,7 @@ import GitHubNotificationCommentPublisher, {
   type GitHubNotificationCommentPublicationInput,
 } from '../../../channels/github/publication/comment-publisher.ts';
 import redactFeedback from '../feedback/feedback-redaction.ts';
-import workflowFailure from '../workflow-failure.ts';
+import workflowFailure, { workflowFailureStep } from '../workflow-failure.ts';
 import reviewPublisher from '../../../channels/github/publication/review-publisher.ts';
 
 /** recovery has no write route: absent or changed evidence retains only the original receipt. */
@@ -83,5 +86,54 @@ export default async function reconcileRetirementEffects(input: {
       effect.code = workflowFailure(error, 'retirement-effect-observation-unavailable').code;
     }
     await input.save();
+  }
+}
+
+export async function reconcileStoredRetirementEffects<R extends SharedDispatchRecord>(
+  store: DispatchStore<R>,
+  providers: Omit<Parameters<typeof reconcileRetirementEffects>[0], 'effects' | 'save'>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const snapshot = await store.readHeader();
+  return reconcileRetirementSnapshot(
+    store,
+    snapshot.resetGeneration,
+    snapshot.retirementEffects ?? [],
+    providers,
+    signal,
+  );
+}
+
+export async function reconcileRetirementSnapshot<R extends SharedDispatchRecord>(
+  store: DispatchStore<R>,
+  generation: string | undefined,
+  receipts: RetirementEffect[],
+  providers: Omit<Parameters<typeof reconcileRetirementEffects>[0], 'effects' | 'save'>,
+  signal: AbortSignal,
+) {
+  for (const receipt of receipts) {
+    if (receipt.kind === 'review' && !providers.review) continue;
+    signal.throwIfAborted();
+    const effects = [structuredClone(receipt)];
+    await reconcileRetirementEffects({
+      ...providers,
+      effects,
+      save: () =>
+        workflowFailureStep('retirement-effect-checkpoint', () =>
+          store.checkpointHeader(
+            generation,
+            (state) => {
+              const pending = state.retirementEffects;
+              const index = pending?.findIndex((entry) => entry.id === receipt.id) ?? -1;
+              if (!pending || index < 0 || !isDeepStrictEqual(pending[index], receipt)) return;
+              if (effects.length) pending[index] = effects[0]!;
+              else pending.splice(index, 1);
+              if (!pending.length) delete state.retirementEffects;
+            },
+            signal,
+          ),
+        ),
+    });
   }
 }

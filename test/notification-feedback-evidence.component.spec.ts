@@ -89,6 +89,7 @@ for (const [scenario, itemType] of [
         `<!-- agent-system-github-publication:status-update:${'b'.repeat(32)} -->`,
       );
       const inline = scenario === 'openclaw-pr-journey';
+      const findingUrl = 'https://github.com/owner/repo/pull/3#discussion_r42';
       const providerSource = {
         ...(inline ? { id: 31 } : {}),
         node_id: 'source',
@@ -138,6 +139,7 @@ for (const [scenario, itemType] of [
             feedback: { eventId: 'event' },
             privateText: 'Private explanation.',
             publicText: 'Public answer.',
+            ...(inline ? { target: JSON.stringify({ url: findingUrl }) } : {}),
             receipt: { nodeId: 'reply' },
           },
         ]);
@@ -149,7 +151,7 @@ for (const [scenario, itemType] of [
             body: summaryBody,
           })),
           {
-            ...(inline ? { id: 42, pull_request_review_id: 31 } : {}),
+            ...(inline ? { id: 42, pull_request_review_id: 31, html_url: findingUrl } : {}),
             node_id: 'source',
             user: { login: 'emoriwan' },
             body: 'Question',

@@ -96,6 +96,13 @@ export async function selectCodexTurnTask(
       }
     | undefined;
   for (const event of record.feedback?.events ?? []) {
+    if (event.mismatchAcknowledgment) {
+      if (event.mismatchAcknowledgment.turnId === turnId) {
+        unresolvedFeedback = currentFeedbackUnresolved = true;
+        feedbackLimitation = { code: 'continuation-send-mismatch' };
+      }
+      continue;
+    }
     if (
       !event.attempt ||
       event.attempt.request.threadId !== turn.threadId ||
@@ -108,7 +115,10 @@ export async function selectCodexTurnTask(
         event.attempt,
       );
       if (receipt.status === 'verified' && receipt.turnId === turnId) {
-        feedback.push(event);
+        if (event.code === 'feedback-source-inactive') {
+          unresolvedFeedback = currentFeedbackUnresolved = true;
+          feedbackLimitation = { code: event.code };
+        } else feedback.push(event);
       } else if (receipt.status !== 'verified') {
         if ('turnId' in receipt && receipt.turnId && receipt.turnId !== turnId) continue;
         unresolvedFeedback = true;
@@ -148,7 +158,7 @@ export async function selectCodexTurnTask(
     feedbackContextRequest: source && { action: 'context', id: record.id, eventId: source.id },
     ...(feedbackLimitation ? { feedbackLimitation } : {}),
     worktree:
-      record.reviewAdmission && record.request?.target?.type === 'projectless'
+      record.reviewAdmission && !record.project && !record.worktree
         ? undefined
         : (record.worktree ?? native.cwd),
     nativeCwd: native.cwd,
@@ -167,7 +177,7 @@ async function readScopedTaskOwner(pluginData: string, turn: Turn) {
     { resolvePolicy: false, inspectionOnly: true },
   );
   const journal = current.journal;
-  const records = (await journal.read()).records;
+  const { records } = await journal.readOwnerSnapshot({ threadId: turn.threadId, pending: true });
   if (
     !records.some(
       (record) => record.threadId === turn.threadId || (!record.threadId && record.request),
@@ -189,7 +199,7 @@ async function readScopedTaskOwner(pluginData: string, turn: Turn) {
         manifest: current.manifest,
         workspace: current.workspace,
         codexHome: current.codexHome,
-        admission: taskAdmission(record, (await current.store.read())?.records ?? []),
+        admission: taskAdmission(record, await current.store.admissions([record])),
         git: { protocol: resolveGitProtocol(current.manifest) },
       }
     );

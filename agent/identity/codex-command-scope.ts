@@ -1,5 +1,5 @@
-import { lstat, realpath } from 'node:fs/promises';
-import { dirname, join, relative, sep } from 'node:path';
+import { realpath } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
 
 import AgentSystemToolError from '../../api/error.ts';
 import { discoverManifestFromDirectory } from '../../manifest/discover.ts';
@@ -23,7 +23,7 @@ function uncertain(): never {
   );
 }
 
-/** Classify a pinned profile's real cwd before loading any tool environment. */
+/** Find the verified workspace or worktree root for a local file transfer. */
 export async function codexCommandScope(
   pluginData: string,
   selected: Awaited<ReturnType<typeof codexBindingSnapshot>>,
@@ -32,7 +32,6 @@ export async function codexCommandScope(
   const cwd = await realpath(directory);
   const workspace = selected.workspaceDir;
   const configuration = selected.manifest.manifest.git?.worktrees;
-  const discovered = await discoverManifestFromDirectory(cwd);
   if (configuration) {
     const { worktreeRoot } = resolveGitWorktreeLayout(workspace, configuration);
     if (isPathContained(worktreeRoot, cwd)) {
@@ -44,6 +43,7 @@ export async function codexCommandScope(
     }
   }
   if (isPathContained(workspace, cwd)) {
+    const discovered = await discoverManifestFromDirectory(cwd);
     if (discovered.workspaceDir !== workspace || discovered.selected?.status !== 'readable')
       return uncertain();
     return { cwd, root: workspace };
@@ -87,17 +87,6 @@ export async function codexCommandScope(
     if ((await registeredWorktreeRepository(owner.worktree)) !== owner.project.commonDir)
       return uncertain();
     return { cwd, root: owner.worktree };
-  }
-  if (discovered.selected || isPathContained(profile, cwd)) return uncertain();
-  let root = cwd;
-  for (;;) {
-    const marker = await lstat(join(root, '.git')).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return undefined;
-    });
-    if (marker && !marker.isDirectory()) return uncertain();
-    if (root === dirname(root)) break;
-    root = dirname(root);
   }
   return { cwd, root: undefined };
 }

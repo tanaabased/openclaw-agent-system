@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
 
 import signalProcessTree from '../utils/signal-process-tree.ts';
 import type {
@@ -109,45 +110,99 @@ const runCodexSetupProcess: SetupProcessRunner = async (argv, options) =>
     let settled = false;
     let forceTimer: NodeJS.Timeout | undefined;
 
+    const foreground = options.inheritStdio !== undefined;
+    const outputAbort = new AbortController();
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd: options.cwd,
-      detached: options.killProcessTree,
+      detached: options.killProcessTree && !foreground,
       env: { ...options.baseEnv, ...options.env },
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: foreground
+        ? [options.inheritStdio === 'all' ? 'inherit' : 'pipe', 'inherit', 'inherit']
+        : ['pipe', 'pipe', 'pipe'],
     });
+
+    const failInput = (error: Error) => {
+      inputError = error;
+      stop('signal');
+    };
+    let inputError: Error | undefined;
+    const detachInput = () => {
+      if (child.stdin) options.stdinStream?.unpipe(child.stdin);
+      options.stdinStream?.removeListener('error', failInput);
+    };
+    child.once('exit', detachInput);
+    child.stdin?.once('close', detachInput);
 
     const stop = (reason: 'signal' | 'timeout') => {
       // Descendants can keep inherited pipes open after the direct child exits.
       if (settled || termination !== 'exit') return;
       termination = reason;
+      detachInput();
+      child.stdin?.destroy();
+      outputAbort.abort();
       signalProcessTree(child, 'SIGTERM');
       forceTimer = setTimeout(() => signalProcessTree(child, 'SIGKILL'), options.killGraceMs);
       forceTimer.unref();
     };
     const timeout = setTimeout(() => stop('timeout'), options.timeoutMs);
     timeout.unref();
-    const abort = () => stop('signal');
+    const abort = () => {
+      // the terminal sends its interrupt to the foreground child as well.
+      if (foreground && options.signal?.reason === 'SIGINT' && process.stdin.isTTY) return;
+      stop('signal');
+    };
     options.signal?.addEventListener('abort', abort, { once: true });
 
-    child.stdout.on('data', (chunk: Buffer) => capture(stdout, chunk, options, chunks));
-    child.stderr.on('data', (chunk: Buffer) => capture(stderr, chunk, options, chunks));
-    child.stdin.on('error', () => undefined);
+    let outputError: unknown;
+    async function consume(source: Readable, stream: 'stdout' | 'stderr', state: CaptureState) {
+      try {
+        for await (const chunk of source) {
+          capture(state, chunk, options, chunks);
+          if (outputAbort.signal.aborted) break;
+          if (options.writeOutput) {
+            const { promise, resolve } = Promise.withResolvers<void>();
+            const cancel = () => resolve();
+            outputAbort.signal.addEventListener('abort', cancel, { once: true });
+            try {
+              await Promise.race([options.writeOutput(stream, chunk), promise]);
+            } finally {
+              outputAbort.signal.removeEventListener('abort', cancel);
+            }
+            if (outputAbort.signal.aborted) break;
+          }
+        }
+      } catch (error) {
+        outputError = error;
+        stop('signal');
+      }
+    }
+    const outputDone = Promise.all([
+      child.stdout && consume(child.stdout, 'stdout', stdout),
+      child.stderr && consume(child.stderr, 'stderr', stderr),
+    ]);
+    child.stdin?.on('error', () => undefined);
     child.on('error', (error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       if (forceTimer) clearTimeout(forceTimer);
       options.signal?.removeEventListener('abort', abort);
+      detachInput();
       reject(error);
     });
-    child.on('close', (code, signal) => {
+    child.on('close', async (code, signal) => {
+      await outputDone;
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       if (forceTimer) clearTimeout(forceTimer);
       options.signal?.removeEventListener('abort', abort);
+      if (inputError || outputError) {
+        reject(inputError ?? outputError);
+        return;
+      }
       resolve({
-        code: termination === 'exit' ? code : null,
+        code: termination === 'exit' || (foreground && termination === 'signal') ? code : null,
         killed: termination !== 'exit',
         signal,
         stdout: decode(stdout, chunks, options.outputCapture),
@@ -158,8 +213,11 @@ const runCodexSetupProcess: SetupProcessRunner = async (argv, options) =>
       });
     });
 
-    child.stdin.end(options.input);
     if (options.signal?.aborted) abort();
+    else if (child.stdin && options.stdinStream && !foreground) {
+      options.stdinStream.once('error', failInput);
+      options.stdinStream.pipe(child.stdin);
+    } else child.stdin?.end(options.input);
   });
 
 export default runCodexSetupProcess;

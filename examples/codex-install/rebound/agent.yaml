@@ -7,6 +7,7 @@ environment:
   required: [VIBES]
   set: { UNSELECTED: other }
 tools:
+  probe-stdio: { executable: node, environment: [] }
   probe-cwd: { executable: /bin/pwd, environment: [] }
   check-value: { executable: ./value-check, environment: [VIBES] }
 setup-agent:

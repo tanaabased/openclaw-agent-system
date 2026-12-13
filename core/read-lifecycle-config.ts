@@ -1,13 +1,16 @@
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
-import { readConfigFileSnapshotForWrite } from 'openclaw/plugin-sdk/config-mutation';
+import type { readConfigFileSnapshotForWrite } from 'openclaw/plugin-sdk/config-mutation';
 
 import { AgentSystemLifecycleError } from './lifecycle-registry.ts';
 
 /** inspect saved desired state without publishing it as the active runtime configuration. */
 export default async function readLifecycleConfig(
-  readSnapshot: typeof readConfigFileSnapshotForWrite = readConfigFileSnapshotForWrite,
+  readSnapshot?: typeof readConfigFileSnapshotForWrite,
 ): Promise<OpenClawConfig> {
-  const { snapshot } = await readSnapshot({ observe: false });
+  const read =
+    readSnapshot ??
+    (await import('openclaw/plugin-sdk/config-mutation')).readConfigFileSnapshotForWrite;
+  const { snapshot } = await read({ observe: false });
   if (!snapshot.valid) {
     throw new AgentSystemLifecycleError(
       'config',

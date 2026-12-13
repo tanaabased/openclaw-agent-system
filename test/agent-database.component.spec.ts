@@ -3,7 +3,11 @@ import NotificationResetStore, {
 } from '../agent/notification-reset-state.ts';
 import { claimValue } from '../agent/storage/recovery-rows.ts';
 import { automationHash } from '../agent/automation-hash.ts';
-import { dispatchStateRow, dispatchStateValue } from '../agent/storage/journal-rows.ts';
+import {
+  dispatchRecordValue,
+  dispatchStateRow,
+  dispatchStateValue,
+} from '../agent/storage/journal-rows.ts';
 import assert from 'node:assert/strict';
 import AutomationThreads from '../agent/automations/automation-threads.ts';
 import { cp, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -37,6 +41,22 @@ function bind(root: string, agentId: string, schemas = schemaRoot) {
       schemaRoot: schemas,
     },
     agentId,
+  );
+}
+
+// Seed old databases from their SQL, without running current row readers against old columns.
+async function seedPrior(root: string, schemas: string, chain: string) {
+  const [directory, filename] =
+    chain === 'migrations'
+      ? (['agents', 'receiver.sqlite'] as const)
+      : (['instance', 'agent-system.sqlite'] as const);
+  await mkdir(join(root, directory), { mode: 0o700 });
+  const path = join(root, directory, filename);
+  await writeFile(path, '', { mode: 0o600 });
+  using client = new DatabaseSync(path);
+  migrateSync(
+    readMigrationFiles({ migrationsFolder: join(schemas, chain) }),
+    drizzle({ client })._.session,
   );
 }
 
@@ -208,6 +228,65 @@ describe('agent database', () => {
     }
   });
 
+  it('should carry an unresolved removal across the checkout custody upgrade', async () => {
+    const prior = join(root, 'prior');
+    const baselineName = '20261130174450_sqlite_v1';
+    await cp(
+      join(schemaRoot, 'migrations', baselineName),
+      join(prior, 'migrations', baselineName),
+      { recursive: true },
+    );
+    await seedPrior(root, prior, 'migrations');
+    const scope = 'issue-scope';
+    const path = '/fixture/checkout';
+    const id = 'a'.repeat(64);
+    const record = { id, worktree: path, retirement: { worktreeRemovalAttemptedAt: 37 } };
+    using db = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    db.prepare('INSERT INTO dispatch_state(scope,data) VALUES (?,?)').run(
+      scope,
+      JSON.stringify({ scope, version: 4 }),
+    );
+    db.prepare('INSERT INTO dispatch_records(scope,id,data) VALUES (?,?,?)').run(
+      scope,
+      id,
+      JSON.stringify(record),
+    );
+    const { agent, installation } = bind(root, 'receiver');
+    await installation.install();
+    await agent.install();
+    const row = db
+      .prepare(
+        'SELECT owner_key AS owner, operation_kind AS kind FROM checkout_claims WHERE checkout_path=?',
+      )
+      .get(path);
+    assert.equal(row?.owner, JSON.stringify([scope, id, 37]));
+    assert.equal(row?.kind, 'remove');
+    await assert.rejects(
+      agent.claimCheckoutPreparation(path, 'contender'),
+      /worktree-custody-pending/,
+    );
+    assert.equal((await agent.install()).status, 'unchanged');
+    assert.deepEqual(
+      db
+        .prepare(
+          'SELECT owner_key AS owner, operation_kind AS kind FROM checkout_claims WHERE checkout_path=?',
+        )
+        .get(path),
+      row,
+    );
+    assert.equal((await agent.inspect()).status, 'healthy');
+
+    // A second agent on the same installation must honor the upgraded claim too.
+    const peer = bind(root, 'peer');
+    await peer.installation.install();
+    await peer.agent.install();
+    await peer.agent.claimCheckoutPreparation(join(root, 'elsewhere'), 'unrelated');
+    await assert.rejects(
+      peer.agent.claimCheckoutPreparation(path, 'contender'),
+      /worktree-custody-pending/,
+    );
+  });
+
   it('should block inspection and install for unknown migrations and checksum mismatches', async () => {
     for (const [owner, chain, filename] of [
       ['agent', 'migrations', 'agents/receiver.sqlite'],
@@ -217,7 +296,7 @@ describe('agent database', () => {
       const [first] = (await readdir(join(schemaRoot, chain))).sort();
       await cp(join(schemaRoot, chain, first!), join(prior, chain, first!), { recursive: true });
       const installed = bind(root, 'receiver', prior)[owner];
-      await installed.install();
+      await seedPrior(root, prior, chain);
       const db = new DatabaseSync(join(root, filename));
       try {
         for (const [name, hash, diagnostic] of [
@@ -253,6 +332,7 @@ describe('agent database', () => {
     const record = { path: '/bin/original', sha256: 'a'.repeat(64) };
     assert.equal(await installation.readCodexLauncher(), undefined);
     await installation.saveCodexLauncher(record);
+    assert.deepEqual(await installation.readCodexLauncher(), record);
     await installation.install();
     assert.deepEqual(await installation.readCodexLauncher(), record);
 
@@ -264,7 +344,51 @@ describe('agent database', () => {
       unknown,
     );
     await assert.rejects(installation.readCodexLauncher(), unknown);
-    assert.equal(db.prepare('SELECT path FROM codex_launchers').get()?.path, record.path);
+    assert.equal(
+      db.prepare('SELECT launcher_path AS path FROM codex_launchers').get()?.path,
+      record.path,
+    );
+  });
+
+  it('should migrate shared checkout owners without changing retained task data', async () => {
+    const { agent } = bind(root, 'owner');
+    await mkdir(join(root, 'agents'), { mode: 0o700 });
+    const path = join(root, 'agents/owner.sqlite');
+    await writeFile(path, '', { mode: 0o600 });
+    const tasks = [
+      { id: 'a', worktree: '/shared/é', request: { cwd: '/shared/é', key: 'openclaw' } },
+      { id: 'b', worktree: '/shared/é', receiptThreadId: 'codex' },
+      { id: 'c' },
+    ];
+    {
+      using db = new DatabaseSync(path);
+      const migrations = readMigrationFiles({ migrationsFolder: join(schemaRoot, 'migrations') });
+      const boundary = migrations.findIndex((m) => m.name?.endsWith('_dispatch_worktree'));
+      assert.ok(boundary > 0);
+      migrateSync(migrations.slice(0, boundary), drizzle({ client: db })._.session);
+      db.prepare('INSERT INTO dispatch_state(scope,data) VALUES (?,?)').run(
+        'scope',
+        '{"scope":"scope","version":1}',
+      );
+      const insert = db.prepare(
+        'INSERT INTO dispatch_records(scope,id,position,data) VALUES (?,?,?,?)',
+      );
+      tasks.forEach((task, position) =>
+        insert.run('scope', task.id, position, JSON.stringify(task)),
+      );
+    }
+    await agent.install();
+    await agent.install();
+    const { dispatchRecords } = await agent.read({ dispatchRecords: { scope: 'scope' } });
+    const rows = dispatchRecords.sort((a, b) => a.position - b.position);
+    assert.deepEqual(
+      rows.map((row) => row.worktree),
+      ['/shared/é', '/shared/é', null],
+    );
+    assert.ok(rows.every((row) => !Object.hasOwn(row.data, 'worktree')));
+    assert.equal(rows[0]!.requestKey, 'openclaw');
+    assert.equal(rows[1]!.receiptThreadId, 'codex');
+    assert.deepEqual(rows.map(dispatchRecordValue), tasks);
   });
 
   it('should read one schema snapshot when another connection commits the first migration', async () => {
@@ -448,6 +572,40 @@ describe('agent database', () => {
     });
   });
 
+  it('should merge overlapping caller and owner matches once in journal order', async () => {
+    const { agent } = bind(root, 'emori');
+    await agent.install();
+    const scope = 'one';
+    using db = new DatabaseSync(join(root, 'agents/emori.sqlite'));
+    db.prepare('INSERT INTO dispatch_state(scope,data) VALUES (?,?)').run(
+      scope,
+      JSON.stringify({ scope, version: 4 }),
+    );
+    const insert = db.prepare(
+      'INSERT INTO dispatch_records(scope,id,position,issue_key,thread_id,receipt_thread_id,data) VALUES (?,?,?,?,?,?,?)',
+    );
+    insert.run(scope, 'last', 8, 'issue', 'caller', 'caller', '{"id":"last"}');
+    insert.run(scope, 'first', 2, 'issue', null, 'caller', '{"id":"first"}');
+    insert.run(scope, 'other', 4, 'other', 'other', null, 'invalid');
+    const owners = await agent.readOwnerSnapshot(scope, {
+      threadId: 'caller',
+      alternate: 'receiptThreadId',
+    });
+    const issue = await agent.readIssueOwners(scope, 'last');
+    for (const result of [owners, issue])
+      assert.deepEqual(
+        result?.records.map((record) => record.id),
+        ['first', 'last'],
+      );
+    await agent.changeDispatchRecord(scope, scope, 'last', 'caller', ({ records }) => {
+      assert.deepEqual(
+        records.map((record) => record.id),
+        ['last'],
+      );
+      return records[0]!;
+    });
+  });
+
   it('should preserve untouched journal rows and return records in workflow order', async () => {
     const { agent } = bind(root, 'emori');
     await agent.install();
@@ -491,7 +649,7 @@ describe('agent database', () => {
     await agent.install();
     using db = new DatabaseSync(join(root, 'agents/owner.sqlite'));
     db.prepare(
-      'INSERT INTO automation_registrations(scope,id,data,removed,position) VALUES (?,?,?,0,0)',
+      'INSERT INTO automation_registrations(scope,id,data,is_removed,position) VALUES (?,?,?,0,0)',
     ).run('test-scope', 'lost-owner', '{}');
     const history = db.prepare('SELECT name,hash FROM __drizzle_migrations ORDER BY id').all();
     const finding = await agent.inspect();
@@ -513,20 +671,23 @@ describe('agent database', () => {
     const scope = 'project';
     try {
       const insert = db.prepare(
-        "INSERT INTO automation_threads(scope,id,phase,data) VALUES(?,?,?,'{}')",
+        "INSERT INTO automation_threads(scope,thread_key,phase,data) VALUES(?,?,?,'{}')",
       );
       insert.run(scope, 'new', 'creating');
       insert.run(scope, 'saved', 'ready');
       async function checkBlocked() {
-        const before = db.prepare('SELECT * FROM automation_threads ORDER BY id').all();
+        const before = db.prepare('SELECT * FROM automation_threads ORDER BY thread_key').all();
         const finding = await agent.inspect();
         assert.equal(finding.code, 'automation-thread-ownership-invalid');
         assert.match(finding.message, /scope=project, key=saved/);
         await assert.rejects(agent.install(), { code: 'automation-thread-ownership-invalid' });
-        assert.deepEqual(db.prepare('SELECT * FROM automation_threads ORDER BY id').all(), before);
+        assert.deepEqual(
+          db.prepare('SELECT * FROM automation_threads ORDER BY thread_key').all(),
+          before,
+        );
       }
       await checkBlocked();
-      db.exec(`UPDATE automation_threads SET native_id='thread' WHERE id='saved'`);
+      db.exec(`UPDATE automation_threads SET native_thread_id='thread' WHERE thread_key='saved'`);
       await agent.install();
       for (const runtime of ['codex', 'openclaw'] as const) {
         const store = new AutomationThreads(
@@ -548,12 +709,167 @@ describe('agent database', () => {
         );
       }
       db.exec(
-        "UPDATE automation_threads SET phase='materializing',native_id=NULL WHERE id='saved'",
+        "UPDATE automation_threads SET phase='materializing',native_thread_id=NULL WHERE thread_key='saved'",
       );
       await checkBlocked();
     } finally {
       db.close();
     }
+  });
+
+  it('should roll back invalid upgrades and preserve both databases on retry', async () => {
+    const prior = join(root, 'prior');
+    for (const chain of ['migrations', 'installation-migrations']) {
+      for (const name of (await readdir(join(schemaRoot, chain))).sort()) {
+        if (name.endsWith('_integrity')) break;
+        await cp(join(schemaRoot, chain, name), join(prior, chain, name), { recursive: true });
+      }
+      await seedPrior(root, prior, chain);
+    }
+    const current = bind(root, 'receiver');
+    const sharedPath = join(root, 'instance/agent-system.sqlite');
+    const agentPath = join(root, 'agents/receiver.sqlite');
+    {
+      using shared = new DatabaseSync(sharedPath);
+      shared.exec(`
+        INSERT INTO instances VALUES ('a','first','{}'), ('b','duplicate','{}');
+        INSERT INTO codex_launchers VALUES ('launcher','/bin/tool','hash');
+        INSERT INTO google_activations VALUES ('home','{"generation":"old"}');
+        INSERT INTO checkout_custody VALUES ('path','receiver','owner','remove');
+        INSERT INTO codex_schedule_owners VALUES ('scope',NULL,7);
+      `);
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(`
+        INSERT INTO checkout_claims VALUES ('path','owner','remove');
+        INSERT INTO publication_destinations VALUES ('dest','attempt','owner');
+        INSERT INTO direct_entries (scope,kind,id,implementation_target,repository_id,subject_id,data)
+          VALUES ('scope','implementation','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','issue','repo','subject',
+            '{"scope":"local","checkout":{"path":"/work","revision":"rev","dirty":false},
+              "authorization":{"turnId":"turn","inputId":"input"},"scopeSource":{"turnId":"turn","inputId":"input"},
+              "caller":{"turnId":"turn","inputId":"input"}}');
+        INSERT INTO direct_entries (scope,kind,id,attempted_at,archived,data)
+          VALUES ('scope','native-retirement','retire',42.5,1,'{"source":"chat","turnId":"turn","inputId":"input"}');
+        INSERT INTO reply_drafts (scope,id,turn_id,input_id,author_login,author_node_id,attempted,receipt_node_id,data)
+          VALUES ('scope','draft','turn','input','author','node',1,'receipt','{"privateText":"café"}');
+      `);
+    }
+    for (const [store, path, repair, tables] of [
+      [
+        current.installation,
+        sharedPath,
+        "DELETE FROM instances WHERE id='b'",
+        [
+          'instances',
+          'codex_launchers',
+          'google_activations',
+          'checkout_custody',
+          'codex_schedule_owners',
+        ],
+      ],
+      [
+        current.agent,
+        agentPath,
+        'UPDATE reply_drafts SET receipt_database_id=42',
+        ['checkout_claims', 'publication_destinations', 'reply_drafts', 'direct_entries'],
+      ],
+    ] as const) {
+      function snapshot(renamed = false) {
+        using db = new DatabaseSync(path);
+        const names: Record<string, string> = {
+          instances: 'installation_identity',
+          checkout_custody: 'checkout_owners',
+          publication_destinations: 'publication_claims',
+          direct_entries: 'direct_operations',
+        };
+        const columns: Record<string, Record<string, string>> = {
+          instances: { id: 'instance_id' },
+          checkout_custody: {
+            path: 'checkout_path',
+            agent: 'agent_id',
+            owner: 'owner_key',
+            kind: 'operation_kind',
+          },
+          codex_launchers: { path: 'launcher_path' },
+          google_activations: { home: 'gog_home', value: 'receipt' },
+          checkout_claims: { path: 'checkout_path', owner: 'owner_key', kind: 'operation_kind' },
+          publication_destinations: {
+            destination: 'destination_key',
+            attempt: 'attempt_id',
+            owner: 'owner_key',
+          },
+          direct_entries: {
+            implementation_target: 'implementation_target_url',
+            repository_id: 'repository_node_id',
+            subject_id: 'subject_node_id',
+            archived: 'is_archived',
+          },
+        };
+        return tables.map((table) => {
+          const name = renamed ? (names[table] ?? table) : table;
+          const rows = db.prepare('SELECT * FROM ' + name + ' ORDER BY rowid').all();
+          return rows.map((row) =>
+            Object.fromEntries(
+              Object.entries(row).map(([key, value]) => [
+                renamed ? key : (columns[table]?.[key] ?? key),
+                value,
+              ]),
+            ),
+          );
+        });
+      }
+      const before = snapshot();
+      await assert.rejects(store.install(), /constraint|failed query/i);
+      assert.deepEqual(snapshot(), before);
+      assert.match((await store.inspect()).code, /migrations-pending/);
+      {
+        using db = new DatabaseSync(path);
+        db.exec(repair);
+      }
+      const repaired = snapshot();
+      assert.equal((await store.install()).status, 'updated');
+      assert.deepEqual(snapshot(true), repaired);
+      assert.equal((await store.install()).status, 'unchanged');
+    }
+  });
+
+  it('should enforce exclusive keys and reject ambiguous identities and partial receipts', async () => {
+    const pair = bind(root, 'receiver');
+    await pair.agent.install();
+    await pair.installation.install();
+    using agent = new DatabaseSync(join(root, 'agents/receiver.sqlite'));
+    using shared = new DatabaseSync(join(root, 'instance/agent-system.sqlite'));
+    for (const [db, statement] of [
+      [shared, "INSERT INTO checkout_owners VALUES (NULL,'agent','owner','prepare')"],
+      [shared, "INSERT INTO codex_launchers VALUES (NULL,'path','digest')"],
+      [shared, "INSERT INTO google_activations VALUES (NULL,'{}')"],
+      [shared, "INSERT INTO codex_schedule_owners VALUES (NULL,'agent',1)"],
+      [agent, "INSERT INTO checkout_claims VALUES (NULL,'owner','remove')"],
+      [agent, "INSERT INTO publication_claims VALUES (NULL,'attempt','owner')"],
+    ] as const)
+      assert.throws(() => db.exec(statement), /NOT NULL/);
+    shared.exec("INSERT INTO installation_identity VALUES ('a','first','{}')");
+    assert.throws(
+      () => shared.exec("INSERT INTO installation_identity VALUES ('b','second','{}')"),
+      /UNIQUE/,
+    );
+    assert.throws(
+      () => agent.exec("INSERT INTO checkout_claims VALUES ('path','owner','other')"),
+      /CHECK/,
+    );
+    assert.throws(
+      () =>
+        agent.exec(`INSERT INTO reply_drafts
+      (scope,id,turn_id,input_id,author_login,author_node_id,receipt_node_id,data)
+      VALUES ('s','d','t','i','author','node','receipt','{}')`),
+      /CHECK/,
+    );
+    assert.throws(
+      () =>
+        agent.exec(`INSERT INTO direct_operations
+      (scope,kind,id,implementation_target_url,attempted_at,data)
+      VALUES ('s','native-retirement','r','issue',1,'{}')`),
+      /CHECK/,
+    );
   });
 
   it('should preserve current enrollment ownership and pending receipts during install', async () => {
@@ -607,19 +923,25 @@ describe('agent database', () => {
       ...source,
     };
     try {
-      shared.prepare('INSERT INTO instances (id, display_name, data) VALUES (?, ?, ?)').run(
-        identity.instanceId,
-        identity.displayName,
-        JSON.stringify({
-          version: identity.version,
-          retiredInstanceIds: identity.retiredInstanceIds,
-        }),
-      );
       shared
-        .prepare('INSERT INTO sidebar_placements (scope, name, section_id, data) VALUES (?,?,?,?)')
+        .prepare(
+          'INSERT INTO installation_identity (instance_id, display_name, data) VALUES (?, ?, ?)',
+        )
+        .run(
+          identity.instanceId,
+          identity.displayName,
+          JSON.stringify({
+            version: identity.version,
+            retiredInstanceIds: identity.retiredInstanceIds,
+          }),
+        );
+      shared
+        .prepare(
+          'INSERT INTO codex_sidebar_placements (scope, section_name, section_id, data) VALUES (?,?,?,?)',
+        )
         .run('sidebar', 'Sidebar', 'group', JSON.stringify({ version: 1, pending }));
       a.prepare(
-        `INSERT INTO pickup_enrollments
+        `INSERT INTO issue_pickup_enrollments
         (runtime, scope, enrollment_id, instance_id, timezone, started_at, data) VALUES (?,?,?,?,?,?,?)`,
       ).run(
         'openclaw',
@@ -645,11 +967,11 @@ describe('agent database', () => {
           ['native-retirement', retirement.digest, 'source', `json_set(data, '$.source', '')`],
         ] as const) {
           const get = () =>
-            a.prepare(`SELECT data AS payload FROM direct_entries WHERE id=?`).get(id)!.payload;
+            a.prepare(`SELECT data AS payload FROM direct_operations WHERE id=?`).get(id)!.payload;
           const original = get();
           assert(typeof original === 'string');
           const history = a.prepare('SELECT * FROM __drizzle_migrations').all();
-          a.prepare(`UPDATE direct_entries SET data=${damage} WHERE id=?`).run(id);
+          a.prepare(`UPDATE direct_operations SET data=${damage} WHERE id=?`).run(id);
           const damaged = get();
           const finding = await pair.agent.inspect();
           assert.equal(finding.status, 'blocked');
@@ -658,7 +980,7 @@ describe('agent database', () => {
           await assert.rejects(pair.agent.install(), diagnostic);
           assert.equal(get(), damaged);
           assert.deepEqual(a.prepare('SELECT * FROM __drizzle_migrations').all(), history);
-          a.prepare(`UPDATE direct_entries SET data=? WHERE id=?`).run(original, id);
+          a.prepare(`UPDATE direct_operations SET data=? WHERE id=?`).run(original, id);
         }
       };
       await checkDirectEntries();
@@ -700,8 +1022,8 @@ describe('agent database', () => {
       );
       assert.equal(
         a
-          .prepare('SELECT implementation_target FROM direct_entries WHERE id=?')
-          .get(implementation.id)?.implementation_target,
+          .prepare('SELECT implementation_target_url FROM direct_operations WHERE id=?')
+          .get(implementation.id)?.implementation_target_url,
         'new',
       );
       const [pickup] = (
@@ -791,7 +1113,7 @@ describe('agent database', () => {
       shared
         .prepare(
           `INSERT INTO assignment_claims
-        (id,instance_id,first_pass,attempted,comment_id,winner_id,cleanup_pending,cleaned,data)
+        (claim_key,instance_id,first_pass_id,attempted,comment_database_id,winner_comment_database_id,cleanup_pending,is_cleaned,data)
         VALUES (?,?,?,?,?,?,?,?,?)`,
         )
         .run(

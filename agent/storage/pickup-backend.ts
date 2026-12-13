@@ -1,6 +1,5 @@
 import { claimValue } from './recovery-rows.ts';
 import { instanceValue } from './local-operation-rows.ts';
-import { assignmentClaimLockPath } from './workflow-lock.ts';
 import nodeErrorCode from '../../utils/node-error-code.ts';
 import IssuePickupEnrollmentStore from '../issue-pickup-enrollment.ts';
 import AssignmentClaimStore from '../tasks/dispatch/assignment-claim-store.ts';
@@ -9,10 +8,8 @@ import type { StorageBackend } from '../../manifest/storage-schema.ts';
 import type { SqliteInstallation } from './storage-lifecycle.ts';
 
 export function bindInstanceStore(installation: SqliteInstallation) {
-  const root = installation.installationRoot;
   const database = () => bindInstallationStore({ sqliteInstallation: installation });
   return new AssignmentClaimStore({
-    lockPath: assignmentClaimLockPath(root),
     async read() {
       const db = await database();
       const rows = await db

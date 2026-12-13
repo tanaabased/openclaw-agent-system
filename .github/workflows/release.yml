@@ -52,6 +52,8 @@ jobs:
       - name: Pack prepared package
         id: pack
         uses: tanaabased/actions/npm-pack@v1
+        with:
+          package-directory: dist
       - name: Validate packed plugin package
         env:
           AGENT_SYSTEM_PACKAGE: ${{ steps.pack.outputs.tarball-path }}
@@ -115,6 +117,8 @@ jobs:
       - name: Pack prepared package
         id: pack
         uses: tanaabased/actions/npm-pack@v1
+        with:
+          package-directory: dist
       - name: Validate packed plugin package
         env:
           AGENT_SYSTEM_PACKAGE: ${{ steps.pack.outputs.tarball-path }}

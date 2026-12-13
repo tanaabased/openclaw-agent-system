@@ -30,6 +30,21 @@ const input = {
   currentTimeIso: '2026-10-12T12:00:00.000Z',
 };
 describe('agent/codex-dispatch-report', () => {
+  it('should leave independent review starts and delivered feedback to the review workflow', () => {
+    const reviewer = {
+      id: 'review',
+      threadId: 'review-chat',
+      dispatchedAt: 1,
+      effective: { status: 'verified' },
+      reviewAdmission: {},
+      feedback: { baseline: {}, events: [{ id: 'comment', phase: 'delivered' }] },
+    } as DispatchRecord;
+    const report = prepareDispatchReport({ ...input, state: { ...state, records: [reviewer] } });
+    assert.deepEqual(report.started, []);
+    assert.deepEqual(report.delivered, []);
+    assert.match(report.response, /DONT_NOTIFY/);
+  });
+
   it('should count dormant owners separately without warning or starting them', () => {
     const record = {
       id: 'held',
@@ -123,6 +138,33 @@ describe('agent/codex-dispatch-report', () => {
     assert.match(completed.response, /DONT_NOTIFY/);
     assert.match(completed.response, /\*\*Retirement pending:\*\* 0/);
     assert.doesNotMatch(completed.response, /INTAKE RESUMED|problem has cleared/);
+  });
+
+  it('should report a retained checkout once without keeping closed tasks pending', () => {
+    const record = {
+      id: 'retiring',
+      worktree: '/checkout',
+      retirement: {
+        reason: 'issue-closed',
+        at: 1,
+        retiredAt: 1,
+        eligibleAt: 2,
+        checkedAt: 3,
+        intakeId: 'assignment',
+        code: 'retirement-worktree-shared',
+      },
+    } as DispatchRecord;
+    const current = { ...input, state: { ...state, records: [record] } };
+    const first = prepareDispatchReport(current);
+    assert.match(first.response, /Task retired; checkout retained/);
+    assert.match(first.response, /retirement-worktree-shared/);
+    assert.match(first.response, /\*\*Retirement pending:\*\* 0/);
+    assert.match(first.response, /<decision>NOTIFY<\/decision>/);
+    assert.deepEqual(first.cleanupReported, [record.id]);
+    record.retirement!.cleanupReportedAt = 4;
+    const second = prepareDispatchReport(current);
+    assert.doesNotMatch(second.response, /retirement-worktree-shared/);
+    assert.match(second.response, /DONT_NOTIFY/);
   });
 
   it('should report retirement blockers once without turning grace or inventory waits into warnings', () => {
@@ -225,7 +267,7 @@ describe('agent/codex-dispatch-report', () => {
       },
     };
     const update = prepareDispatchReport({ ...input, intake: current });
-    assert.match(update.response, /> ## ✨ UPDATE REQUIRED/);
+    assert.match(update.response, /> ## ❌ SCAN BLOCKED/);
     assert.match(update.response, /New intake is paused/);
     assert.match(update.response, /Install.*update.*resume intake/);
     assert.match(update.response, /`intake-automation-update-required`/);
@@ -240,7 +282,7 @@ describe('agent/codex-dispatch-report', () => {
       ...input,
       intake: { ...current, blocker: { ...current.blocker, code: 'intake-activation-required' } },
     });
-    assert.match(initial.response, /> ## ⚠️ SET UP INTAKE AUTOMATION/);
+    assert.match(initial.response, /> ## ❌ SCAN BLOCKED/);
     assert.doesNotMatch(initial.response, /update available/);
   });
 
@@ -260,7 +302,7 @@ describe('agent/codex-dispatch-report', () => {
     const report = prepareDispatchReport(input);
     assert.match(report.response, /DONT_NOTIFY/);
     assert.match(report.response, /Active:\*\* 0 issues/);
-    assert.match(report.response, /Pending:\*\* 0/);
+    assert.match(report.response, /Pending locally:\*\* 0/);
     assert.match(report.response, /Slots:\*\* 0\/2 occupied/);
     assert.deepEqual(report.started, []);
     const message = report.response.split('<message>')[1]!.split('</message>')[0]!;
@@ -274,9 +316,9 @@ describe('agent/codex-dispatch-report', () => {
     };
     const first = prepareDispatchReport({ ...input, intake: blocked });
     assert.match(first.response, /NOTIFY/);
-    assert.match(first.response, /⚠️/);
-    assert.match(first.response, /> ## ⚠️/);
-    assert.match(first.response, /> {3}\*\*Diagnostic:\*\*/);
+    assert.match(first.response, /> ## ❌ SCAN BLOCKED/);
+    assert.match(first.response, /Technical detail:\*\* `intake-provider-unavailable`/);
+    assert.doesNotMatch(first.response, /Pending locally:/);
     const next = { ...state, intakeHealth: first.health };
     assert.match(
       prepareDispatchReport({ ...input, state: next, intake: blocked }).response,

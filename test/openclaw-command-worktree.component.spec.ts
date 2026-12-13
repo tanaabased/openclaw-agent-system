@@ -2,6 +2,7 @@ import sqliteAgentFixture from './sqlite-agent-fixture.ts';
 import { sqliteDispatchPersistence } from '../agent/storage/dispatch-backend.ts';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -73,7 +74,12 @@ describe('OpenClaw command worktree ownership', () => {
         state.records.push(record);
         await save();
       });
+      using db = new DatabaseSync(join(storage.sqliteInstallation.agentRoot, 'receiver.sqlite'));
+      db.prepare(
+        "INSERT INTO dispatch_records(scope,id,position,data) VALUES (?,'other',99,'broken')",
+      ).run(scope);
       assert.equal(await verify(), worktree);
+      db.prepare("DELETE FROM dispatch_records WHERE scope=? AND id='other'").run(scope);
       assert.equal(
         await resolveOpenClawCommandWorktree(dependencies, { ...agent, agentId: 'peer' }, binding),
         undefined,

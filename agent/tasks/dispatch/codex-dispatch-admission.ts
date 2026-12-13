@@ -1,10 +1,11 @@
+import { isIssueTask } from '../task-admission.ts';
 import codexStorageLocation from '../../storage/codex-storage.ts';
 import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { workflowFeedbackAccepting } from '../../../channels/github/feedback-policy.ts';
 import assignmentCard from '../../../channels/github/presentation/assignment-card.ts';
-import providerErrorMessage from '../../../utils/provider-error-message.ts';
+import { recordUnsubmittedCreation } from './codex-dispatch-unsubmitted.ts';
 import resolveGitProtocol from '../../../tools/git/protocol.ts';
 import { RepositoryPreparationError } from '../../../tools/git/repository-service.ts';
 import resolveGitWorktreeLayout from '../../../tools/git/worktree-layout.ts';
@@ -408,6 +409,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
   );
   for (const pending of state.records.filter(
     (record) =>
+      isIssueTask(record) &&
       (record.retryAfter ?? 0) <= now &&
       !record.denial &&
       !record.supersededBy &&
@@ -416,6 +418,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
       record.request &&
       (!record.effective || (deps.claims && record.claimId && !record.claimAccepted)) &&
       (record.blocker === undefined ||
+        record.blocker === 'dispatch-intake-record-missing' ||
         record.blocker === 'dispatch-assignment-superseded' ||
         (dispatchCreationStatus(record) !== 'blocked' &&
           (Boolean(record.retry) || dispatchRecheckable(record.blocker))) ||
@@ -423,7 +426,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
           ['dispatch-assignment-removed', 'dispatch-issue-closed'].includes(record.blocker))),
   )) {
     const intake = dispatchAdmission(pending, admitted.records);
-    if (!intake) return fail(pending, new Error('dispatch-intake-record-missing'));
+    if (!intake) continue;
     try {
       await revalidateDispatchAssignment(current, intake, deps, signal);
       await recover(
@@ -493,39 +496,11 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
           );
           if (proof) {
             await fresh();
-            pending.creationRecovery = {
-              attempts: (pending.creationRecovery?.attempts ?? 0) + 1,
-              denialRecovered: pending.creationRecovery?.denialRecovered,
-              latest: {
-                kind: proof.rejection ? 'rejected' : 'unsubmitted',
-                turnId: proof.turnId,
-                createdAt: pending.createdAt,
-                recoveredAt: now,
-              },
-            };
-            if (proof.rejection) {
-              const count = (pending.creationFailure?.count ?? 0) + 1;
-              pending.creationFailure = {
-                count,
-                model: pending.request!.model,
-                thinking: pending.request!.thinking,
-                message: providerErrorMessage(proof.rejection.message)!,
-                terminal: proof.rejection.kind === 'unsupported' || count >= 3,
-              };
-            }
             delete pending.nativeWork;
-            delete pending.request;
             delete pending.blocker;
             delete pending.retryAfter;
-            delete pending.preparationTurnId;
-            delete pending.creationAfterItemId;
             delete pending.retry;
-            if (pending.creationFailure?.terminal)
-              pending.blocker =
-                proof.rejection?.kind === 'unsupported'
-                  ? 'dispatch-creation-settings-unsupported'
-                  : 'dispatch-creation-exhausted';
-
+            recordUnsubmittedCreation(pending, proof, now);
             await save();
             continue;
           }

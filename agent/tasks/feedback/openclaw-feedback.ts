@@ -112,7 +112,11 @@ export default async function openClawFeedback(input: {
   if (!expected || !('key' in expected) || !event.turn) throw new Error('feedback-send-unverified');
   const owner = intake.repository.owner.login,
     name = intake.repository.name;
-  const sourcePresentation = feedbackPresentation(event, owner + '/' + name);
+  const sourcePresentation = feedbackPresentation(
+    event,
+    owner + '/' + name,
+    record.reviewAdmission ? 'review-request' : 'issue-assignment',
+  );
   const self = source.author?.nodeId === provider.identity.nodeId;
   if (action.operation !== 'reconcile') {
     if (

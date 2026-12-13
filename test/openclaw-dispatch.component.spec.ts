@@ -5,20 +5,50 @@ import { join } from 'node:path';
 import composeResponseBlocks from '../channels/github/presentation/response-blocks.ts';
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import { automationHash } from '../agent/automation-hash.ts';
+import { admitReview, reviewKey } from '../agent/tasks/review/review-admission.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
-import OpenClawDispatch from '../agent/tasks/dispatch/openclaw-dispatch.ts';
+import workflowFailure from '../agent/tasks/workflow-failure.ts';
+import workflowNotice from '../agent/workflow-notice.ts';
+import OpenClawDispatch, {
+  assertUniqueActiveIssues,
+} from '../agent/tasks/dispatch/openclaw-dispatch.ts';
 import AgentSystemToolError from '../api/error.ts';
 import { claimBody } from '../channels/github/provider/assignment-claim.ts';
 import { privateStateFileLockBusyErrorCode } from '../core/private-state-file-lock.ts';
 import GitCommandError from '../tools/git/command-error.ts';
 import { RepositoryPreparationError } from '../tools/git/repository-service.ts';
 import GitWorktreeConflict from '../tools/git/worktree-conflict.ts';
-import { baseline, removeFixtureAssignment } from './github-intake-fixture.ts';
+import {
+  account,
+  baseline,
+  fixturePullRequest,
+  intakeFixture,
+  removeFixtureAssignment,
+} from './github-intake-fixture.ts';
 import openclawDispatchFixture from './openclaw-dispatch-fixture.ts';
 
 describe('agent/openclaw dispatch', () => {
   const fixtureState = openclawDispatchFixture();
+  it('should report the duplicate active issue guard without naming a competing writer', async () => {
+    await fixtureState.next();
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const [record] = (await journal.read()).records;
+    assert.throws(
+      () => assertUniqueActiveIssues([record!, { ...record!, id: automationHash('other-record') }]),
+      (error) => {
+        const failure = workflowFailure(error, 'dispatch-operation-failed');
+        assert.equal(failure.code, 'private-state-snapshot-conflict');
+        assert.equal(failure.committedChanges, undefined);
+        assert.match(
+          workflowNotice({ event: 'failure', changed: true, ...failure }).message,
+          /duplicate-active-issue/,
+        );
+        return true;
+      },
+    );
+  });
+
   it('should apply current debug visibility to a cached intake report without repeating report effects', async () => {
     await fixtureState.prepare(await fixtureState.next());
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
@@ -393,6 +423,30 @@ describe('agent/openclaw dispatch', () => {
     assert.equal(fixtureState.creates().length, 1);
   });
 
+  for (const [activity, occupied] of [
+    ['idle', 0],
+    ['running', 1],
+    ['queued', 1],
+    ['replaced', 1],
+    ['unreadable', 1],
+  ] as const)
+    it(`should count ${occupied}/3 slots for an archived ${activity} session`, async () => {
+      const f = fixtureState;
+      await f.prepare(await f.next());
+      f.session!.archived = true;
+      f.active = activity === 'running';
+      if (activity === 'queued') f.inputReceipts.push({ runId: 'queued', state: 'pending' });
+      if (activity === 'replaced') f.session!.sessionId = 'different-session';
+      f.historyRejected = activity === 'unreadable';
+      f.coordinator.runId = 'observe-archived';
+      await f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      assert.deepEqual(openClawCapacity(await journal.read(), 3), {
+        occupied,
+        available: 3 - occupied,
+      });
+    });
+
   it('should refuse retry when retirement starts after target selection', async () => {
     const selected = await fixtureState.next();
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
@@ -432,20 +486,38 @@ describe('agent/openclaw dispatch', () => {
     assert.equal(fixtureState.creates().length, 0);
   });
 
-  it('should defer reporting during an overlapping journal operation without changing work', async () => {
-    const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
-    await current.journal.exclusive(async (state) => {
-      const before = structuredClone(state);
-      const busy = await fixtureState.service.run(
-        fixtureState.manifest,
-        fixtureState.root,
-        fixtureState.coordinator,
-        { action: 'report' },
-      );
-      assert.equal(busy.status, 'busy');
-      assert.deepEqual(state, before);
+  it('prepares one durable report for six overlapping requests while the file lock is held', async () => {
+    await fixtureState.prepare(await fixtureState.next());
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    const report = () =>
+      fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {
+        action: 'report',
+      });
+    await journal.exclusive(async (state, save) => {
+      state.discoveryCheckedAt = baseline;
+      await save();
+      const reports = await Promise.all(Array.from({ length: 6 }, report));
+      const saved = await journal.read();
+      assert.match(saved.intakeReport?.response ?? '', /1 ISSUE STARTED/);
+      for (const result of reports)
+        assert.ok('response' in result && result.response === saved.intakeReport?.response);
+      assert.equal(saved.discoveryCheckedAt, baseline);
     });
-    assert.equal(fixtureState.calls.length, 0);
+  });
+
+  it('rejects an assignment report observed before a reset', async () => {
+    const { journal } = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
+    fixtureState.fixtureIntake.readiness = async () => {
+      await journal.reset('new-generation');
+      return undefined;
+    };
+    await assert.rejects(
+      fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {
+        action: 'report',
+      }),
+      /notification-reset-stale-operation/,
+    );
+    assert.equal((await journal.read()).intakeReport, undefined);
   });
 
   it('should report scheduler drift and its recovery without creating issue sessions', async () => {
@@ -672,6 +744,7 @@ describe('agent/openclaw dispatch', () => {
     await writeFile(join(fixtureState.root, 'routing.md'), 'Prefer small contained work.');
     const input = await fixtureState.next();
     assert.ok('routing' in input && 'instructions' in input.routing);
+    assert.ok(input.routing.instructions);
     assert.equal(input.routing.instructions.requestedSkill, 'custom-routing');
     await fixtureState.prepare(input);
     const saved = await fixtureState.record();
@@ -767,6 +840,48 @@ describe('agent/openclaw dispatch', () => {
     assert.equal((await fixtureState.record()).claimId, undefined);
     assert.equal(await store.inspect(), undefined);
     assert.equal(comments.length, 0);
+  });
+
+  it('should report a verified remote winner separately from locally pending work', async () => {
+    const comments = fixtureState.enableClaims();
+    comments.push({
+      databaseId: 42,
+      nodeId: 'remote-claim',
+      author: account,
+      body: claimBody(
+        {
+          instanceId: '11111111-1111-4111-8111-111111111111',
+          assignmentEventId: fixtureState.fixture.events[0]!.nodeId,
+        },
+        'other-machine',
+      ),
+      bodyTruncated: false,
+      createdAt: new Date(baseline).toISOString(),
+      updatedAt: new Date(baseline).toISOString(),
+    });
+    const run = (action: 'next' | 'report') =>
+      fixtureState.service.run(fixtureState.manifest, fixtureState.root, fixtureState.coordinator, {
+        action,
+      });
+    const selected = await run('next');
+    assert.equal('claim' in selected && selected.claim?.status, 'other-owner');
+    const report = await run('report');
+    assert.match(
+      String('response' in report && report.response),
+      /Pending locally:\*\* 0\n> - \*\*Owned elsewhere:\*\* 1/,
+    );
+    fixtureState.service.dependencies.claimStore!.read = async () =>
+      assert.fail('replaying the same report must not read claims again');
+    const journal = (await fixtureState.service.scope(fixtureState.manifest, fixtureState.root))
+      .journal;
+    await journal.exclusive(async () => {
+      const replay = await run('report');
+      assert.equal(
+        'response' in replay && replay.response,
+        'response' in report && report.response,
+      );
+    });
+    assert.equal(fixtureState.creates().length, 0);
   });
 
   it('should hold a pending swarm claim after switching its route to local', async () => {
@@ -1053,6 +1168,161 @@ describe('agent/openclaw dispatch', () => {
       assert.equal(fixtureState.preparedWorktrees, 1);
       assert.match(comments[0]!.body, /^Assignment accepted on /u);
     });
+
+  it('should start an admitted issue beside an orphaned recovery and an independent reviewer', async () => {
+    const f = fixtureState;
+    await f.assignments(2, 3);
+    const first = await f.next();
+    await f.prepare(first);
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const originalIntakeId = (await f.record()).intakeId;
+    const pr = intakeFixture();
+    fixturePullRequest(pr);
+    const admission = admitReview({
+      scope: journal.scope,
+      workspaceDir: f.root,
+      agentId: f.manifest.agent.id,
+      identity: account,
+      repository: pr.repository,
+      item: pr.item,
+      policy: f.manifest.github!.notifications!,
+      now: baseline,
+      operator: {
+        kind: 'operator',
+        session: 'review-coordinator',
+        turn: 'review',
+        input: 'launch',
+      },
+    });
+    await journal.exclusive(async (state, save) => {
+      const orphan = state.records[0]!;
+      orphan.intakeId = automationHash('unavailable assignment');
+      orphan.intakeReportedAt = baseline;
+      const reviewer = structuredClone(orphan);
+      delete reviewer.intakeId;
+      delete reviewer.worktree;
+      delete reviewer.worktreeAttemptId;
+      reviewer.sessionCreation!.sessionId = 'review-session';
+      delete reviewer.intakeReportedAt;
+      reviewer.nativeInactive = true;
+      reviewer.id = admission.id;
+      reviewer.reviewAdmission = admission;
+      reviewer.issueKey = reviewKey(admission);
+      reviewer.sourceThreadId = 'review-coordinator';
+      reviewer.threadId = reviewer.request!.key = 'agent:receiver:review:3';
+      reviewer.request!.cwd = f.root;
+      reviewer.feedback!.events = (['queued', 'delivered'] as const).map((phase, index) => ({
+        id: automationHash(phase),
+        sourceId: 'review-comment-' + index,
+        number: admission.issue.number,
+        nodeId: admission.issue.nodeId,
+        itemType: 'pull-request',
+        source: '{}',
+        revision: automationHash('revision'),
+        createdAt: baseline,
+        phase,
+      }));
+      state.records.unshift(reviewer);
+      await save();
+    });
+    const before = await journal.read();
+    // The reviewer checkpoints its own row while issue routing awaits GitHub evidence.
+    const use = f.service.dependencies.credential.use;
+    let observations = 0;
+    f.service.dependencies.credential.use = (authority, callback) =>
+      use(authority, (request) =>
+        callback(async (...args) => {
+          if (
+            !observations &&
+            args[0] === 'sessions.describe' &&
+            args[1].key === 'agent:receiver:review:3'
+          ) {
+            await journal.transaction(async (state, save) => {
+              state.records.find((r) => r.id === admission.id)!.reviewObservation = 'updated';
+              await save();
+            });
+            observations++;
+          }
+          return request(...args);
+        }),
+      );
+    const connect = f.service.dependencies.connect;
+    let reviewWrites = 0;
+    f.service.dependencies.connect = async (...params) => {
+      const client = await connect(...params);
+      const getContext = client.getItemContext.bind(client);
+      client.getItemContext = async (...args) => {
+        if (!reviewWrites && args[2] === 4) {
+          await journal.transaction(async (state, save) => {
+            state.records.find((r) => r.id === admission.id)!.context = 'review advanced';
+            await save();
+          });
+          reviewWrites++;
+        }
+        return getContext(...args);
+      };
+      return client;
+    };
+    f.coordinator.runId = 'normal-pass';
+    const next = await f.service.runModel(f.manifest, f.root, f.coordinator, { action: 'next' });
+    assert.equal(next.status, 'routing-required');
+    assert.ok('target' in next && next.target === 'https://github.com/owner/repo/issues/4');
+    assert.equal(reviewWrites, 1);
+    assert.equal(observations, 1);
+    const prepared = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'prepare',
+      target: next.target,
+      title: 'repair',
+      assessment: { complexity: 'medium', reason: 'Bounded fixture.' },
+    });
+    assert.equal(prepared.status, 'session-created');
+    assert.equal(f.creates().length, 2);
+    const report = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'report',
+    });
+    assert.ok('response' in report);
+    assert.match(String(report.response), new RegExp(first.id));
+    assert.match(String(report.response), /owner\/repo#4/);
+    assert.doesNotMatch(String(report.response), /review-coordinator|review:3/);
+    const after = await journal.read();
+    assert.deepEqual(
+      after.records.find((r) => r.reviewAdmission),
+      {
+        ...before.records[0],
+        context: 'review advanced',
+        reviewObservation: 'updated',
+        nativeInactive: false,
+      },
+    );
+    assert.equal(
+      after.records.find((r) => r.id === first.id)!.intakeId,
+      before.records[1]!.intakeId,
+    );
+    f.coordinator.runId = 'following-pass';
+    const recovery = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'next',
+    });
+    assert.equal(recovery.status, 'assessment-required');
+    assert.ok('target' in recovery && recovery.target === next.target);
+    const repeated = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'report',
+    });
+    assert.ok('response' in repeated);
+    assert.doesNotMatch(String(repeated.response), new RegExp(first.id));
+    assert.equal(f.creates().length, 2);
+    assert.equal(f.sends().length, 0);
+    await journal.exclusive(async (state, save) => {
+      state.records.find((r) => r.id === first.id)!.intakeId = originalIntakeId;
+      await save();
+    });
+    f.coordinator.runId = 'restored-admission';
+    const restored = await f.service.runModel(f.manifest, f.root, f.coordinator, {
+      action: 'next',
+    });
+    assert.equal(restored.status, 'assessment-required');
+    assert.ok('target' in restored && restored.target === 'https://github.com/owner/repo/issues/3');
+    assert.equal(f.creates().length, 2);
+  });
 
   it('should use an available slot for the next assignment after an item validation failure', async () => {
     const { items } = await fixtureState.assignments(2, 1);

@@ -1,11 +1,12 @@
 # OpenClaw Worktree Session Example
 
-Enroll disposable SSH keys, prepare a remote managed checkout, execute a native session there, and continue the same session after Gateway restart without losing context or replaying input.
+Enroll disposable SSH keys, prepare a remote managed checkout, and continue a native session there after Gateway restart without replaying input. Then open a fresh session in a declared local checkout, read GitHub repository details, and verify the branch lands in that checkout.
 
 ## What Belongs Here
 
 - Authentication/signing key enrollment and reuse, with managed SSH remote selection.
 - Canonical workspace guidance, identity, working directory, and exact input receipts across restart.
+- A fresh session at a declared local checkout reads GitHub metadata and creates a branch in that checkout without a managed worktree.
 
 ## What Does Not Belong Here
 
@@ -14,7 +15,7 @@ Enroll disposable SSH keys, prepare a remote managed checkout, execute a native 
 
 ## Notes
 
-- Strict AIMock drives two turns; GitHub, SSH, the Gateway, and native session execution remain real. Only the generated account keys are removed.
+- Strict AIMock drives the session probes; GitHub, SSH, the Gateway, and native session execution remain real. Only the generated account keys are removed.
 - An explicit session label excludes automatic title generation. The continued turn must retain the original session and execute each input once.
 
 ## Setup
@@ -30,6 +31,9 @@ cp "$HOME/.ssh/big-test-bucket-ssh" "$GITHUB_WORKSPACE/examples/openclaw-worktre
 cp "$HOME/.ssh/big-test-bucket-ssh.pub" "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/keys/id_ed25519.pub"
 cp "$GITHUB_WORKSPACE/fixtures/github.com.known_hosts" "$HOME/.ssh/known_hosts"
 chmod 600 "$HOME/.ssh/known_hosts"
+local_checkout="$GITHUB_WORKSPACE/examples/openclaw-worktree-session-local"
+git init --quiet "$local_checkout"
+git -C "$local_checkout" -c user.name=Fixture -c user.email=fixture@example.com -c commit.gpgSign=false commit --quiet --allow-empty -m seed
 cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session"
 openclaw agent-system install --yes --json | jq -e '.agentId == "worktree-tanaabot" and (.outcomes | any(.code == "add-github-ssh-keys") and any(.code == "add-github-ssh-signing-keys"))'
 ```
@@ -107,6 +111,14 @@ jq -e --arg id "$session_id" '.sessionId == $id and (.firstInputs | length) == 1
 step=model-evidence
 curl --fail-with-body --silent --show-error http://127.0.0.1:4010/proof/evidence | tee "$TMPDIR/worktree-model-evidence.json"
 jq -e '.strictMissCount == 0 and .finalResponseCount == 2 and any(.tools[]; .name == "exec" and .callResponseCount == 2)' "$TMPDIR/worktree-model-evidence.json"
+
+# should read github metadata and create a branch from a declared checkout session
+local_checkout=$(cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session-local" && pwd -P)
+openclaw-fixture-gateway sessions.create --params "$(jq -nc --arg cwd "$local_checkout" '{key:"agent:worktree-tanaabot:dashboard:declared-leia",agentId:"worktree-tanaabot",label:"Declared checkout fixture",cwd:$cwd}')" --json > "$TMPDIR/declared-checkout-session.json"
+session_id=$(jq -er '.sessionId | strings | select(length > 0)' "$TMPDIR/declared-checkout-session.json")
+sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/send-and-wait.sh" "$(jq -nc --arg id "$session_id" '{sessionKey:"agent:worktree-tanaabot:dashboard:declared-leia",agentId:"worktree-tanaabot",sessionId:$id,message:"Execute the worktree declared checkout probe.",queueMode:"followup",deliver:false,expectedLeafEntryId:null,idempotencyKey:"declared-checkout"}')"
+git -C "$local_checkout" show-ref --verify refs/heads/declared-checkout-session
+curl --fail-with-body --silent --show-error http://127.0.0.1:4010/proof/evidence | tee "$TMPDIR/declared-checkout-model-evidence.json" | jq -e '.strictMissCount == 0 and .finalResponseCount == 3 and any(.tools[]; .name == "agent_system_github" and .callResponseCount == 1) and any(.tools[]; .name == "agent_system_git" and .callResponseCount == 1)'
 ```
 
 ## Cleanup

@@ -1,4 +1,4 @@
-import withWorkflowLock from '../../storage/workflow-lock.ts';
+import { isDeepStrictEqual } from 'node:util';
 import { randomInt, randomUUID } from 'node:crypto';
 
 import { Type, type Static } from 'typebox';
@@ -10,7 +10,7 @@ import {
   normalizeInstanceName,
 } from '../../../channels/github/provider/assignment-claim.ts';
 
-const maximumBytes = 4 * 1024 * 1024;
+export const maximumClaimBytes = 4 * 1024 * 1024;
 const words = [
   [
     'amber',
@@ -94,6 +94,10 @@ export const assignmentClaimSchema = Type.Object(
     cleanupPending: Type.Optional(Type.Boolean()),
     cleaned: Type.Optional(Type.Boolean()),
     nativeReceipt: Type.Optional(text),
+    automaticPostPending: Type.Optional(Type.Literal(true)),
+    cleanupRunning: Type.Optional(Type.Literal(true)),
+    manualPostPending: Type.Optional(Type.Literal(true)),
+    acceptanceEditPending: Type.Optional(Type.Literal(true)),
     recovery: Type.Optional(
       Type.Object(
         { id: text, predecessorReceipt: text, successorReceipt: Type.Optional(text) },
@@ -121,52 +125,57 @@ export type AssignmentClaimRecord = Static<typeof assignmentClaimSchema>;
 export default class AssignmentClaimStore {
   constructor(
     private readonly persistence: {
-      lockPath: string;
       read(): Promise<AssignmentClaimState | undefined>;
       save(state: AssignmentClaimState, previous?: AssignmentClaimState): Promise<void>;
     },
   ) {}
 
-  async exclusive<T>(
-    operation: (
-      state: AssignmentClaimState,
-      save: () => Promise<void>,
-      signal: AbortSignal,
-    ) => Promise<T>,
-    initialize = true,
-  ): Promise<T> {
-    return withWorkflowLock(this.persistence.lockPath, 'assignment claims', async (lock) => {
-      const previous = await this.read();
-      if (!previous && !initialize) throw new Error('instance-install-required');
-      const state: AssignmentClaimState = previous ?? {
-        version: 1,
-        instanceId: randomUUID(),
-        displayName: words.map((list) => list[randomInt(list.length)]).join('-'),
-        retiredInstanceIds: [],
-        claims: {},
-      };
-      let saved = previous ? structuredClone(previous) : undefined;
-      const save = async () => {
-        lock.assertHeld();
-        if (!Value.Check(schema, state) || state.retiredInstanceIds.includes(state.instanceId))
-          throw new Error('assignment-claim-state-invalid');
-        if (Buffer.byteLength(JSON.stringify(state)) > maximumBytes)
-          throw new Error('assignment claims exceed their size limit');
-        await this.persistence.save(state, saved);
-        saved = structuredClone(state);
-      };
-      if (!previous) await save();
-      return operation(state, save, lock.signal);
+  async assertClaimCurrent(expected: AssignmentClaimState, key: string) {
+    const current = await this.read();
+    if (
+      !current ||
+      current.instanceId !== expected.instanceId ||
+      current.displayName !== expected.displayName ||
+      !isDeepStrictEqual(current.claims[key], expected.claims[key])
+    )
+      throw new Error('claim-checkpoint-conflict');
+  }
+
+  /** SQLite compares the installation identity and each changed claim on every save. */
+  async checkpoint<T>(run: (state: AssignmentClaimState, save: () => Promise<void>) => Promise<T>) {
+    const state = await this.read();
+    if (!state) throw new Error('instance-install-required');
+    let previous = structuredClone(state);
+    return run(state, async () => {
+      if (
+        !Value.Check(schema, state) ||
+        Buffer.byteLength(JSON.stringify(state)) > maximumClaimBytes
+      )
+        throw new Error('assignment-claim-state-invalid');
+      await this.persistence.save(state, previous);
+      previous = structuredClone(state);
     });
   }
 
   async identity() {
     const existing = await this.inspect();
     if (existing) return existing;
-    return this.exclusive(async (state) => ({
-      instanceId: state.instanceId,
-      displayName: state.displayName,
-    }));
+    const state: AssignmentClaimState = {
+      version: 1,
+      instanceId: randomUUID(),
+      displayName: words.map((list) => list[randomInt(list.length)]).join('-'),
+      retiredInstanceIds: [],
+      claims: {},
+    };
+    try {
+      await this.persistence.save(state);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'claim-checkpoint-conflict') throw error;
+      const winner = await this.inspect();
+      if (!winner) throw error;
+      return winner;
+    }
+    return { instanceId: state.instanceId, displayName: state.displayName };
   }
 
   /** inspection must never create an identity or repair private state. */
@@ -194,21 +203,21 @@ export default class AssignmentClaimStore {
 
   rename(name: string) {
     const displayName = normalizeInstanceName(name);
-    return this.exclusive(async (state, save) => {
+    return this.checkpoint(async (state, save) => {
       state.displayName = displayName;
       await save();
       return { instanceId: state.instanceId, displayName };
-    }, false);
+    });
   }
 
   /** explicit rotation detaches old work; it never rewrites a claim or adopts copied receipts. */
   rotate(expectedInstanceId: string) {
-    return this.exclusive(async (state, save) => {
+    return this.checkpoint(async (state, save) => {
       if (state.instanceId !== expectedInstanceId) throw new Error('instance-rotation-stale');
       state.retiredInstanceIds.push(state.instanceId);
       state.instanceId = randomUUID();
       await save();
       return { instanceId: state.instanceId, displayName: state.displayName };
-    }, false);
+    });
   }
 }

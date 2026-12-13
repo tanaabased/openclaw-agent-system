@@ -63,6 +63,7 @@ export interface GitHubPullRequestIdentity {
 }
 
 interface GitHubCanonicalWorkItemBase {
+  title?: string;
   assignees: GitHubIdentity[];
   databaseId: number;
   nodeId: string;
@@ -73,7 +74,7 @@ interface GitHubCanonicalWorkItemBase {
 
 export type GitHubCanonicalWorkItem = GitHubCanonicalWorkItemBase &
   (
-    | { itemType: 'issue'; pullRequest?: never; title?: string; milestone?: GitHubMilestone | null }
+    | { itemType: 'issue'; pullRequest?: never; milestone?: GitHubMilestone | null }
     | { itemType: 'pull-request'; pullRequest: GitHubPullRequestIdentity }
   );
 
