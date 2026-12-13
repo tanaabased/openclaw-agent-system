@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   access,
   mkdir,
@@ -25,6 +25,69 @@ import {
 } from '../agent/identity/codex-workspace-binding.ts';
 
 describe('agent/codex-runtime', () => {
+  for (const [source, entry] of [
+    ['.', 'dist/codex/codex-runtime.js'],
+    ['dist', 'codex/codex-runtime.js'],
+  ] as const) {
+    it(`resolves the session runtime and both sqlite schemas after cache sync from ${source}`, async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'codex-cache-')));
+      const plugin = join(root, 'plugin');
+      const data = join(root, 'data');
+      const env = { HOME: root, CODEX_HOME: root, PATH: process.env.PATH };
+      try {
+        execFileSync(
+          resolve('node_modules/.bin/codex-tools'),
+          [
+            'cache',
+            'sync',
+            '--repo-root',
+            source,
+            '--cache-path',
+            plugin,
+            '--missing-target',
+            'create',
+          ],
+          { env },
+        );
+        await writeFile(join(root, 'agent.yaml'), 'schema-version: 1\nagent: {id: fixture}\n');
+        await bindCodexWorkspace(data, root);
+        const runtime = join(plugin, entry);
+        const run = (args: string[], input = {}) =>
+          JSON.parse(
+            execFileSync(process.execPath, [runtime, ...args], {
+              cwd: root,
+              env: { ...env, PLUGIN_ROOT: plugin, PLUGIN_DATA: data },
+              encoding: 'utf8',
+              input: JSON.stringify(input),
+            }),
+          );
+        run(['setup', 'install', '--plugin-data', data]);
+        const { findings } = run(['setup', 'inspect', '--plugin-data', data]);
+        for (const code of ['agent-storage-ready', 'agent-system-storage-ready']) {
+          assert.equal(
+            findings.find((row: { code: string }) => row.code === code)?.status,
+            'healthy',
+          );
+        }
+        const session = run(['session-start'], {
+          hook_event_name: 'SessionStart',
+          source: 'startup',
+        });
+        assert.ok(session.hookSpecificOutput.additionalContext.includes(JSON.stringify(runtime)));
+        const permission = run(['permission-request'], {
+          hook_event_name: 'PermissionRequest',
+          tool_name: 'Bash',
+          tool_input: {
+            command: `"${process.execPath}" "${runtime}" setup inspect --plugin-data "${data}"`,
+          },
+        });
+        assert.equal(permission.hookSpecificOutput?.decision.behavior, 'allow');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('shows runnable standalone commands and binding status without corrupting colored help', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-help-'));
     const data = join(root, 'plugin-data');

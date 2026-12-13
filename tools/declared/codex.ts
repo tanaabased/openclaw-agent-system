@@ -1,7 +1,7 @@
 import type { CommandStreams } from '../../agent/command-stream.ts';
 import { constants } from 'node:os';
-import { delimiter, isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { codexPackageRoot } from '../../agent/codex-paths.ts';
 
 import {
   codexBindingSnapshot,
@@ -51,10 +51,7 @@ export default async function runCodexDeclaredTool(
     hostPath,
     baseline: baselineEnvironment(base),
     hostExclusions: excludedToolExecutableDirectories(manifest, selected.workspaceDir),
-    shimDirectories: [
-      codexShimDirectory(pluginData),
-      fileURLToPath(new URL('../../bin/', import.meta.url)),
-    ],
+    shimDirectories: [codexShimDirectory(pluginData), join(codexPackageRoot, 'bin')],
     authorize: assertCurrent,
     async resolveValues(names) {
       if (!names.length) return {};

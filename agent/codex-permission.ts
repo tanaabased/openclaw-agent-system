@@ -1,4 +1,4 @@
-import { codexRuntimeRelativePath } from './codex-context.ts';
+import { codexRuntimePath } from './codex-paths.ts';
 import literalArguments from './literal-command-arguments.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, realpath } from 'node:fs/promises';
@@ -39,7 +39,7 @@ async function permissionDecision(
       args.slice(5).find((argument) => !argument.startsWith('-')) === 'tool'
     )
       return {};
-    const expected = join(runtime.pluginRoot, codexRuntimeRelativePath);
+    const expected = codexRuntimePath(runtime.pluginRoot);
     const executable =
       args[0] === 'node'
         ? await resolveToolExecutable('node', process.env.PATH ?? '')

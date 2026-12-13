@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import resolveGitProtocol from '../tools/git/protocol.ts';
 import nativeTaskInstructions from './tasks/context/native-task-instructions.ts';
 import taskUpdateInstructions from './tasks/feedback/task-update-instructions.ts';
@@ -7,6 +6,7 @@ import type { AgentModelsConfiguration } from '../manifest/models-schema.ts';
 import type { AgentManifest } from '../manifest/types.ts';
 import type { ResolvableString } from '../manifest/value-types.ts';
 import { codexQuietHeartbeatInstructions } from './codex-heartbeat.ts';
+import { codexRuntimePath } from './codex-paths.ts';
 import codexRuntimeInstructions from './codex-runtime-instructions.ts';
 import {
   inspectCodexWorkspaceBinding,
@@ -15,9 +15,6 @@ import {
 import { projectRoutingProfile } from './models/model-routing.ts';
 
 export const codexContextVersion = 1;
-export const codexRuntimeRelativePath = import.meta.url.endsWith('/codex/codex-runtime.js')
-  ? 'codex/codex-runtime.js'
-  : 'dist/codex/codex-runtime.js';
 
 export interface CodexSessionContextOptions {
   nodeExecutable: string;
@@ -144,6 +141,7 @@ export async function createCodexSessionContext(
   options: CodexSessionContextOptions,
 ): Promise<string> {
   const inspection = await inspectCodexWorkspaceBinding(options.pluginData);
+  const runtime = codexRuntimePath(options.pluginRoot);
   const modelRoutingAvailable =
     inspection.status === 'bound' &&
     inspection.preview.status === 'ready' &&
@@ -153,102 +151,53 @@ export async function createCodexSessionContext(
     version: codexContextVersion,
     source: options.source,
     bindingRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'binding',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'binding'],
       pluginData: options.pluginData,
     },
     setupRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'setup',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'setup'],
       pluginData: options.pluginData,
     },
     instanceRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'instance',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'instance'],
       pluginData: options.pluginData,
     },
     intakeRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'intake',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'intake'],
       pluginData: options.pluginData,
     },
     notificationResetRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'notifications',
-        'reset',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'notifications', 'reset'],
       pluginData: options.pluginData,
     },
     turnContextRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'turn-context',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'turn-context'],
       pluginData: options.pluginData,
     },
     dispatchRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'dispatch',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'dispatch'],
       pluginData: options.pluginData,
     },
     feedbackRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'feedback',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'feedback'],
       pluginData: options.pluginData,
     },
     continuationRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'continuation',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'continuation'],
       pluginData: options.pluginData,
     },
     deliveryRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'delivery',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'delivery'],
       pluginData: options.pluginData,
     },
     automationRuntime: {
-      argvPrefix: [
-        options.nodeExecutable,
-        join(options.pluginRoot, codexRuntimeRelativePath),
-        'automations',
-      ],
+      argvPrefix: [options.nodeExecutable, runtime, 'automations'],
       pluginData: options.pluginData,
     },
     ...(modelRoutingAvailable
       ? {
           routingRuntime: {
-            argvPrefix: [
-              options.nodeExecutable,
-              join(options.pluginRoot, codexRuntimeRelativePath),
-              'model-routing',
-            ],
+            argvPrefix: [options.nodeExecutable, runtime, 'model-routing'],
             pluginData: options.pluginData,
           },
         }
