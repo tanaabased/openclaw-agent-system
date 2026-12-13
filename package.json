@@ -80,11 +80,11 @@
       "minGatewayVersion": "2026.11.12"
     },
     "build": {
-      "openclawVersion": "2026.12.8",
-      "pluginSdkVersion": "2026.12.8"
+      "openclawVersion": "2026.12.9",
+      "pluginSdkVersion": "2026.12.9"
     },
     "agentSystem": {
-      "codexPlugin": "@openclaw/codex@2026.12.8",
+      "codexPlugin": "@openclaw/codex@2026.12.9",
       "codexPluginBefore": [
         {
           "hostVersion": "2026.12.1",
@@ -93,6 +93,10 @@
         {
           "hostVersion": "2026.12.8",
           "spec": "@openclaw/codex@2026.12.1"
+        },
+        {
+          "hostVersion": "2026.12.9",
+          "spec": "@openclaw/codex@2026.12.8"
         }
       ]
     },
@@ -207,7 +211,7 @@
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.7.0",
     "mocha": "^11.7.6",
-    "openclaw": "2026.12.8",
+    "openclaw": "2026.12.9",
     "prettier": "^3.9.6",
     "shellcheck": "^4.1.0",
     "tsx": "^4.22.4",

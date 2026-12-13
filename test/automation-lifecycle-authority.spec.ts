@@ -67,28 +67,19 @@ describe('agent/automation-lifecycle-authority', () => {
   });
   it('should bind scheduler identity through the shared host hook and clear it on run end', () => {
     const f = fixture();
-    const hooks = new Map<
-      string,
-      {
-        callback: (event: unknown, context: unknown) => unknown;
-        options?: { requiresToolAuthority?: true };
-      }
-    >();
+    const hooks = new Map<string, (event: unknown, context: unknown) => unknown>();
     registerAutomationLifecycleHooks(
       {
-        on: ((name, callback, options) => {
-          hooks.set(name, {
-            callback: callback as (event: unknown, context: unknown) => unknown,
-            options,
-          });
+        on: ((name, callback) => {
+          hooks.set(name, callback as (event: unknown, context: unknown) => unknown);
         }) as OpenClawPluginApi['on'],
       },
       f.authority,
     );
-    hooks.get('before_agent_reply')!.callback({}, f.context);
+    hooks.get('before_agent_reply')!({}, f.context);
     const admitted = f.authority.resolve(f.context)!;
     assert.equal(admitted.run.jobId, 'native-job');
-    hooks.get('agent_end')!.callback({}, f.context);
+    hooks.get('agent_end')!({}, f.context);
     assert.throws(() => admitted.assertCurrent());
     assert.equal(f.authority.resolve(f.context), undefined);
   });
