@@ -10,6 +10,9 @@ describe('agent/codex-automation-schedule', () => {
   it('should map named zones directly without changing requested clock fields', () => {
     for (const [cron, expected] of [
       ['15 * * * *', 'FREQ=HOURLY;BYMINUTE=15'],
+      ['*/20 * * * *', 'FREQ=HOURLY;BYMINUTE=0,20,40'],
+      ['0,30 9,12 * * *', 'FREQ=DAILY;BYHOUR=9,12;BYMINUTE=0,30'],
+      ['0,30 9,12 1,15 * *', 'FREQ=MONTHLY;BYHOUR=9,12;BYMINUTE=0,30;BYMONTHDAY=1,15'],
       ['30 8 * * *', 'FREQ=DAILY;BYHOUR=8;BYMINUTE=30'],
       ['0 9 * * 1-5', 'FREQ=WEEKLY;BYHOUR=9;BYMINUTE=0;BYDAY=MO,TU,WE,TH,FR'],
       ['0 8 1,15 * *', 'FREQ=MONTHLY;BYHOUR=8;BYMINUTE=0;BYMONTHDAY=1,15'],
@@ -18,6 +21,11 @@ describe('agent/codex-automation-schedule', () => {
         rule({ cron, timezone: 'Australia/Darwin' }),
         `DTSTART;TZID=Australia/Darwin:20261023T000000\nRRULE:${expected};BYSECOND=0`,
       );
+  });
+
+  it('should reject restricted months and ambiguous day combinations rather than widening the schedule', () => {
+    for (const calendar of ['0,30 9-12 * 1-5 1-5', '0,30 9-12 1,15 * 1-5'])
+      assert.throws(() => rule(calendar), /automation-schedule-unsupported/);
   });
 
   it('should leave valid timezone calendars to the native scheduler for daily and hourly rules', () => {
