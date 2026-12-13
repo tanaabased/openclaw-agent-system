@@ -59,6 +59,7 @@ export const githubV3Properties = {
         mode: Type.Optional(
           Type.Union([Type.Literal('plan'), Type.Literal('work'), Type.Literal('auto')]),
         ),
+        assignees: Type.Optional(identities()),
         reviewers: Type.Optional(identities()),
         assessment: customization,
         implementation: customization,
@@ -140,6 +141,10 @@ export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificat
               defaultAssignmentActor: true,
               recipients: [
                 { source: 'assignment-actor' as const, roles: ['assignee' as const] },
+                ...(issue.assignees ?? []).map((entry) => ({
+                  ...identity(entry),
+                  roles: ['assignee' as const],
+                })),
                 ...reviewers.map((pin) => ({ ...pin, roles: ['reviewer' as const] })),
               ],
             },

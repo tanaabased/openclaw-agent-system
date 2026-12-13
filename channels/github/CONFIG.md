@@ -266,6 +266,20 @@ Customize how the agent investigates an issue and produces its assessment or pla
 All three modes use assessment. Guidance can set planning priorities; changing the
 skill does not change which mode may proceed to implementation.
 
+### `assignees`
+
+| Type                                         | Required | Default |
+| -------------------------------------------- | -------- | ------- |
+| [Identity list](#identity-lists), users only | no       | `[]`    |
+
+Set `assignees: ['@lead']` to assign the PR to `@lead` in addition to whoever
+assigned the issue to the agent. [Manual launches](../../tools/dispatch/README.md#manual-issue-launch)
+have no assignment actor, so only the configured users are added. Delivery counts
+each user once and supports up to ten distinct assignees, including the assignment actor.
+
+This list doesn't change issue assignments, request reviews or grant permission
+to assign work or direct the agent through feedback.
+
 ### `effort` and `model`
 
 | Field    | Type or supported values                                         | Required | Default                                                                          |
@@ -346,10 +360,8 @@ GitHub UI changes and CODEOWNERS requests do not grant that authority.
 
 <a id="pull-request-recipients"></a>
 
-Delivery assigns the original assignment actor to the PR and adds these reviewers
-without removing existing assignees or review requests. Completed reviews are not
-requested again. [Manual launch](../../tools/dispatch/README.md#manual-issue-launch) has no assignment
-actor and therefore no assigner-derived default assignee.
+Delivery adds [assignees](#assignees) and reviewers without removing existing
+assignees or review requests. Completed reviews are not requested again.
 
 ## `github.review-request`
 
@@ -395,7 +407,7 @@ its native scheduled scan; it does not provide OpenClaw's pre-model condition gu
 
 ### Identity Lists
 
-Use a list of GitHub user identities for assignment actors and reviewers. Each
+Use a list of GitHub user identities for assignment actors, PR assignees and reviewers. Each
 entry can be a name, node ID, or pinned object:
 
 | Entry type | Format                    | Meaning                                                |
@@ -445,7 +457,7 @@ issue-assignment:
       node-id: U_kgDOExample
 ```
 
-Actors and reviewers must be users. Duplicate identities produce one effective
+Actors, assignees and reviewers must be users. Duplicate identities produce one effective
 grant or recipient. Bare names,
 numeric IDs, incomplete objects, and conflicting pins are rejected.
 

@@ -78,13 +78,13 @@ export function validateGitHubNotificationPolicy(
     { path: 'issue-assignment/allowed', identities: policy.issueAssignment?.allowed ?? [] },
     { path: 'review-request/allowed', identities: policy.reviewRequest?.allowed ?? [] },
   ];
-  const reviewers =
+  const recipients =
     policy.issueAssignment?.pullRequest?.recipients?.flatMap((entry) =>
       'source' in entry ? [] : [entry],
     ) ?? [];
   try {
     githubIdentitySet(
-      [...lists.flatMap(({ identities }) => identities), ...reviewers].filter(
+      [...lists.flatMap(({ identities }) => identities), ...recipients].filter(
         (entry) => !entry.reference,
       ),
     );
