@@ -2055,7 +2055,7 @@ describe('agent/openclaw task-feedback', () => {
       { action: 'report' },
     );
     assert.ok('response' in report);
-    assert.doesNotMatch(report.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(report.response, /Feedback:/);
     assert.equal((await fixtureState.record()).feedback!.events[0]!.intakeReportedAt, undefined);
   });
   it('should report a verified feedback delivery once across report retries and fixtureState.service restart', async () => {
@@ -2079,7 +2079,7 @@ describe('agent/openclaw task-feedback', () => {
     assert.ok('response' in first);
     assert.match(
       first.response,
-      /Feedback delivered to chat:.*owner\/repo#3.*\/chat\/receiver\/dashboard\/agent-system-issue-[a-f0-9]{64}.*1 item/,
+      /Feedback:.*owner\/repo#3.*\/chat\/receiver\/dashboard\/agent-system-issue-[a-f0-9]{64}.*1 item/,
     );
     assert.ok((await fixtureState.record()).feedback!.events[0]!.intakeReportedAt !== undefined);
     const retry = await fixtureState.service.run(fixtureState.manifest, fixtureState.root, caller, {
@@ -2259,7 +2259,7 @@ describe('agent/openclaw task-feedback', () => {
       { action: 'report' },
     );
     assert.ok('response' in report);
-    assert.doesNotMatch(report.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(report.response, /Feedback:/);
     assert.equal((await fixtureState.record()).feedback!.events[0]!.intakeReportedAt, undefined);
     fixtureState.loseSend = false;
     fixtureState.service = new OpenClawDispatch(fixtureState.service.dependencies);

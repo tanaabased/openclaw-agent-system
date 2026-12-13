@@ -232,7 +232,7 @@ export default function prepareDispatchReport(input: {
     const count = delivered.filter((entry) => entry.record === record).length;
     if (count)
       lines.push(
-        `- **Feedback delivered to chat:** [${issueLabel(record.intakeId ?? record.manualIssue?.id)}](codex://threads/${encodeURIComponent(record.threadId!)}) · ${count} item${count === 1 ? '' : 's'}`,
+        `- **Feedback:** [${issueLabel(record.intakeId ?? record.manualIssue?.id)}](codex://threads/${encodeURIComponent(record.threadId!)}) · ${count} item${count === 1 ? '' : 's'}`,
       );
   }
   if (delivered.length) lines.push('');

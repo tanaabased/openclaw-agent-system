@@ -64,7 +64,7 @@ describe('agent/codex-dispatch-report', () => {
     const report = prepareDispatchReport({ ...input, state: { ...state, records: [record] } });
     assert.equal(report.health, '');
     assert.match(report.response, /Awaiting reassignment:\*\* 1/);
-    assert.match(report.response, /Retirement pending:\*\* 0/);
+    assert.doesNotMatch(report.response, /Retirement pending:/);
     assert.match(report.response, /Slots:\*\* 0\/2/);
     assert.doesNotMatch(report.response, /retirement-worktree-dirty|Started|⚠️/);
     assert.deepEqual(record, before);
@@ -136,7 +136,7 @@ describe('agent/codex-dispatch-report', () => {
     const completed = prepareDispatchReport(current);
     assert.equal(completed.health, '');
     assert.match(completed.response, /DONT_NOTIFY/);
-    assert.match(completed.response, /\*\*Retirement pending:\*\* 0/);
+    assert.doesNotMatch(completed.response, /\*\*Retirement pending:/);
     assert.doesNotMatch(completed.response, /INTAKE RESUMED|problem has cleared/);
   });
 
@@ -158,7 +158,7 @@ describe('agent/codex-dispatch-report', () => {
     const first = prepareDispatchReport(current);
     assert.match(first.response, /Task retired; checkout retained/);
     assert.match(first.response, /retirement-worktree-shared/);
-    assert.match(first.response, /\*\*Retirement pending:\*\* 0/);
+    assert.doesNotMatch(first.response, /\*\*Retirement pending:/);
     assert.match(first.response, /<decision>NOTIFY<\/decision>/);
     assert.deepEqual(first.cleanupReported, [record.id]);
     record.retirement!.cleanupReportedAt = 4;
@@ -301,8 +301,8 @@ describe('agent/codex-dispatch-report', () => {
   it('should render quiet counts using the existing message rotation', () => {
     const report = prepareDispatchReport(input);
     assert.match(report.response, /DONT_NOTIFY/);
-    assert.match(report.response, /Active:\*\* 0 issues/);
-    assert.match(report.response, /Pending locally:\*\* 0/);
+    assert.doesNotMatch(report.response, /Active:/);
+    assert.doesNotMatch(report.response, /Pending:/);
     assert.match(report.response, /Slots:\*\* 0\/2 occupied/);
     assert.deepEqual(report.started, []);
     const message = report.response.split('<message>')[1]!.split('</message>')[0]!;
@@ -318,7 +318,7 @@ describe('agent/codex-dispatch-report', () => {
     assert.match(first.response, /NOTIFY/);
     assert.match(first.response, /> ## ❌ SCAN BLOCKED/);
     assert.match(first.response, /Technical detail:\*\* `intake-provider-unavailable`/);
-    assert.doesNotMatch(first.response, /Pending locally:/);
+    assert.doesNotMatch(first.response, /Pending:/);
     const next = { ...state, intakeHealth: first.health };
     assert.match(
       prepareDispatchReport({ ...input, state: next, intake: blocked }).response,
@@ -355,7 +355,7 @@ describe('agent/codex-dispatch-report', () => {
       slots: 3,
       state: { ...state, records: [record] },
     });
-    assert.doesNotMatch(first.response, /FEEDBACK ITEM DELIVERED TO CHATS/);
+    assert.doesNotMatch(first.response, /\*\*Feedback:/);
     assert.match(first.response, /Queued feedback:\*\* 4 items across 1 issue/);
     assert.match(first.response, /feedback-send-unresolved/);
     assert.match(first.response, /NOTIFY/);
@@ -399,11 +399,11 @@ describe('agent/codex-dispatch-report', () => {
     assert.equal(first.delivered.length, 3);
     assert.match(
       first.response,
-      /Feedback delivered to chat:\*\* \[owner\/repo#3\]\(codex:\/\/threads\/chat-one\) · 2 items/,
+      /Feedback:\*\* \[owner\/repo#3\]\(codex:\/\/threads\/chat-one\) · 2 items/,
     );
     assert.match(
       first.response,
-      /Feedback delivered to chat:\*\* \[owner\/repo#4\]\(codex:\/\/threads\/chat-two\) · 1 item/,
+      /Feedback:\*\* \[owner\/repo#4\]\(codex:\/\/threads\/chat-two\) · 1 item/,
     );
     assert.doesNotMatch(first.response, /DONT_NOTIFY|nothing new to report/);
     assert.deepEqual(records, before);
@@ -414,7 +414,7 @@ describe('agent/codex-dispatch-report', () => {
     current.state.intakeHealth = first.health;
     const repeated = prepareDispatchReport(current);
     assert.deepEqual(repeated.delivered, []);
-    assert.doesNotMatch(repeated.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(repeated.response, /Feedback:/);
     assert.match(repeated.response, /DONT_NOTIFY/);
   });
   it('should distinguish failed intake state from a temporary provider warning', () => {

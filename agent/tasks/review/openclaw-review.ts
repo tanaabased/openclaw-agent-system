@@ -5,6 +5,7 @@ import type { OpenClawDispatchState } from '../dispatch/openclaw-dispatch-state.
 import { buildControlUiSessionPath } from 'openclaw/plugin-sdk/session-discussion';
 import {
   reviewIntake,
+  mergeReviewActivity,
   reviewScanStatus,
   type ReviewNoticeItem,
 } from '../../../channels/github/presentation/review.ts';
@@ -72,6 +73,10 @@ const reviewOwner = (record: OpenClawDispatchState['records'][number]) => [
   dispatchOwner(record),
   record.nativeTurns?.filter((entry) => entry.role === 'review'),
 ];
+
+// Only the current coordinator's display copy, never a workflow prerequisite.
+type ReviewBatch = { run: string; items: ReviewNoticeItem[]; deferred: ReviewDeferral[] };
+const reports = new WeakMap<object, Map<string, ReviewBatch>>();
 
 class ReviewCapacityTaken extends Error {}
 
@@ -551,23 +556,38 @@ export default async function openClawReview(
     const deferred: ReviewDeferral[] = [];
     const work = reviewWorkReads(deps, binding.scope, client.account, state.resetGeneration);
     work.prune(new Set(active.map((record) => record.id)));
-    const scanCard = async (obstacles: ReviewObstacle[], waiting: ReviewNoticeItem[]) => {
-      const outcome = obstacles.length
-        ? 'obstacles'
-        : waiting.length
-          ? 'waiting'
-          : deferred.length
-            ? 'partial'
-            : 'empty';
-      return reviewIntake(outcome, [...obstacles, ...waiting], {
-        deferred,
+    const runKey = JSON.stringify([caller.sessionKey, caller.runId, state.resetGeneration]);
+    const scopes = reports.get(deps) ?? new Map<string, ReviewBatch>();
+    const prior = scopes.get(binding.scope);
+    const batch: ReviewBatch =
+      coordinator && prior?.run === runKey ? prior : { run: runKey, items: [], deferred: [] };
+    if (coordinator) {
+      reports.set(deps, scopes);
+      scopes.set(binding.scope, batch);
+    }
+    const scanCard = async (
+      obstacles: ReviewObstacle[],
+      waiting: ReviewNoticeItem[],
+      delivery?: ReviewNoticeItem,
+      includeStatus = true,
+    ) => {
+      batch.items = mergeReviewActivity(batch.items, [
+        ...obstacles.map((item) => ({ ...item, activity: 'obstacles' as const })),
+        ...waiting.map((item) => ({ ...item, activity: 'waiting' as const })),
+        ...(delivery ? [delivery] : []),
+      ]);
+      batch.deferred = [...batch.deferred, ...deferred].slice(0, 8);
+      return reviewIntake('empty', batch.items, {
+        deferred: batch.deferred,
         debug: manifest.debug,
-        status: reviewScanStatus(
-          state.records,
-          policy.maxConcurrentItems,
-          openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup),
-          await deps.claims?.store.read(),
-        ),
+        status: includeStatus
+          ? reviewScanStatus(
+              state.records,
+              policy.maxConcurrentItems,
+              openClawCapacity(state, policy.maxConcurrentItems, state.issuePickup),
+              await deps.claims?.store.read(),
+            )
+          : undefined,
       });
     };
     if (input.operation === 'scan') {
@@ -720,19 +740,27 @@ export default async function openClawReview(
           }),
         )
       : candidates;
-    const finish = async <T extends object>(result: T) => {
-      const conflicts: ReviewObstacle[] = [];
-      const notices = await saveNotices(conflicts);
-      if (!notices.length && !conflicts.length) return result;
-      return {
-        ...result,
-        presentation: [
-          reviewIntake(conflicts.length ? 'obstacles' : 'waiting', [...conflicts, ...notices]),
-          'presentation' in result ? result.presentation : undefined,
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-      };
+    let deliveryNotice: ReviewNoticeItem | undefined;
+    const finish = async <T extends { status: string }>(result: T) => {
+      const notices = await saveNotices(obstacles);
+      const terminal = ['unchanged', 'partial', 'obstacles'].includes(result.status);
+      if (
+        !terminal &&
+        !deliveryNotice &&
+        !notices.length &&
+        !obstacles.length &&
+        !waiting.length &&
+        !deferred.length
+      )
+        return result;
+      const presentation = await scanCard(
+        obstacles,
+        [...waiting, ...notices],
+        deliveryNotice,
+        terminal,
+      );
+      if (terminal && scopes.get(binding.scope) === batch) scopes.delete(binding.scope);
+      return { ...result, presentation };
     };
     let attempted = 0;
     const perAdmission = observationBudget?.itemAllowance(candidates.length) ?? 0;
@@ -772,7 +800,7 @@ export default async function openClawReview(
             return {
               status: observed.status,
               target: url,
-              ...(waiting.length ? { presentation: reviewIntake('waiting', waiting) } : {}),
+              ...(waiting.length ? { presentation: await scanCard(obstacles, waiting) } : {}),
             };
           continue;
         }
@@ -803,7 +831,7 @@ export default async function openClawReview(
                   return {
                     status: 'at-capacity',
                     target,
-                    presentation: reviewIntake('waiting', waiting),
+                    presentation: await scanCard(obstacles, waiting),
                   };
                 return;
               }
@@ -994,10 +1022,10 @@ export default async function openClawReview(
                 sessionKey: record.threadId!,
                 exactKey: true,
               }) ?? undefined;
-            return {
-              status: receipt.status,
+            deliveryNotice = {
               target: url,
-              presentation: reviewIntake(
+              chat,
+              activity:
                 receipt.status === 'delivered'
                   ? resumed
                     ? 'resumed'
@@ -1005,18 +1033,13 @@ export default async function openClawReview(
                   : receipt.status === 'pending'
                     ? 'waiting'
                     : 'obstacles',
-                [
-                  {
-                    target: url,
-                    chat,
-                    ...(receipt.status === 'delivered' ? {} : { code: receipt.status }),
-                  },
-                ],
-              ),
+              ...(receipt.status === 'delivered' ? {} : { code: receipt.status }),
             };
+            return { status: receipt.status, target: url };
           });
           if (!target && ['pending', 'busy'].includes(delivery.status)) {
-            waiting.push({ target: url, code: delivery.status });
+            waiting.push({ target: url, code: delivery.status, chat: deliveryNotice?.chat });
+            deliveryNotice = undefined;
             return;
           }
           return delivery;
@@ -1079,6 +1102,7 @@ export default async function openClawReview(
           : await deliver(state, reserved, save, fresh);
         if (result) return finish(result);
       } catch (error) {
+        deliveryNotice = undefined;
         signal.throwIfAborted();
         if (error instanceof ReviewCapacityTaken) {
           waiting.push({ target: reviewTarget(record), code: 'at-capacity' });
@@ -1086,7 +1110,7 @@ export default async function openClawReview(
             return {
               status: 'at-capacity',
               target,
-              presentation: reviewIntake('waiting', waiting),
+              presentation: await scanCard(obstacles, waiting),
             };
           continue;
         }
@@ -1111,9 +1135,6 @@ export default async function openClawReview(
     return finish({
       status: obstacles.length ? 'obstacles' : deferred.length ? 'partial' : 'unchanged',
       ...(obstacles.length ? { obstacles } : {}),
-      ...(pendingNotices.size && !obstacles.length && !waiting.length && !deferred.length
-        ? {}
-        : { presentation: await scanCard(obstacles, waiting) }),
     });
   };
   if (!input.target && ['context', 'publish', 'reconcile'].includes(input.operation)) {

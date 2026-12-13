@@ -180,14 +180,23 @@ that needs reconciliation uses `intake-automation-update-required`:
 > - **Technical detail:** `intake-automation-update-required`
 ```
 
-List each started item as **Issue:** followed by its repository and number linked
-to its work destination. Do not add an “Open chat” label or duplicate GitHub link.
-Reserve **Feedback** for incoming comments and review feedback, and **Review** for
-requests to review a pull request when those intake capabilities are available.
-Follow with **Managing**, **Pending**, and **Slots** facts. Codex quiet checks reuse the existing time-based message rotation. Native OpenClaw
+Show one intake card per check, not one per operation. Group activity bullets
+above an unbulleted footer. Use **Issue** for new assignments and **Feedback**
+with a delivered item count for each destination. Use 🔎 for review intake.
+Group **Review**, **Review resumed**, and **Review pending** rows. Link the
+repository and number directly to the native chat when available, otherwise
+link a pending review to its PR. Don’t repeat the link or infer a published
+verdict from a chat starting or resuming.
+
+Show **Active** and locally **Pending** counts together. Follow with any
+ownership, retirement, reassignment, or queued feedback counts. Omit zero or
+unknown counters. Keep **Slots** as occupied/total even when idle, and show
+available slots when positive.
+
+Codex quiet checks reuse the existing time-based message rotation. Native OpenClaw
 healthy, unchanged checks produce no model turn and no card. Show a new or materially
 changed blocker once, suppress identical repeats, and show verified recovery once.
-Use native conversation destinations for OpenClaw issue links. Omit unknown counts rather than showing zero.
+Use native conversation destinations for OpenClaw issue links.
 Warnings and errors explain the affected item or intake operation and its next action;
 include the exact project folder when registration is needed and a bounded diagnostic
 when useful. Provider failures name Git or GitHub, include its safe bounded detail
@@ -195,12 +204,14 @@ and supplied HTTP status, and distinguish access failures from temporary delays.
 Preserve successful starts in a report that also contains an obstacle.
 
 ```markdown
-> ## 📥 INTAKE COMPLETE — 2 ISSUES STARTED
+> ## 📥 ISSUE ASSIGNMENTS CHECKED — 2 STARTED · 1 FEEDBACK ITEM
 >
-> - **Issue:** [example/project #7](codex://threads/example-7)
-> - **Issue:** [example/project #8](codex://threads/example-8)
+> - **Issue:** [example/project#7](codex://threads/example-7)
+> - **Issue:** [example/project#8](codex://threads/example-8)
 >
-> **Managing:** 5 issues · **Pending:** 1
+> - **Feedback:** [example/project#6](codex://threads/example-6) · 1 item
+>
+> **Active:** 5 issues · **Pending:** 1
 > **Slots:** 2/2 occupied
 > Pending issues will start when a slot becomes available.
 ```

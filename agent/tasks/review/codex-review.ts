@@ -871,7 +871,7 @@ export default async function codexReview(
       }
       const presentation = reviewIntake(
         obstacles.length ? 'obstacles' : waiting.length ? 'waiting' : 'empty',
-        [...obstacles, ...waiting],
+        [...obstacles, ...waiting.map((item) => ({ ...item, activity: 'waiting' as const }))],
         {
           status: reviewScanStatus(
             state.records,

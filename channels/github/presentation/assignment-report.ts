@@ -1,3 +1,4 @@
+import intakeFooter, { counted } from './intake-footer.ts';
 import workflowNotice from '../../../agent/workflow-notice.ts';
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import { githubNotificationQuote as quote } from './card.ts';
@@ -21,22 +22,12 @@ export function assignmentReport(input: {
   lines: string[];
 }) {
   const lines = [...input.lines];
-  lines.push(`- **Active:** ${input.active} issues`);
-  if (!input.blocker && input.pending !== undefined)
-    lines.push(
-      `- **Pending locally:** ${input.pending}`,
-      `- **Owned elsewhere:** ${input.ownedElsewhere ?? 0}`,
-    );
-  if (input.queuedFeedback) {
-    const { items, owners } = input.queuedFeedback;
-    lines.push(
-      `- **Queued feedback:** ${items} item${items === 1 ? '' : 's'} across ${owners} issue${owners === 1 ? '' : 's'}`,
-    );
-  }
+  if (lines.at(-1)) lines.push('');
   lines.push(
-    `- **Retirement pending:** ${input.retirementPending}`,
-    `- **Awaiting reassignment:** ${input.awaitingReassignment}`,
-    `- **Slots:** ${input.capacity.occupied}/${input.slots} occupied · ${input.capacity.available} available`,
+    intakeFooter(
+      input.blocker ? { ...input, pending: undefined, ownedElsewhere: undefined } : input,
+      'issue',
+    ),
   );
   if (input.blocker) {
     const notice = workflowNotice({
@@ -54,18 +45,23 @@ export function assignmentReport(input: {
         ? 'The coordinator will continue pending assignments on the next check.'
         : 'Pending issues will start when a slot becomes available.',
     );
+  const activity = [
+    input.started &&
+      (input.delivered ? input.started : counted(input.started, 'issue')) + ' started',
+    input.delivered && counted(input.delivered, 'feedback item'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const title = input.problems
     ? '⚠️ Issue assignments checked — some items need attention'
-    : input.started
-      ? `📥 Issue assignments checked — ${input.started} issue${input.started === 1 ? '' : 's'} started`
-      : input.delivered
-        ? `📥 Issue assignments checked — ${input.delivered} feedback item${input.delivered === 1 ? '' : 's'} delivered to chats`
-        : input.recovered
-          ? '📥 ' + input.recovered
-          : input.retiring
-            ? '📥 Issue assignments checked — retirement in progress'
-            : input.pending
-              ? `📥 Issue assignments checked — ${input.pending} issue${input.pending === 1 ? '' : 's'} pending locally`
-              : '📥 Issue assignments checked';
+    : activity
+      ? '📥 Issue assignments checked — ' + activity
+      : input.recovered
+        ? '📥 ' + input.recovered
+        : input.retiring
+          ? '📥 Issue assignments checked — retirement in progress'
+          : input.pending
+            ? `📥 Issue assignments checked — ${input.pending} issue${input.pending === 1 ? '' : 's'} pending locally`
+            : '📥 Issue assignments checked';
   return quote(['## ' + title.toUpperCase(), '', ...lines].join('\n'));
 }
