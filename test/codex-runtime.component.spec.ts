@@ -169,8 +169,9 @@ describe('agent/codex-runtime', () => {
     const data = join(root, 'data');
     const workspace = join(root, 'workspace');
     const runtime = resolve('dist/codex/codex-runtime.js');
-    const run = (...args: string[]) =>
-      spawnSync(process.execPath, [runtime, 'operator', '--plugin-data', data, ...args, '--json'], {
+    const run = (...args: string[]) => operator(...args, '--json');
+    const operator = (...args: string[]) =>
+      spawnSync(process.execPath, [runtime, 'operator', '--plugin-data', data, ...args], {
         cwd: root,
         encoding: 'utf8',
         input: '',
@@ -204,6 +205,13 @@ describe('agent/codex-runtime', () => {
       assert.equal(doctor.status, 1);
       assert.equal(JSON.parse(doctor.stdout).status, 'drift');
       assert.match(doctor.stderr, /agent-system:cli/);
+      const human = operator('doctor');
+      assert.equal(human.status, 1, human.stderr);
+      assert.match(human.stdout, /environment[\s\S]*setup\s+drift[\s\S]*storage[\s\S]*database: /u);
+      assert.doesNotMatch(human.stdout, /\x60[^\n]*\.sqlite\x60/u);
+      const repeated = operator('install', '--non-interactive', '--skip-setup-host');
+      assert.equal(repeated.status, 0, repeated.stderr);
+      assert.match(repeated.stdout, /\d+ unchanged[\s\S]*storage[\s\S]*database: /u);
       assert.notEqual(run('credentials', 'set', 'op', '--stdin', '--from-env').status, 0);
       const credentials = run('credentials', 'set', 'op', '--from-env', 'CI_OP_TOKEN');
       assert.equal(credentials.status, 0, credentials.stderr);

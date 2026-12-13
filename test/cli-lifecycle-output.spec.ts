@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 
-import ansis from 'ansis';
+import ansis, { Ansis } from 'ansis';
 import stringWidth from 'fast-string-width';
 
 import { createCliStyles, type CliStyles, renderCliLifecycleTable } from '../cli/output.ts';
 import { lifecycleTableLines } from '../core/lifecycle-presentation.ts';
 import lifecycleDetails from '../cli/lifecycle-details.ts';
+import writeLifecycleReport from '../cli/lifecycle-report.ts';
 import { doctorFindings, installOutcomes } from './lifecycle-presentation-fixtures.ts';
 
 const renderTable = (...args: Parameters<typeof renderCliLifecycleTable>) =>
@@ -13,6 +14,7 @@ const renderTable = (...args: Parameters<typeof renderCliLifecycleTable>) =>
 
 const plainStyles = createCliStyles({ NO_COLOR: '1' });
 const markerStyles: CliStyles = {
+  ...plainStyles,
   accent: (value) => `<accent>${value}</accent>`,
   action: (value) => `<action>${value}</action>`,
   bold: (value) => `<bold>${value}</bold>`,
@@ -25,6 +27,68 @@ const markerStyles: CliStyles = {
 };
 
 describe('cli/lifecycle-output', () => {
+  it('should use the same emphasis for totals and rows in compact lifecycle sections', () => {
+    const items = [
+      ...doctorFindings,
+      ...installOutcomes,
+      ...['ZEBRA', 'ALPHA'].map((name, index) => ({
+        component: 'automations',
+        code: 'automation-healthy',
+        automationName: name,
+        stepId: String(index),
+        status: 'healthy' as const,
+        message: `Automation ${index}: healthy`,
+      })),
+    ];
+    const render = (styles: CliStyles, terminalColumns: number) => {
+      const stdout: string[] = [];
+      writeLifecycleReport(
+        {
+          styles,
+          terminalColumns,
+          output: { writeStdout: (value) => stdout.push(value), writeStderr() {} },
+        },
+        items,
+        '/Work/LongWorkspacePath/AgentX',
+        'AgentX',
+      );
+      return stdout.join('');
+    };
+    const styles = createCliStyles({ FORCE_COLOR: '3' });
+    const colored = render(styles, 160);
+    const plain = ansis.strip(colored);
+    assert.equal(plain, render(plainStyles, 160));
+    assert.match(
+      plain,
+      /system & agent +─+\nagent[\s\S]*\n\nenvironment +─+\npath[\s\S]*tools & access +─+\ngit /u,
+    );
+    assert.match(
+      plain,
+      /automations +─+\nautomation +healthy +name: ALPHA\nautomation +healthy +name: ZEBRA/u,
+    );
+    const terminal = new Ansis(3);
+    assert.ok(colored.includes(terminal.green('4 healthy')));
+    assert.ok(colored.includes(terminal.green('healthy')));
+    assert.ok(colored.includes(styles.section('system & agent')));
+    assert.ok(colored.includes(styles.field('2 unchanged')));
+    assert.ok(colored.includes(styles.field('unchanged')));
+    for (const status of ['created', 'updated', 'removed']) {
+      assert.ok(colored.includes(styles.bold(styles.action('1 ' + status))));
+      assert.ok(colored.includes(styles.bold(styles.action(status))));
+    }
+    assert.ok(colored.includes(styles.warning('1 manual')));
+    assert.ok(colored.includes(styles.error('2 blocked')));
+    const narrow = render(plainStyles, 32);
+    assert.equal(ansis.strip(render(styles, 32)), narrow);
+    assert.ok(
+      narrow
+        .trimEnd()
+        .split('\n')
+        .every((line) => stringWidth(line) <= 32),
+    );
+    assert.ok(narrow.replace(/\s+/gu, ' ').includes('Keep the full remediation available'));
+  });
+
   it('should keep retired confirmations dim and real retirement problems actionable', () => {
     const rows = lifecycleTableLines([
       lifecycleDetails({

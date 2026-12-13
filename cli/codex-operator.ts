@@ -265,7 +265,7 @@ export default async function runCodexOperator(pluginData: string, args: string[
         message: 'run Agent System Install in Codex to reconcile schedules.',
       });
     const status = doctorStatus(findings);
-    presentDoctor(view, { ...result, status }, findings, result.agentId);
+    presentDoctor(view, { ...result, status }, findings, result.agentId, 'codex');
     if (status !== 'healthy') process.exitCode = 1;
   });
   const install = installCommand(root);

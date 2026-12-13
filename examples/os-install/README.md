@@ -40,7 +40,9 @@ grep -F 'code=github-repository-owners-removed' "$TMPDIR/retired-scope.stderr" |
 
 # should install the scenario agent with a component-first table without color
 cd "$GITHUB_WORKSPACE/examples/os-install/data"
-NO_COLOR=1 openclaw agent-system install | grep -F 'agent' | grep -F 'created' | grep -F 'id: install-data'
+output=$(NO_COLOR=1 openclaw agent-system install)
+printf '%s\n' "$output" | grep -F 'system & agent'
+printf '%s\n' "$output" | grep -F 'agent' | grep -F 'created' | grep -F 'id: install-data'
 
 # should report every foundational component as unchanged in json on repeated install
 cd "$GITHUB_WORKSPACE/examples/os-install/data"

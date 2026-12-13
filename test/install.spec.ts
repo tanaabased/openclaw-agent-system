@@ -610,7 +610,13 @@ describe('cli/install', () => {
       const rows = text.split('\n').filter((row) => /^(agent|path|git|github)\s/.test(row));
       assert.deepEqual(
         rows.map((row) => row.trim().split(/\s/).filter(Boolean).slice(0, 2)),
-        outcomes.map(({ component, status }) => [component, status]),
+        [
+          ['agent', 'unchanged'],
+          ['path', 'updated'],
+          ['path', 'removed'],
+          ['git', 'created'],
+          ['github', 'unchanged'],
+        ],
       );
       const json = createHarness({
         install,
@@ -886,8 +892,7 @@ describe('cli/install', () => {
     const rows = output.join('').trim().split('\n');
     assert.deepEqual(
       rows
-        .filter(Boolean)
-        .slice(0, 7)
+        .filter((row) => /^(agent|path|github)\s+(created|updated)\s/u.test(row))
         .map((row) => row.trim().split(/\s+/).slice(0, 2)),
       [
         ['agent', 'created'],
@@ -932,6 +937,37 @@ describe('cli/install', () => {
     assert.match(diagnostics.join(''), /⚠ warning\n {2}path: The existing/u);
   });
 
+  it('should show database names without markdown or repeated status on install', async () => {
+    const { run, output } = createHarness({
+      install: {
+        agentId: 'data',
+        workspaceDir: '/workspace',
+        warnings: [],
+        outcomes: [
+          {
+            component: 'agent-system-storage',
+            code: 'agent-system-storage-ready',
+            status: 'unchanged',
+            message: '`Shared.db` is ready',
+          },
+          {
+            component: 'agent-storage',
+            code: 'agent-storage-ready',
+            status: 'updated',
+            message: '`Agent.db` updated',
+          },
+        ],
+      },
+    });
+    await run();
+    const text = output.join('');
+    assert.match(text, /1 updated.*1 unchanged/u);
+    assert.match(
+      text,
+      /agent-storage +updated +database: Agent\.db\nagent-system-storage +unchanged +database: Shared\.db\n/u,
+    );
+  });
+
   it('should report explicit unchanged outcomes for every component', async () => {
     const { output, run } = createHarness({
       install: {
@@ -966,8 +1002,7 @@ describe('cli/install', () => {
     const rows = output.join('').trim().split('\n');
     assert.deepEqual(
       rows
-        .filter(Boolean)
-        .slice(0, 3)
+        .filter((row) => /^(agent|path|github)\s+unchanged\s/u.test(row))
         .map((row) => row.trim().split(/\s+/).slice(0, 2)),
       [
         ['agent', 'unchanged'],
@@ -978,7 +1013,7 @@ describe('cli/install', () => {
     assert.deepEqual(rows.slice(-2), ['', 'workspace  /workspace']);
   });
 
-  it('should retain operation order and keep warning codes in json diagnostics', async () => {
+  it('should group only the human report and keep operation order and warning codes in json', async () => {
     const installed: AgentInstallResult = {
       agentId: 'tanaabot',
       outcomes: structuredClone(installOutcomes),
@@ -1013,10 +1048,18 @@ describe('cli/install', () => {
           .filter((row) => /^(agent|path|git|github)\s/.test(row));
         assert.deepEqual(
           rows.map((row) => row.trim().split(/\s+/).slice(0, 2)),
-          installed.outcomes.map(({ component, status }) => [component, status]),
+          [
+            ['agent', 'unchanged'],
+            ['path', 'updated'],
+            ['path', 'removed'],
+            ['git', 'created'],
+            ['github', 'unchanged'],
+          ],
         );
         assert.ok(text.split('\n').some((row) => row.startsWith('  ')));
-        for (const { message } of installed.outcomes) {
+        assert.match(text, /registration\s+and\s+identity/u);
+        for (const { message, code } of installed.outcomes) {
+          if (code === 'agent-unchanged') continue;
           assert.ok(text.replace(/\s+/g, ' ').includes(message));
         }
         assert.match(

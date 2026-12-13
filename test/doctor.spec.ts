@@ -67,6 +67,48 @@ describe('cli/doctor', () => {
     }
   });
 
+  it('should retain independent codex checks alongside standalone migration guidance', () => {
+    const stdout: string[] = [];
+    presentDoctor(
+      {
+        output: { writeStdout: (value) => stdout.push(value), writeStderr() {} },
+        styles: createCliStyles({ NO_COLOR: '1' }),
+        terminalColumns: 160,
+      },
+      { workspaceDir: '/Workspace' },
+      [
+        {
+          component: 'agent-storage',
+          status: 'drift',
+          code: 'agent-storage-migrations-pending',
+          storageMigration: { database: 'Agent.db', pending: ['v1'] },
+          message: '`Agent.db` has pending migrations',
+          remediation: 'run Agent System install',
+        },
+        {
+          component: 'setup',
+          stepId: 'Build',
+          status: 'healthy',
+          code: 'setup-healthy',
+          message: 'Setup step Build is healthy.',
+        },
+        {
+          component: 'shell-launcher',
+          status: 'healthy',
+          code: 'launcher-ready',
+          message: '/Work/Bin/agent-system',
+        },
+      ],
+      'sample',
+      'codex',
+    );
+    const text = stdout.join('');
+    assert.match(text, /database: Agent\.db; pending: v1; run agent-system install/u);
+    assert.match(text, /path: \/Work\/Bin\/agent-system/u);
+    assert.match(text, /setup +healthy +id: Build\n/u);
+    assert.doesNotMatch(text, /openclaw|remaining checks not run|\x60/u);
+  });
+
   it('should show recovery alongside a pending database migration', () => {
     const output: string[] = [];
     presentDoctor(
@@ -265,20 +307,30 @@ describe('cli/doctor', () => {
         const rows = text
           .split('\n')
           .map((row) => row.trim())
-          .filter((row) => /^\S+\s+(blocked|warning|drift|manual|healthy)\s/.test(row));
+          .filter((row) => /^[a-z-]+\s+(blocked|warning|drift|manual|healthy)\s/.test(row));
         assert.deepEqual(
           rows.map((row) => row.split(/\s+/).slice(0, 2)),
           [
+            ['agent', 'healthy'],
+            ['security', 'warning'],
+            ['path', 'drift'],
             ['git', 'blocked'],
             ['github', 'blocked'],
-            ['security', 'warning'],
-            ['github-notifications', 'manual'],
-            ['path', 'drift'],
-            ['agent', 'healthy'],
             ['tool-access', 'healthy'],
+            ['github-notifications', 'manual'],
           ],
         );
-        for (const { message, remediation } of result.findings) {
+        assert.match(
+          text.replace(/\s+/gu, ' '),
+          /2 blocked.*1 drift.*1 warning.*1 manual.*2 healthy/u,
+        );
+        assert.ok(
+          text
+            .replace(/\s+/gu, ' ')
+            .includes('id: ' + result.agentId + '; registration and identity'),
+        );
+        for (const { message, remediation, code } of result.findings) {
+          if (code === 'agent-ready') continue;
           const normalized = text.replace(/\s+/g, ' ');
           assert.ok(normalized.includes(message));
           if (remediation) assert.ok(normalized.includes(remediation));

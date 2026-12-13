@@ -23,6 +23,19 @@ and one `automation` row per job. Keep status in its own column; do not repeat a
 healthy status in the details. Doctor and Install, including completed outcomes
 on partial failure, use the same human projection.
 
+Show nonempty sections in order: system & agent, environment, tools & access,
+storage, notifications, automations. Use bold colored headings with a dim rule,
+not colored check IDs. Keep one set of column widths across sections. Sort the
+display copy by component, then step ID or displayed automation name. Preserve
+the order of tied rows, operations and JSON results.
+
+Count displayed statuses above the sections. Use the same style for each count
+and its row: regular green for healthy, bold teal for created, updated and
+removed, yellow for manual, drift and warning, red for blocked, and dim for
+unchanged, skipped and neutral. Bold the component on attention rows. Keep
+unchanged and healthy details dim. Use plain labels such as `database:` and
+`path:` instead of Markdown punctuation. Keep unrecognized external text intact.
+
 Put unquoted literal names and labeled identifiers in the detail column:
 `name: ISSUE ASSIGNMENTS; mode: persistent; thread: ***9c31; outcome: reused`.
 Doctor and Install use the returned scheduler-derived `automationName`, uppercase
@@ -67,7 +80,7 @@ Semantic colors use the terminal's own ANSI palette so they match its theme.
 | Failure                      | `error`   | Terminal red                  |
 | Information                  | `notice`  | Terminal cyan                 |
 | Supporting detail            | `field`   | Dim terminal foreground       |
-| Manual and skipped status    | `field`   | Dim terminal foreground       |
+| Skipped status               | `field`   | Dim terminal foreground       |
 | Section titles               | `bold`    | Uncolored terminal foreground |
 
 Color labels, statuses, and focal targets—not entire explanations. Healthy and
@@ -82,10 +95,10 @@ same content and layout.
   spaces between aligned columns, measuring terminal cells rather than string
   length. Do not indent the whole table as though it were a nested list.
 - Use explicit `rowPadding: 0 | 1` through the shared table helper. Compact
-  summaries default to `0`; lifecycle tables default to `1` blank line between
+  summaries and grouped Doctor and Install reports use `0`, with a blank line
+  between sections. Other lifecycle tables default to `1` blank line between
   logical rows. Keep wrapped lines within a row together. Keep the workspace
-  footer flush left and precede it with a blank line. Doctor displays attention
-  first; Install preserves operation order.
+  footer flush left and precede it with a blank line.
 - Separate setup steps with a blank line, indent step labels by two spaces and
   check/apply details by four. Preserve full commands, timeouts, and step order.
 - Separate message blocks with a blank line. Indent message bodies by two spaces.
