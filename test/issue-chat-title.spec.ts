@@ -33,6 +33,18 @@ describe('agent/issue-chat-title', () => {
     }
   });
 
+  it('should collapse matching metadata around the review label without editing issue prose', () => {
+    const review = (title: string) => issueChatTitle(title, 909, 'owner/repo', 'review');
+    for (const title of [
+      'Review #909: Verify managed GitHub identity over REST',
+      '#909: Review #909: Verify managed GitHub identity over REST',
+    ]) {
+      assert.equal(review(title), '#909: REVIEW VERIFY MANAGED GITHUB IDENTITY OVER REST');
+    }
+    assert.equal(review('Review #910: Fix #909!'), '#909: REVIEW #910: FIX #909!');
+    assert.equal(format('#149: Review #149: Fix!'), '#149: REVIEW #149: FIX!');
+  });
+
   it('should normalize the reported dash and whitespace prefixes', () => {
     assert.equal(format('EMORI #149 - Fix login timeout'), '#149: FIX LOGIN TIMEOUT');
     assert.equal(format('#149 Fix login timeout'), '#149: FIX LOGIN TIMEOUT');
