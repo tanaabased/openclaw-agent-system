@@ -34,13 +34,15 @@ Use `agent_system_github` for GitHub work when the active agent manifest contain
 
 ## When to Use
 
-- Work with GitHub repositories, issues, pull requests, checks, releases, Actions, or API queries.
+- Work with GitHub repositories, issues, pull request inspection, checks, releases, Actions, or API queries. Outside managed tasks, use this skill for ordinary pull request creation and updates too.
 - Use the active agent's declared GitHub identity instead of Gateway-wide credentials.
 - Prefer this integration over `exec`, direct `gh`, HTTP, SDKs, or unrelated GitHub integrations.
 
 ## When Not to Use
 
-- Use [Git CLI](../git-cli/SKILL.md) for local working-tree, branch, commit, or push operations.
+- In a managed issue chat, route requests to open or update the task’s PR, including draft requests, to [Task Implementation](../task-implementation/SKILL.md#workflow) before pushing. Use managed delivery for publication, linking, native attachment, and the PR card. Don’t substitute `gh pr create` or `gh pr edit`.
+- If the operator requests a new draft and managed delivery has no draft option, explain the limitation before publishing. Don’t open a ready PR instead. If a PR already exists, reconcile or link that PR rather than creating another.
+- Use [Git CLI](../git-cli/SKILL.md) for local working-tree and branch operations, commits, and pushes outside managed delivery.
 - Do not use this skill when the active agent manifest does not configure `github`.
 - Do not use it to manage GitHub authentication, aliases, extensions, or Agent System's generated config.
 
