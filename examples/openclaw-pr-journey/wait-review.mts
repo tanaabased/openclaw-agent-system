@@ -116,6 +116,7 @@ while (Date.now() < deadline) {
       fileURLToPath(new URL('../../scripts/wait-for-automation-run.mjs', import.meta.url)),
       job,
       run.runId,
+      'quiet-review',
     ],
     { timeout: remaining(), stdio: ['ignore', 2, 2] },
   );
