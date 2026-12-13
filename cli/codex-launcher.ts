@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 // the installed launcher is copied out of the plugin cache. resolve the active plugin on every run.
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
@@ -43,7 +44,12 @@ async function main(args: string[]) {
     throw new Error(
       'installed plugin cache disagrees with Codex. refresh the Agent System plugin.',
     );
-  const runtime = join(root, 'dist/codex/codex-runtime.js');
+  const runtime = join(
+    root,
+    existsSync(join(root, 'codex/codex-runtime.js'))
+      ? 'codex/codex-runtime.js'
+      : 'dist/codex/codex-runtime.js',
+  );
   const data = join(home, 'plugins/data', 'agent-system-' + marketplaceName);
   process.execve!(
     process.execPath,

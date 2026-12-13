@@ -40,14 +40,14 @@ function fixture() {
     'openclaw.plugin.json': '{"id":"test","version":"9.9.9"}',
     'skills/example/SKILL.md': 'retained skill',
     'assets/icon.png': Buffer.from([0, 255, 128, 10]),
-    'dist/unrelated.map': 'not a runtime source map',
-    'dist/index.js': 'export const value = 1;\n//# sourceMappingURL=index.js.map\n',
-    'dist/memory-secret-provider-entry.js': 'export default "unchanged";\n',
-    'dist/codex/codex-runtime.js':
+    'unrelated.map': 'not a runtime source map',
+    'index.js': 'export const value = 1;\n//# sourceMappingURL=index.js.map\n',
+    'memory-secret-provider-entry.js': 'export default "unchanged";\n',
+    'codex/codex-runtime.js':
       '#!/usr/bin/env node\nprocess.stdout.write("ok");\n//# sourceMappingURL=codex-runtime.js.map\r\n',
-    'dist/index.js.map': '{"sources":[]}',
-    'dist/memory-secret-provider-entry.js.map': '{"sources":[]}',
-    'dist/codex/codex-runtime.js.map': '{"sources":[]}',
+    'index.js.map': '{"sources":[]}',
+    'memory-secret-provider-entry.js.map': '{"sources":[]}',
+    'codex/codex-runtime.js.map': '{"sources":[]}',
   };
   return Object.entries(files).map(([name, contents]) => ({
     header: { name: `package/${name}`, type: 'file' as const, mode: 0o755 },
@@ -65,9 +65,9 @@ describe('scripts/clawhub-fallback', () => {
     assert.deepEqual(original, preserved);
     assert.equal(retained.length, entries.length - 3);
     const removed = new Set([
-      'package/dist/index.js.map',
-      'package/dist/memory-secret-provider-entry.js.map',
-      'package/dist/codex/codex-runtime.js.map',
+      'package/index.js.map',
+      'package/memory-secret-provider-entry.js.map',
+      'package/codex/codex-runtime.js.map',
     ]);
     assert.deepEqual(
       new Set(retained.map(({ header }) => header.name)),
@@ -76,9 +76,9 @@ describe('scripts/clawhub-fallback', () => {
     for (const { header, contents } of retained) {
       const before = entries.find((entry) => entry.header.name === header.name)!;
       assert.equal(header.mode, before.header.mode);
-      if (header.name === 'package/dist/index.js') {
+      if (header.name === 'package/index.js') {
         assert.equal(contents.toString(), 'export const value = 1;\n');
-      } else if (header.name === 'package/dist/codex/codex-runtime.js') {
+      } else if (header.name === 'package/codex/codex-runtime.js') {
         assert.equal(contents.toString(), '#!/usr/bin/env node\nprocess.stdout.write("ok");\n');
       } else {
         assert.deepEqual(contents, before.contents, header.name);

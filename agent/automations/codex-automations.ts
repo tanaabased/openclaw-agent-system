@@ -429,7 +429,11 @@ async function plan(
     scope,
     workspace,
     agentId: loaded.manifest.agent.id,
-    manifestDigest: loaded.digest,
+    manifestDigest: automationHash({
+      agent: loaded.manifest.agent.id,
+      github: loaded.manifest.github,
+      storage: loaded.manifest.storage,
+    }),
     jobs,
     saved: selected.cleanupOnly
       ? saved.filter((item) =>
@@ -715,9 +719,14 @@ export async function replaceCodexNotificationCoordinator(
   jobId = intakeAutomationId,
 ) {
   const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
+  const targets = initial.jobs.filter(({ id }) => id === jobId);
+  return withJournal({ ...initial, jobs: targets }, async () => {
     const selected = await snapshot(pluginData, dependencies);
-    if (selected.rebound) throw new CodexAutomationError('automation-binding-changed');
+    if (
+      selected.rebound ||
+      automationHash(selected.jobs.filter(({ id }) => id === jobId)) !== automationHash(targets)
+    )
+      throw new CodexAutomationError('automation-binding-changed');
     if (selected.ledger.pending || selected.scope !== initial.scope)
       throw new Error('notification-reset-automation-operation-pending');
     if (before.definition.kind !== 'heartbeat')
@@ -859,10 +868,13 @@ async function withJournal<T>(
   selected: Awaited<ReturnType<typeof snapshot>>,
   run: () => Promise<T>,
 ) {
-  const bindsThread = selected.jobs.some(
-    (job) => job.runtimes.includes('codex') && automationThreadSelection(job, 'codex'),
-  );
-  return bindsThread ? withRegistrationThread(selected.agentStorage, selected.scope, run) : run();
+  const keys = selected.jobs.flatMap((job) => {
+    const target = job.runtimes.includes('codex') && automationThreadSelection(job, 'codex');
+    return target ? [target.key] : [];
+  });
+  return keys.length
+    ? withRegistrationThread(selected.agentStorage, selected.scope, run, keys)
+    : run();
 }
 
 /** explicit install/sync records verified deletion of undeclared jobs and completed migration copies. */
@@ -883,62 +895,68 @@ export async function reconcileCodexAutomationRetirements(
       ))
   )
     return;
-  await withJournal(initial, async () => {
-    const selected = await snapshot(pluginData, dependencies);
-    const unchanged = (current: typeof initial) =>
+  const selected = await snapshot(pluginData, dependencies);
+  const initialIds = declared(initial);
+  const unchanged = (current: typeof initial) => {
+    const currentIds = declared(current);
+    return (
       current.rebound === initial.rebound &&
       current.scope === initial.scope &&
-      current.loaded.digest === initial.loaded.digest &&
-      automationHash(current.ledger) === automationHash(initial.ledger);
-    if (!unchanged(selected)) throw new CodexAutomationError('automation-plan-stale-or-blocked');
-    const read = dependencies.readAutomations ?? readCodexAutomations;
-    const saved = await read(selected.codexHome, { requireComplete: true });
-    if (selected.rebound) {
-      const { absent } = reboundPlan(selected, saved);
-      if (!absent.size) return;
-      const fresh = await read(selected.codexHome, { requireComplete: true });
-      if (
-        automationHash(saved) !== automationHash(fresh) ||
-        !unchanged(await snapshot(pluginData, dependencies))
-      )
-        throw new CodexAutomationError('automation-plan-stale-or-blocked');
-      await selected.writeLedger(forgetSchedules(selected.ledger, absent));
-      return;
-    }
-    const owned = ownedCodexAutomations(selected.scope, saved, selected.ledger.records);
-    const { awaitingConfirmation } = inspectMigrationRetirements(selected, saved);
-    for (const id of owned.keys())
-      if (!selected.ledger.records.some((record) => record.id === id))
-        throw new CodexAutomationError('automation-ownership-recovery-required');
-    const candidates = [];
-    const declaredIds = declared(selected);
-    for (const record of selected.ledger.records) {
-      if (record.retired) {
-        if (declaredIds.has(record.id)) throw new CodexAutomationError('automation-retired-id');
-        continue;
-      }
-      const actual = owned.get(record.id);
-      if (actual?.id === record.nativeId) continue;
-      if (actual || saved.some((item) => item.id === record.nativeId))
-        throw new CodexAutomationError('automation-ownership-conflict');
-      if (!declaredIds.has(record.id)) candidates.push(record);
-    }
-    if (!candidates.length && !awaitingConfirmation.length) return;
-    // re-read all saved state, then reauthorize the exact manifest and ownership at commit.
+      current.cleanupOnly === initial.cleanupOnly &&
+      (initial.rebound
+        ? current.loaded.digest === initial.loaded.digest
+        : initial.ledger.records.every(({ id }) => currentIds.has(id) === initialIds.has(id))) &&
+      automationHash(current.ledger) === automationHash(initial.ledger)
+    );
+  };
+  if (!unchanged(selected)) throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  const read = dependencies.readAutomations ?? readCodexAutomations;
+  const saved = await read(selected.codexHome, { requireComplete: true });
+  if (selected.rebound) {
+    const { absent } = reboundPlan(selected, saved);
+    if (!absent.size) return;
     const fresh = await read(selected.codexHome, { requireComplete: true });
-    if (automationHash(fresh) !== automationHash(saved))
-      throw new CodexAutomationError('automation-native-snapshot-diverged');
-    if (!unchanged(await snapshot(pluginData, dependencies)))
+    if (
+      automationHash(saved) !== automationHash(fresh) ||
+      !unchanged(await snapshot(pluginData, dependencies))
+    )
       throw new CodexAutomationError('automation-plan-stale-or-blocked');
-    const atMs = (dependencies.now ?? Date.now)();
-    for (const record of [...candidates, ...awaitingConfirmation]) {
-      record.removed = true;
-      record.retired = { atMs, reason: 'native-job-absent' };
+    await selected.writeLedger(forgetSchedules(selected.ledger, absent));
+    return;
+  }
+  const owned = ownedCodexAutomations(selected.scope, saved, selected.ledger.records);
+  const { awaitingConfirmation } = inspectMigrationRetirements(selected, saved);
+  for (const id of owned.keys())
+    if (!selected.ledger.records.some((record) => record.id === id))
+      throw new CodexAutomationError('automation-ownership-recovery-required');
+  const candidates = [];
+  const declaredIds = declared(selected);
+  for (const record of selected.ledger.records) {
+    if (record.retired) {
+      if (declaredIds.has(record.id)) throw new CodexAutomationError('automation-retired-id');
+      continue;
     }
-    if (!Value.Check(ledgerSchema, selected.ledger))
-      throw new CodexAutomationError('automation-ownership-invalid');
-    await selected.writeLedger(selected.ledger);
-  });
+    const actual = owned.get(record.id);
+    if (actual?.id === record.nativeId) continue;
+    if (actual || saved.some((item) => item.id === record.nativeId))
+      throw new CodexAutomationError('automation-ownership-conflict');
+    if (!declaredIds.has(record.id)) candidates.push(record);
+  }
+  if (!candidates.length && !awaitingConfirmation.length) return;
+  // Recheck native absence and declared ownership before committing retirement.
+  const fresh = await read(selected.codexHome, { requireComplete: true });
+  if (automationHash(fresh) !== automationHash(saved))
+    throw new CodexAutomationError('automation-native-snapshot-diverged');
+  if (!unchanged(await snapshot(pluginData, dependencies)))
+    throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  const atMs = (dependencies.now ?? Date.now)();
+  for (const record of [...candidates, ...awaitingConfirmation]) {
+    record.removed = true;
+    record.retired = { atMs, reason: 'native-job-absent' };
+  }
+  if (!Value.Check(ledgerSchema, selected.ledger))
+    throw new CodexAutomationError('automation-ownership-invalid');
+  await selected.writeLedger(selected.ledger);
 }
 
 function pendingTargets(saved: SavedAutomation[], scope: string, action: CodexAutomationAction) {
@@ -954,50 +972,60 @@ export async function prepareCodexAutomation(
   dependencies: CodexAutomationDependencies = {},
   id?: string,
 ) {
-  const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
-    const selected = await snapshot(pluginData, dependencies);
-    if (initial.scope !== selected.scope)
-      throw new CodexAutomationError('automation-binding-changed');
-    const { saved, result } = await plan(selected, inputs);
+  const selected = await snapshot(pluginData, dependencies);
+  const { saved, result } = await plan(selected, inputs);
+  if (
+    result.status !== 'requires-native-app-sync' ||
+    result.digest !== digest ||
+    !result.actions[0]
+  ) {
+    throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  }
+  const action =
+    id === undefined ? result.actions[0] : result.actions.find((item) => item.manifestId === id);
+  if (!action) throw new CodexAutomationError('automation-action-not-found');
+  if (
+    !selected.rebound &&
+    action.manifestId === issuePickupAutomationId &&
+    action.expected.status === 'ACTIVE'
+  )
+    await prepareCodexPickupEnrollment(pluginData, {
+      ...dependencies.intake,
+
+      codexHome: selected.codexHome,
+      inspectBinding: dependencies.inspectBinding,
+    });
+  if (
+    !selected.rebound &&
+    action.manifestId === intakeAutomationId &&
+    action.expected.status === 'ACTIVE'
+  ) {
+    const verified = await preflightCodexIntake(pluginData, {
+      ...dependencies.intake,
+
+      codexHome: selected.codexHome,
+      inspectBinding: dependencies.inspectBinding,
+    });
+    const fresh = await snapshot(pluginData, dependencies);
     if (
-      result.status !== 'requires-native-app-sync' ||
-      result.digest !== digest ||
-      !result.actions[0]
-    ) {
-      throw new CodexAutomationError('automation-plan-stale-or-blocked');
-    }
-    const action =
-      id === undefined ? result.actions[0] : result.actions.find((item) => item.manifestId === id);
-    if (!action) throw new CodexAutomationError('automation-action-not-found');
-    if (
-      !selected.rebound &&
-      action.manifestId === issuePickupAutomationId &&
-      action.expected.status === 'ACTIVE'
+      verified.manifestDigest !== selected.loaded.digest ||
+      fresh.loaded.digest !== selected.loaded.digest ||
+      fresh.scope !== selected.scope
     )
-      await prepareCodexPickupEnrollment(pluginData, {
-        ...dependencies.intake,
-
-        codexHome: selected.codexHome,
-        inspectBinding: dependencies.inspectBinding,
-      });
+      throw new CodexAutomationError('automation-plan-stale-or-blocked');
+  }
+  const jobs = selected.jobs.filter((job) => job.id === action.manifestId);
+  return withJournal({ ...selected, jobs }, async () => {
+    const live = await snapshot(pluginData, dependencies);
     if (
-      !selected.rebound &&
-      action.manifestId === intakeAutomationId &&
-      action.expected.status === 'ACTIVE'
-    ) {
-      const verified = await preflightCodexIntake(pluginData, {
-        ...dependencies.intake,
-
-        codexHome: selected.codexHome,
-        inspectBinding: dependencies.inspectBinding,
-      });
-      const fresh = await snapshot(pluginData, dependencies);
-      if (
-        verified.manifestDigest !== selected.loaded.digest ||
-        fresh.loaded.digest !== selected.loaded.digest ||
-        fresh.scope !== selected.scope
-      )
+      live.scope !== selected.scope ||
+      live.loaded.digest !== selected.loaded.digest ||
+      live.ledger.pending
+    )
+      throw new CodexAutomationError('automation-plan-stale-or-blocked');
+    if (jobs.some((job) => automationThreadSelection(job, 'codex'))) {
+      const checked = await plan(live, inputs);
+      if (checked.result.status !== 'requires-native-app-sync' || checked.result.digest !== digest)
         throw new CodexAutomationError('automation-plan-stale-or-blocked');
     }
     const ledger: Ledger = {
@@ -1038,10 +1066,18 @@ export async function acknowledgeCodexAutomation(
   dependencies: CodexAutomationDependencies = {},
 ) {
   const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
+  const expected = initial.ledger.pending;
+  if (!expected || expected.digest !== digest)
+    throw new CodexAutomationError('automation-pending-stale');
+  const jobs = initial.jobs.filter((job) => job.id === expected.action.manifestId);
+  return withJournal({ ...initial, jobs }, async () => {
     const selected = await snapshot(pluginData, dependencies);
     const pending = selected.ledger.pending;
-    if (selected.scope !== initial.scope || !pending || pending.digest !== digest)
+    if (
+      selected.scope !== initial.scope ||
+      !pending ||
+      automationHash(pending) !== automationHash(expected)
+    )
       throw new CodexAutomationError('automation-pending-stale');
     const { action } = pending;
     const previous =
@@ -1154,28 +1190,26 @@ export async function cancelCodexAutomation(
   digest: string,
   dependencies: CodexAutomationDependencies = {},
 ) {
-  const initial = await snapshot(pluginData, dependencies);
-  return withJournal(initial, async () => {
-    const selected = await snapshot(pluginData, dependencies);
-    const pending = selected.ledger.pending;
-    if (selected.scope !== initial.scope || !pending || pending.digest !== digest) {
-      throw new CodexAutomationError('automation-cancel-recovery-required');
-    }
-    const recovering =
-      pending.action.mode === 'create' &&
-      selected.ledger.records.some(({ id }) => id === pending.action.manifestId);
-    const saved = await readCodexAutomations(
-      selected.codexHome,
-      recovering || pending.action.mode === 'delete' ? { requireComplete: true } : undefined,
-    );
-    const before = pending.targetBefore;
-    const unchanged = before
-      ? automationHash(pendingTargets(saved, selected.scope, pending.action)) === before.hash &&
-        (pending.action.mode !== 'create' ||
-          saved.every((item) => before.nativeIds.includes(item.id)))
-      : automationHash(saved) === pending.beforeHash;
-    if (!unchanged) throw new CodexAutomationError('automation-cancel-recovery-required');
-    await selected.writeLedger({ ...selected.ledger, pending: undefined });
-    return { status: 'cancelled', digest };
-  });
+  // No conversation handoff: compare the original pending receipt at SQLite commit.
+  const selected = await snapshot(pluginData, dependencies);
+  const pending = selected.ledger.pending;
+  if (!pending || pending.digest !== digest) {
+    throw new CodexAutomationError('automation-cancel-recovery-required');
+  }
+  const recovering =
+    pending.action.mode === 'create' &&
+    selected.ledger.records.some(({ id }) => id === pending.action.manifestId);
+  const saved = await readCodexAutomations(
+    selected.codexHome,
+    recovering || pending.action.mode === 'delete' ? { requireComplete: true } : undefined,
+  );
+  const before = pending.targetBefore;
+  const unchanged = before
+    ? automationHash(pendingTargets(saved, selected.scope, pending.action)) === before.hash &&
+      (pending.action.mode !== 'create' ||
+        saved.every((item) => before.nativeIds.includes(item.id)))
+    : automationHash(saved) === pending.beforeHash;
+  if (!unchanged) throw new CodexAutomationError('automation-cancel-recovery-required');
+  await selected.writeLedger({ ...selected.ledger, pending: undefined });
+  return { status: 'cancelled', digest };
 }

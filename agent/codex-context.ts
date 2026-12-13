@@ -15,7 +15,9 @@ import {
 import { projectRoutingProfile } from './models/model-routing.ts';
 
 export const codexContextVersion = 1;
-export const codexRuntimeRelativePath = 'dist/codex/codex-runtime.js';
+export const codexRuntimeRelativePath = import.meta.url.endsWith('/codex/codex-runtime.js')
+  ? 'codex/codex-runtime.js'
+  : 'dist/codex/codex-runtime.js';
 
 export interface CodexSessionContextOptions {
   nodeExecutable: string;

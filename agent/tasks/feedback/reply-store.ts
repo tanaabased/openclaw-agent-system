@@ -53,6 +53,7 @@ const schema = Type.Object(
   { additionalProperties: false },
 );
 export type ReplyDraft = Static<typeof draftSchema>;
+export type ReplyInput = Pick<ReplyDraft, 'turnId' | 'inputId'>;
 export interface ReplyBinding {
   runtime: 'codex' | 'openclaw';
   agentId: string;
@@ -71,13 +72,16 @@ export default class ReplyStore {
   ) {
     this.scope = automationHash(binding);
   }
-  async read(): Promise<ReplyDraft[]> {
-    const drafts = await this.storage.readReplies(this.scope);
+  async read(input?: ReplyInput): Promise<ReplyDraft[]> {
+    const drafts = await this.storage.readReplies(this.scope, input);
     if (!Value.Check(schema, { scope: this.scope, drafts })) throw new Error('reply-state-invalid');
     return drafts;
   }
-  async edit<T>(run: (drafts: ReplyDraft[], save: () => Promise<void>) => Promise<T>) {
-    const drafts = await this.read();
+  async edit<T>(
+    run: (drafts: ReplyDraft[], save: () => Promise<void>) => Promise<T>,
+    input?: ReplyInput,
+  ) {
+    const drafts = await this.read(input);
     let checkSelection = true;
     const saved = new Map(drafts.map((draft) => [draft.id, JSON.stringify(draft)]));
     return run(drafts, async () => {
@@ -85,7 +89,7 @@ export default class ReplyStore {
         throw new Error('reply-state-invalid');
       const changed = drafts.filter((draft) => saved.get(draft.id) !== JSON.stringify(draft));
       const removed = [...saved.keys()].filter((id) => !drafts.some((draft) => draft.id === id));
-      await this.storage.saveReplies(this.scope, saved, changed, removed, checkSelection);
+      await this.storage.saveReplies(this.scope, saved, changed, removed, checkSelection, input);
       // Once the send is reserved, its receipt depends only on the rows being updated.
       checkSelection = false;
       for (const draft of changed) {

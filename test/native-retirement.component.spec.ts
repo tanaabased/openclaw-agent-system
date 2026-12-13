@@ -298,6 +298,7 @@ describe('agent/native retirement runtime entries', () => {
       throw new Error('unexpected provider or managed lifecycle call');
     };
     const sqlite = await sqliteAgentFixture(root, manifest.agent.id);
+    let loaded = manifest;
     const intake = new OpenClawIntake({
       sqliteInstallation: sqlite.sqliteInstallation,
 
@@ -307,7 +308,7 @@ describe('agent/native retirement runtime entries', () => {
       manifestService: {
         loadForAgentId: async () => ({
           status: 'loaded',
-          manifest,
+          manifest: loaded,
           scope: { agentId: 'fixture', workspaceDir: root },
           path: join(root, 'agent.yaml'),
           digest: 'manifest',
@@ -378,6 +379,13 @@ describe('agent/native retirement runtime entries', () => {
         /model-request-invalid/,
       );
     }
+    loaded = { ...manifest, agent: { id: 'other' } };
+    await assert.rejects(
+      service.runModel(manifest, root, caller, action, true),
+      /native-retirement-binding-changed/,
+    );
+    assert.equal(patches.length, 0);
+    loaded = { ...manifest, models: { default: { model: 'openai/test', effort: 'high' } } };
     const result = await service.runModel(manifest, root, caller, action, true);
     assert.equal(result.status, 'archived');
     assert.ok('checkout' in result && 'cwd' in result);
@@ -431,7 +439,11 @@ describe('agent/native retirement runtime entries', () => {
     await mkdir(codexHome);
     await writeFile(
       join(workspace, 'agent.yaml'),
-      JSON.stringify({ 'schema-version': 1, agent: manifest.agent }),
+      JSON.stringify({
+        'schema-version': 1,
+        agent: manifest.agent,
+        storage: { backend: 'sqlite' },
+      }),
     );
     assert.equal((await bindCodexWorkspace(pluginData, workspace)).status, 'bound');
     let archived = false;
@@ -490,7 +502,19 @@ describe('agent/native retirement runtime entries', () => {
     );
     const preview = await run({ native: 'native' });
     assert.equal(preview?.status, 'retire-available');
+    deps.assertActive = async () => {
+      await writeFile(
+        join(workspace, 'agent.yaml'),
+        JSON.stringify({
+          'schema-version': 1,
+          agent: manifest.agent,
+          storage: { backend: { type: 'sqlite' } },
+          models: { default: { model: 'openai/test', effort: 'high' } },
+        }),
+      );
+    };
     const prepared = await run({ native: 'native', apply: true });
+    delete deps.assertActive;
     assert.equal(prepared?.status, 'retirement-prepared');
     assert.deepEqual(prepared?.request, { threadId: 'native', archived: true, hostId: 'local' });
     assert.equal((await run({ native: 'native' }))?.status, 'pending');

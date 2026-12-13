@@ -17,7 +17,6 @@ const binding = JSON.parse(
 const shims = join(dirname(binding.path), 'declared-bin');
 const server = spawn('codex', ['--no-daemon', 'app-server', '--stdio'], {
   stdio: ['pipe', 'pipe', 'inherit'],
-  signal: AbortSignal.timeout(120_000),
 });
 const closed = once(server, 'close');
 const lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();

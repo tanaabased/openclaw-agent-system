@@ -7,7 +7,7 @@ import dispatchCreationStatus from './dispatch-creation-status.ts';
 import { isDeepStrictEqual } from 'node:util';
 import type { Static } from 'typebox';
 import { Value } from 'typebox/value';
-import { stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
+import { snapshotGuard, stateSnapshotConflictCode } from '../../../core/merge-state-snapshot.ts';
 import { privateStateFileLockBusyErrorCode } from '../../../core/private-state-file-lock.ts';
 import openClawDeliveryRecovery from '../delivery/openclaw-delivery-recovery.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
@@ -20,7 +20,6 @@ import {
 import assessmentMaterial from '../assessment/assessment-material.ts';
 import renderNativeAssessment, { renderBoundAssessment } from '../assessment/assessment-render.ts';
 import DiscoveryBudget, { openClawCoordinatorDiscoveryMs } from '../../discovery-budget.ts';
-import discoveryCheckpoint from '../../discovery-checkpoint.ts';
 import discoveryNotice from '../../discovery-notice.ts';
 import dispatchInspection, { dispatchInspectionSummary } from './dispatch-inspection.ts';
 import {
@@ -74,6 +73,7 @@ import {
 import openClawEntryContext from '../context/openclaw-entry-context.ts';
 import { resolveOpenClawTurnFeedback } from '../feedback/openclaw-feedback-input.ts';
 import {
+  saveFeedbackCheckpoint,
   applyOpenClawFeedbackScans,
   scanOpenClawFeedback,
 } from '../feedback/openclaw-feedback-scan.ts';
@@ -89,11 +89,51 @@ import {
   IssueSessionMismatchError,
   type DispatchCaller,
 } from '../../openclaw-session-create.ts';
-import workflowFailure from '../workflow-failure.ts';
+import workflowFailure, { workflowFailureStep } from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import workflowStatus from '../workflow-status.ts';
 export { openClawDispatchFailureCode } from './openclaw-dispatch-context.ts';
 export type { OpenClawDispatchDependencies } from './openclaw-dispatch-context.ts';
+export async function checkpointOpenClawDispatchFailure(
+  store: OpenClawDispatchStore,
+  id: string,
+  error: unknown,
+  now: () => number,
+  stage?: OpenClawDispatchRecord['failureStage'],
+) {
+  let failure = error;
+  let code = openClawDispatchFailureCode(failure);
+  let status: 'blocked' | 'waiting' | 'retrying' = 'waiting';
+  await store.checkpointFailure(id, (record) => {
+    if (stage === 'worktree' && !record.request) {
+      failure = repositoryPreparationFailure(error);
+      code = openClawDispatchFailureCode(failure);
+    }
+    record.blocker = code;
+    scheduleDispatchRetry(record, code, failure, now(), stage === 'worktree' && !record.request);
+    if (stage) record.failureStage = stage;
+    status = dispatchFailurePhase(record, code, failure);
+  });
+  return {
+    status,
+    id,
+    nextAction: 'next' as const,
+    ...workflowFailure(failure, code),
+    ...(stage ? { stage } : {}),
+    ...(error instanceof IssueSessionMismatchError ? { mismatchedField: error.field } : {}),
+  };
+}
+
+export function assertUniqueActiveIssues(records: OpenClawDispatchRecord[]) {
+  const activeKeys = records
+    .filter(
+      (record) =>
+        !record.supersededBy && !record.retirement && !record.reset && !record.manualIssue?.fresh,
+    )
+    .map((record) => record.issueKey);
+  if (new Set(activeKeys).size !== activeKeys.length) throw snapshotGuard('duplicate-active-issue');
+}
+
 export default class OpenClawDispatch {
   private readonly context: OpenClawDispatchContext;
   private readonly issue: OpenClawDispatchIssue;
@@ -125,37 +165,13 @@ export default class OpenClawDispatch {
     error: unknown,
     stage?: OpenClawDispatchRecord['failureStage'],
   ) {
-    let failure = error;
-    let code = openClawDispatchFailureCode(failure);
-    let status: 'blocked' | 'waiting' | 'retrying' = 'waiting';
-    await store.exclusive(async (state, save) => {
-      const record = state.records.find((entry) => entry.id === id);
-      if (record) {
-        if (stage === 'worktree' && !record.request) {
-          failure = repositoryPreparationFailure(error);
-          code = openClawDispatchFailureCode(failure);
-        }
-        record.blocker = code;
-        scheduleDispatchRetry(
-          record,
-          code,
-          failure,
-          (this.dependencies.now ?? Date.now)(),
-          stage === 'worktree' && !record.request,
-        );
-        if (stage) record.failureStage = stage;
-        status = dispatchFailurePhase(record, code, failure);
-        await save();
-      }
-    }, true);
-    return {
-      status,
+    return checkpointOpenClawDispatchFailure(
+      store,
       id,
-      nextAction: 'next' as const,
-      ...workflowFailure(failure, code),
-      ...(stage ? { stage } : {}),
-      ...(error instanceof IssueSessionMismatchError ? { mismatchedField: error.field } : {}),
-    };
+      error,
+      this.dependencies.now ?? Date.now,
+      stage,
+    );
   }
   runModel(...args: Parameters<OpenClawDispatch['runModelScoped']>) {
     return withDispatchTask('openclaw', args[2].sessionKey, () => this.runModelScoped(...args));
@@ -293,10 +309,12 @@ export default class OpenClawDispatch {
     }
     if (isNativeContextRequest('dispatch', input)) {
       assertNativeContextInput(input);
-      const current = await this.scope(manifest, workspace);
-      const owners = (await current.journal.read()).records.filter(
-        (record) => record.threadId === caller.sessionKey,
+      const current = await workflowFailureStep('dispatch-scope', () =>
+        this.scope(manifest, workspace),
       );
+      const owners = (
+        await workflowFailureStep('task-validation', () => current.journal.read())
+      ).records.filter((record) => record.threadId === caller.sessionKey);
       if (owners.length > 1) throw new Error('native-context-owner-ambiguous');
       const owner = owners[0];
       if (!owner && input.action === 'feedback' && input.operation === 'reconcile') {
@@ -419,7 +437,9 @@ export default class OpenClawDispatch {
                 ...(input.target ? { target: input.target } : {}),
               }
             : { action: 'implementation-context', id: input.id };
-        return implementationMaterial(response, request, input.material);
+        return workflowFailureStep('implementation-material', () =>
+          implementationMaterial(response, request, input.material),
+        );
       }
     }
     if (
@@ -726,10 +746,16 @@ export default class OpenClawDispatch {
       input.action === 'delivery';
     const feedbackChild = input.action === 'feedback' && input.operation !== 'reconcile';
     const childAction = input.action === 'context' || workAction || feedbackChild;
-    let current = await this.scope(manifest, workspace);
+    const taskId =
+      childAction && 'id' in input && input.action !== 'feedback' && input.action !== 'delivery'
+        ? input.id
+        : undefined;
+    let current = await workflowFailureStep('dispatch-scope', () =>
+      this.scope(manifest, workspace, undefined, taskId),
+    );
     const retained =
-      'id' in input
-        ? (await current.journal.read()).records.find((record) => record.id === input.id)
+      'id' in input && input.id
+        ? (await current.journal.readOwnerSnapshot({ id: input.id })).records[0]
         : undefined;
     const sourceThreadId =
       (childAction || retained?.manualIssue ? retained?.sourceThreadId : undefined) ??
@@ -744,28 +770,18 @@ export default class OpenClawDispatch {
     )
       throw new Error('dispatch-intake-caller-required');
     if (!childAction && !operator) {
-      const before = await current.journal.read();
+      const before = await current.journal.readHeader();
       if (!before.openclawOccurrence || !sameIntakeRun(before.openclawOccurrence, caller)) {
         const code = await this.dependencies.intake.readiness(manifest, current.workspace);
         if (code) throw new Error(code);
-        await authority.assertCurrent?.();
-        await current.journal.exclusive(
-          async (state, save) => {
-            await authority.assertCurrent?.();
-            if (state.resetGeneration !== before.resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            if (state.openclawOccurrence && sameIntakeRun(state.openclawOccurrence, caller)) return;
-            if (!isDeepStrictEqual(state.openclawOccurrence, before.openclawOccurrence))
-              throw new Error('dispatch-occurrence-mismatch');
-            state.openclawOccurrence = {
-              sessionKey: caller.sessionKey,
-              sessionId: caller.sessionId,
-              runId: caller.runId,
-            };
-            await save();
+        await current.journal.registerOccurrence(
+          before,
+          {
+            sessionKey: caller.sessionKey,
+            sessionId: caller.sessionId,
+            runId: caller.runId,
           },
-          true,
-          'occurrence-registration',
+          authority.assertCurrent,
         );
       }
     }
@@ -778,7 +794,7 @@ export default class OpenClawDispatch {
       await reconcileOpenClawLifecycle({ service: this, manifest, workspace, authority });
     }
     if (input.action === 'next' && caller.jobId) {
-      const snapshot = await current.journal.read();
+      const snapshot = await current.journal.readHeader();
       if (!snapshot.discoveryRun || !sameIntakeRun(snapshot.discoveryRun, caller)) {
         const startedAt = await this.dependencies.occurrenceStartedAt?.(
           manifest,
@@ -832,19 +848,33 @@ export default class OpenClawDispatch {
           await authority.assertCurrent?.();
           current = await this.scope(manifest, workspace);
         }
-        await current.journal.exclusive(async (state, save) => {
-          await authority.assertCurrent?.();
-          // retain only successful preparation; a failed scan must not become an empty pass.
-          state.discoveryRun = {
-            sessionKey: caller.sessionKey,
-            sessionId: caller.sessionId,
-            runId: caller.runId,
-          };
-          await save();
-        });
+        await authority.assertCurrent?.();
+        await current.journal.checkpointHeader(
+          snapshot.resetGeneration,
+          (latest) => {
+            if (
+              !isDeepStrictEqual(latest.openclawOccurrence, snapshot.openclawOccurrence) ||
+              (!operator &&
+                (!latest.openclawOccurrence ||
+                  !sameIntakeRun(latest.openclawOccurrence, caller))) ||
+              (!isDeepStrictEqual(latest.discoveryRun, snapshot.discoveryRun) &&
+                !(latest.discoveryRun && sameIntakeRun(latest.discoveryRun, caller)))
+            )
+              throw new Error('dispatch-occurrence-mismatch');
+            latest.discoveryRun = {
+              sessionKey: caller.sessionKey,
+              sessionId: caller.sessionId,
+              runId: caller.runId,
+            };
+          },
+          authority.signal,
+        );
       }
     }
-    const snapshot = await current.journal.read();
+    const snapshot =
+      input.action === 'next' && !caller.jobId
+        ? await current.journal.read()
+        : await current.journal.readHeader();
     const issueRecords = snapshot.records.filter(hasIssueTarget(current.admitted.records));
     const discoverFeedback =
       input.action === 'next' &&
@@ -859,16 +889,21 @@ export default class OpenClawDispatch {
             (record.feedback?.discoveryPending ||
               Object.keys(record.feedback?.discovery ?? {}).length > 0),
         )) &&
-      (await current.journal.exclusive(async (state, save) => {
-        if (state.discoveryRun && sameIntakeRun(state.discoveryRun, caller)) return false;
-        state.discoveryRun = {
-          sessionKey: caller.sessionKey,
-          sessionId: caller.sessionId,
-          runId: caller.runId,
-        };
-        await save();
-        return true;
-      }));
+      (await current.journal.checkpointHeader(
+        snapshot.resetGeneration,
+        (state) => {
+          if (state.discoveryRun && sameIntakeRun(state.discoveryRun, caller)) return false;
+          if (!isDeepStrictEqual(state.discoveryRun, snapshot.discoveryRun))
+            throw new Error('dispatch-occurrence-mismatch');
+          state.discoveryRun = {
+            sessionKey: caller.sessionKey,
+            sessionId: caller.sessionId,
+            runId: caller.runId,
+          };
+          return true;
+        },
+        authority.signal,
+      ));
     if (input.action === 'next')
       this.dependencies.discoveryTrace?.({
         runId: caller.runId,
@@ -886,11 +921,18 @@ export default class OpenClawDispatch {
           sourceThreadId,
           authority,
           now: (this.dependencies.now ?? Date.now)(),
-          checkpoint: (scan) => discoveryCheckpoint(current.journal, scan, authority.assertCurrent),
+          checkpoint: (scan) =>
+            saveFeedbackCheckpoint(
+              current.journal,
+              scan,
+              authority.assertCurrent,
+              authority.signal,
+            ),
         })
       : [];
     const transactionOptions: Parameters<typeof current.journal.transaction>[1] = {
       signal: authority.signal,
+      taskId: retained?.predecessorId ? undefined : taskId,
       reconcile: preserveOpenClawProgress,
       validate: (before, after) => {
         const newlyReserved = after.records.some(
@@ -905,17 +947,7 @@ export default class OpenClawDispatch {
             .occupied > current.policy.policy.maxConcurrentItems
         )
           throw new Error('dispatch-at-capacity');
-        const activeKeys = after.records
-          .filter(
-            (record) =>
-              !record.supersededBy &&
-              !record.retirement &&
-              !record.reset &&
-              !record.manualIssue?.fresh,
-          )
-          .map((record) => record.issueKey);
-        if (new Set(activeKeys).size !== activeKeys.length)
-          throw new Error(stateSnapshotConflictCode);
+        assertUniqueActiveIssues(after.records);
       },
     };
     return current.journal
@@ -1026,19 +1058,21 @@ export default class OpenClawDispatch {
             !nativeTurnFor(record, 'assessment'))
         )
           throw new Error('dispatch-assessment-caller-mismatch');
-        const verified = await this.validate(
-          manifest,
-          workspace,
-          record,
-          workAction,
-          false,
-          undefined,
-          authority.signal
-            ? AbortSignal.any([authority.signal, transactionSignal])
-            : transactionSignal,
-          !(
-            input.action === 'delivery' &&
-            ['link', 'compose', 'candidate', 'announce'].includes(input.operation)
+        const verified = await workflowFailureStep('task-validation', () =>
+          this.validate(
+            manifest,
+            workspace,
+            record,
+            workAction,
+            false,
+            undefined,
+            authority.signal
+              ? AbortSignal.any([authority.signal, transactionSignal])
+              : transactionSignal,
+            !(
+              input.action === 'delivery' &&
+              ['link', 'compose', 'candidate', 'announce'].includes(input.operation)
+            ),
           ),
         );
         if (childAction) return this.issue.run(input, record, tx, verified, operator);
@@ -1062,7 +1096,7 @@ export default class OpenClawDispatch {
         if (openClawDispatchFailureCode(error) === stateSnapshotConflictCode)
           return {
             status: 'busy' as const,
-            code: stateSnapshotConflictCode,
+            ...workflowFailure(error, stateSnapshotConflictCode),
             ...(input.action === 'delivery'
               ? {
                   instructions: openClawDeliveryRecovery({

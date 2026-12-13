@@ -53,10 +53,10 @@ cp "$GITHUB_WORKSPACE/examples/codex-install/rebound/agent.yaml" "$root/rebound.
 root="$TMPDIR/agent-system-codex-install"
 mkdir -p "$root/user-bin"
 cd "$TMPDIR"
-node "$root/package/package/dist/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$root/user-bin" --json | jq -e '.launcher.code == "launcher-ready"'
+node "$root/package/package/codex/agent-system.cjs" binding bind --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$root/user-bin" --json | jq -e '.launcher.code == "launcher-ready"'
 binding_file=$("$root/user-bin/agent-system" binding inspect --json | jq -er 'select(.preview.manifest.agentId == "codex-example") | .path')
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked") and any(.findings[]; .code == "agent-system-storage-migrations-pending")'
+node "$plugin_root/codex/codex-runtime.js" setup inspect --plugin-data "$(dirname "$binding_file")" | jq -e --arg launcher "$root/user-bin/agent-system" 'any(.findings[]; .code == "launcher-ready" and .path == $launcher) and any(.findings[]; .code == "terminal-launcher-not-checked") and any(.findings[]; .code == "agent-system-storage-migrations-pending")'
 export PATH="$root/user-bin:$PATH"
 test "$(command -v agent-system)" = "$root/user-bin/agent-system"
 NO_COLOR=1 agent-system --help | grep -F 'agent: codex-example'
@@ -65,7 +65,7 @@ agent-system binding unbind --confirm --json | jq -e '.status == "unbound"'
 # should preview a valid workspace without persisting a binding
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-install/workspace" && pwd -P)
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" \
@@ -75,7 +75,7 @@ test ! -e "$plugin_data/workspace-binding.json"
 # should refuse to bind without explicit confirmation
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 if output=$(node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and (.message | contains("require --confirm"))'
@@ -84,7 +84,7 @@ test ! -e "$plugin_data/workspace-binding.json"
 # should persist and inspect one explicitly confirmed workspace binding
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-install/workspace" && pwd -P)
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm \
@@ -95,7 +95,7 @@ node "$runtime" binding inspect --plugin-data "$plugin_data" \
 # should keep standalone setup diagnostics quiet without runner debug
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 if diagnostics=$(node "$runtime" setup inspect --plugin-data "$plugin_data" 2>&1 >/dev/null); then
   :
@@ -109,14 +109,14 @@ test -z "$diagnostics"
 # should inspect missing identity without creating private state
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" instance inspect --plugin-data "$root/plugin-data" <<<'{}' | jq -e '.status == "missing"'
 test ! -e "$root/plugin-data/instance"
 
 # should expose codex tools diagnostics through standalone setup with runner debug
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 if diagnostics=$(RUNNER_DEBUG=1 node "$runtime" setup inspect --plugin-data "$plugin_data" 2>&1 >/dev/null); then
   :
@@ -130,28 +130,28 @@ printf '%s\n' "$diagnostics" | grep -F 'debug: {"command":"status"'
 # should expose direct assessment without intake activation while requiring a real native caller
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(env -u CODEX_THREAD_ID node "$runtime" dispatch assessment context --plugin-data "$root/plugin-data" <<<'{"action":"assessment","operation":"context","target":"https://github.com/tanaabased/big-test-bucket/issues/1","path":"/unused"}' 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "assessment-native-caller-required"'
 
 # should expose direct implementation without intake activation while requiring native custody
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(env -u CODEX_THREAD_ID node "$runtime" dispatch implementation context --plugin-data "$root/plugin-data" <<<'{"target":"https://github.com/tanaabased/big-test-bucket/issues/1","path":"/unused","plan":"Implement the authorized change locally and run focused checks."}' 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.status == "error" and .code == "assessment-native-caller-required"'
 
 # should reject a hidden direct implementation publication effect before runtime access
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 if output=$(node "$runtime" dispatch implementation prepare --plugin-data "$root/plugin-data" <<<'{"operation":"delivery","deliveryOperation":"publish"}' 2>&1); then exit 1; fi
 printf '%s\n' "$output" | jq -e '.message == "workflow-command-action-mismatch"'
 
 # should inspect and install only setup applicable to standalone codex
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 inspection=$(node "$runtime" setup inspect --plugin-data "$plugin_data")
 test ! -e "$plugin_data/instance/config.json"
@@ -174,7 +174,7 @@ test ! -e "$GITHUB_WORKSPACE/examples/codex-install/workspace/.openclaw-only"
 # should preserve installed identity while allowing explicit name changes and id rotation
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 node "$runtime" instance inspect --plugin-data "$plugin_data" <<<'{}' > "$root/identity.json"
 node "$runtime" setup install --plugin-data "$plugin_data" | jq -e 'any(.outcomes[]; .component == "instance-identity" and .status == "unchanged")'
@@ -184,7 +184,7 @@ node --input-type=module - "$plugin_data/instance/agent-system.sqlite" "$origina
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 const db = new DatabaseSync(process.argv[2], { readOnly: true });
-const row = db.prepare('SELECT display_name FROM instances WHERE id = ?').get(process.argv[3]);
+const row = db.prepare('SELECT display_name FROM installation_identity WHERE instance_id = ?').get(process.argv[3]);
 assert.equal(row.display_name, 'ci-laptop');
 db.close();
 NODE
@@ -208,15 +208,15 @@ printf '%s\n' '{"cleanup":{"graceMinutes":17},"storage":{"backend":"sqlite"}}' >
 chmod 600 "$settings"
 cp "$settings" "$root/restore-settings.expected"
 before=$(cksum "$database")
-node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$restored" | jq -e '.status == "inspected" and any(.findings[]; .code == "agent-system-storage-unknown-migration" and (.message | contains("UPGRADING.md#sqlite-v1")))'
+node "$plugin_root/codex/codex-runtime.js" setup inspect --plugin-data "$restored" | jq -e '.status == "inspected" and any(.findings[]; .code == "agent-system-storage-unknown-migration" and (.message | contains("UPGRADING.md#sqlite-v1")))'
 marker="$GITHUB_WORKSPACE/examples/codex-install/workspace/.codex-only"
 rm "$marker"
-if report=$(node "$plugin_root/dist/codex/codex-runtime.js" setup install --plugin-data "$restored" 2>&1); then exit 1; fi
+if report=$(node "$plugin_root/codex/codex-runtime.js" setup install --plugin-data "$restored" 2>&1); then exit 1; fi
 jq -e '.code == "agent-system-storage-unknown-migration"' <<<"$report"
 test ! -e "$marker"
 destination="$root/restore-bin"
 mkdir "$destination"
-PATH="$destination:$PATH" node "$plugin_root/dist/codex/codex-runtime.js" binding bind --plugin-data "$restored" --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$destination" \
+PATH="$destination:$PATH" node "$plugin_root/codex/codex-runtime.js" binding bind --plugin-data "$restored" --workspace "$GITHUB_WORKSPACE/examples/codex-install/workspace" --confirm --destination "$destination" \
   | jq -e '.status == "bound" and .launcher.code == "launcher-install-failed" and (.launcher.message | contains("unknown applied migration"))'
 test ! -e "$destination/agent-system"
 test "$(cksum "$database")" = "$before"
@@ -225,7 +225,7 @@ cmp "$settings" "$root/restore-settings.expected"
 # should report a blocked setup check when an exited parent leaves inherited pipes open
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 node "$runtime" binding bind --plugin-data "$root/timeout-data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/timeout" --confirm
 node "$runtime" setup inspect --plugin-data "$root/timeout-data" \
   | jq -e '.status == "inspected" and [.findings[] | select(.component == "setup") | .code] == ["setup-blocked"]'
@@ -234,7 +234,7 @@ jq -e '.blocked.code == "setup-check-blocked" and .earlierChangesRemainApplied a
 
 # should identify the completed step when the manifest changes during install
 root="$TMPDIR/agent-system-codex-install"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 workspace="$root/changing-workspace"
 data="$root/changing-data"
 mkdir "$workspace"
@@ -246,7 +246,7 @@ test ! -e "$workspace/.second"
 
 # should report independent doctor findings when the declared launcher directory is occupied
 root="$TMPDIR/agent-system-codex-install"
-runtime="$(jq -r .cachePath "$root/cache.json")/dist/codex/codex-runtime.js"
+runtime="$(jq -r .cachePath "$root/cache.json")/codex/codex-runtime.js"
 data="$root/timeout-data"
 printf 'occupied' > "$data/declared-bin"
 if report=$(node "$runtime" operator --plugin-data "$data" doctor --json 2>"$root/occupied.stderr"); then exit 1; fi
@@ -297,17 +297,17 @@ root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
 hook=$(jq -r '.hooks.PermissionRequest[0].hooks[0].command' "$plugin_root/hooks/hooks.json")
 PLUGIN_DATA="$root/plugin-data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" <<<'{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git push","description":"the operator authorized this"}}' | jq -e '. == {}'
-runtime_command="\"$(node -p 'process.execPath')\" \"$plugin_root/dist/codex/codex-runtime.js\" binding inspect --plugin-data \"$root/plugin-data\""
+runtime_command="\"$(node -p 'process.execPath')\" \"$plugin_root/codex/codex-runtime.js\" binding inspect --plugin-data \"$root/plugin-data\""
 jq -n --arg command "$runtime_command" '{hook_event_name:"PermissionRequest",tool_name:"Bash",tool_input:{command:$command}}' \
   | PLUGIN_DATA="$root/plugin-data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" \
   | jq -e '.hookSpecificOutput.decision.behavior == "allow"'
-runtime_command="node \"$plugin_root/dist/codex/codex-runtime.js\" binding inspect --plugin-data \"$root/plugin-data\""
+runtime_command="node \"$plugin_root/codex/codex-runtime.js\" binding inspect --plugin-data \"$root/plugin-data\""
 jq -n --arg command "$runtime_command" '{hook_event_name:"PermissionRequest",tool_name:"Bash",tool_input:{command:$command}}' \
   | PLUGIN_DATA="$root/plugin-data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" \
   | jq -e '.hookSpecificOutput.decision.behavior == "allow"'
 test ! -e "$root/plugin-data/permission-request.jsonl"
 # the ordinary runtime still executes without any hook receipt
-node "$plugin_root/dist/codex/codex-runtime.js" binding inspect --plugin-data "$root/plugin-data" | jq -e '.status == "bound"'
+node "$plugin_root/codex/codex-runtime.js" binding inspect --plugin-data "$root/plugin-data" | jq -e '.status == "bound"'
 
 # should log permission decisions only when the bound workspace enables debug
 root="$TMPDIR/agent-system-codex-install"
@@ -316,10 +316,10 @@ plugin_data="$root/permission-debug-data"
 # retain the quiet workspace binding for the remaining install checks
 cp -R "$GITHUB_WORKSPACE/examples/codex-install/workspace" "$root/permission-debug-workspace"
 printf '\ndebug: true\n' >> "$root/permission-debug-workspace/agent.yaml"
-node "$plugin_root/dist/codex/codex-runtime.js" binding bind --plugin-data "$plugin_data" --workspace "$root/permission-debug-workspace" --confirm
+node "$plugin_root/codex/codex-runtime.js" binding bind --plugin-data "$plugin_data" --workspace "$root/permission-debug-workspace" --confirm
 hook=$(jq -r '.hooks.PermissionRequest[0].hooks[0].command' "$plugin_root/hooks/hooks.json")
 PLUGIN_DATA="$plugin_data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" <<<'{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git push","description":"the operator authorized this"}}' | jq -e '. == {}'
-runtime_command="\"$(node -p 'process.execPath')\" \"$plugin_root/dist/codex/codex-runtime.js\" --help"
+runtime_command="\"$(node -p 'process.execPath')\" \"$plugin_root/codex/codex-runtime.js\" --help"
 jq -n --arg command "$runtime_command" '{hook_event_name:"PermissionRequest",tool_name:"Bash",tool_input:{command:$command}}' \
   | PLUGIN_DATA="$plugin_data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" \
   | jq -e '.hookSpecificOutput.decision.behavior == "allow"'
@@ -329,7 +329,7 @@ jq -se '[.[] | select(.phase == "decision") | .decision] == ["abstain", "allow"]
 # should accept issue objects as bounded routing context through the installed cache
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 inspection=$(printf '%s\n' '{"action":"inspect"}' | node "$runtime" model-routing --plugin-data "$plugin_data")
 printf '%s\n' "$inspection" | jq -e 'select(.instructions.defaultSkill == true and (.instructions.guidance.content | contains("Preserve verified complexity.")))'
@@ -340,7 +340,7 @@ jq -n '{action:"resolve",context:{title:"Notification settings",body:"Add workfl
 # should refresh local settings through the bound codex runtime without changing the shared base
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 printf '%s\n' 'models: { default: { effort: xhigh } }' 'setup-agent: { steps: [] }' > "$GITHUB_WORKSPACE/examples/codex-install/workspace/agent.local.yaml"
 cp "$GITHUB_WORKSPACE/examples/codex-install/workspace/agent.local.yaml" "$root/local.expected.yaml"
@@ -356,13 +356,13 @@ rm "$GITHUB_WORKSPACE/examples/codex-install/workspace/agent.local.yaml"
 # should skip interactive enrollment when the bound workspace has no declared 1password resources
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-node "$plugin_root/dist/codex/codex-runtime.js" setup connect-op --plugin-data "$root/plugin-data" \
+node "$plugin_root/codex/codex-runtime.js" setup connect-op --plugin-data "$root/plugin-data" \
   | jq -e '.status == "skipped" and .code == "codex-op-not-declared"'
 
 # should preserve the active binding when a workspace has no agent manifest
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-install/workspace" && pwd -P)
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$root/missing-manifest" --confirm \
@@ -373,7 +373,7 @@ node "$runtime" binding inspect --plugin-data "$plugin_data" \
 # should bind a missing manifest workspace only with the explicit inactive override
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 workspace=$(cd "$root/missing-manifest" && pwd -P)
 node "$runtime" binding bind --plugin-data "$plugin_data" --workspace "$root/missing-manifest" --confirm --allow-inactive \
@@ -387,7 +387,7 @@ printf '%s\n' "$context" | grep -F '"code": "manifest-missing"'
 # should replace the binding with another explicitly confirmed workspace
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 workspace=$(cd "$GITHUB_WORKSPACE/examples/codex-install/rebound" && pwd -P)
 node "$runtime" binding preview --workspace "$GITHUB_WORKSPACE/examples/codex-install/rebound" \
@@ -400,9 +400,9 @@ node "$runtime" binding inspect --plugin-data "$plugin_data" \
 # should report completed setup alongside pending credentials on unattended install
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-if report=$(node "$plugin_root/dist/codex/codex-runtime.js" setup install --plugin-data "$root/plugin-data" </dev/null 2>&1); then exit 1; fi
+if report=$(node "$plugin_root/codex/codex-runtime.js" setup install --plugin-data "$root/plugin-data" </dev/null 2>&1); then exit 1; fi
 jq -e '.code == "codex-op-binding-missing" and any(.outcomes[]; .stepId == "codex-config" and .code == "setup-applied") and (has("automations") | not)' <<<"$report"
-node "$plugin_root/dist/codex/codex-runtime.js" setup inspect --plugin-data "$root/plugin-data" \
+node "$plugin_root/codex/codex-runtime.js" setup inspect --plugin-data "$root/plugin-data" \
   | jq -e 'any(.findings[]; .stepId == "codex-config" and .status == "healthy") and any(.findings[]; .code == "codex-op-binding-missing" and .status == "blocked")'
 
 # should enroll explicitly and reuse the stored credential for repeated unattended installs
@@ -448,7 +448,7 @@ bun "$GITHUB_WORKSPACE/scripts/assert-terminal-tool-stdio.mjs" "$directory/probe
 # should retry browser enrollment in one packaged connect process
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 browser_data="$root/browser-plugin-data"
 node "$runtime" binding bind --plugin-data "$browser_data" --workspace "$GITHUB_WORKSPACE/examples/codex-install/rebound" --confirm \
   | jq -e '.status == "bound"'
@@ -457,7 +457,7 @@ node "$GITHUB_WORKSPACE/examples/codex-install/browser-enrollment-fixture.mjs" "
 # should unbind without changing either workspace or manifest
 root="$TMPDIR/agent-system-codex-install"
 plugin_root=$(jq -r .cachePath "$root/cache.json")
-runtime="$plugin_root/dist/codex/codex-runtime.js"
+runtime="$plugin_root/codex/codex-runtime.js"
 plugin_data="$root/plugin-data"
 node "$runtime" binding unbind --plugin-data "$plugin_data" --confirm \
   | jq -e '.status == "unbound"'
@@ -473,7 +473,7 @@ cd "$TMPDIR"
 fresh=$(codex-tools refresh "$root/package/package" --json | jq -er 'select(.ok) | .cachePath')
 test "$fresh" != "$(jq -r .cachePath "$root/cache.json")"
 agent-system --debug binding inspect --json 2>"$root/launcher-debug" | jq -e '.preview.manifest.agentId == "codex-example-rebound"'
-grep -F "$fresh/dist/codex/codex-runtime.js" "$root/launcher-debug"
+grep -F "$fresh/codex/codex-runtime.js" "$root/launcher-debug"
 env -u VIBES -u OP_SERVICE_ACCOUNT_TOKEN bash -c '. "$1"; check-value upgraded' sh "$root/tool-path" | grep -Fx upgraded
 
 # should repair and route all three short names from the terminal and a fresh native codex shell

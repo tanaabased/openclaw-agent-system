@@ -3,6 +3,7 @@ import { nativeInputEvent } from '../agent/openclaw-session-input.ts';
 import AutomationLifecycleAuthority from '../agent/automations/automation-lifecycle-authority.ts';
 import registerAutomationLifecycleHooks from '../core/automation-lifecycle-hook.ts';
 import registerAgentSystemHooks from '../core/register-hooks.ts';
+import { AgentSystemLifecycleError } from '../core/lifecycle-registry.ts';
 import assert from 'node:assert/strict';
 import { ContextMaterialError } from '../agent/tasks/implementation/implementation-material.ts';
 
@@ -474,6 +475,8 @@ describe('tools/dispatch/tool', () => {
       >;
       assert.ok(notice);
       assert.equal(typeof presentationInstructions, 'string');
+      if (code === 'dispatch-operation-failed')
+        assert.match((notice as { message: string }).message, /dispatch:next · dispatch · error/);
       if (code === 'implementation-material-stale')
         assert.match(
           String((recovery as { instruction: string }).instruction),
@@ -489,6 +492,38 @@ describe('tools/dispatch/tool', () => {
       });
       assert.ok(!JSON.stringify(result).includes('private fixture'));
     }
+  });
+
+  it('should preserve pending database updates in the fresh review scan presentation', async () => {
+    for (const component of ['agent-storage', 'agent-system-storage']) {
+      const f = fixture();
+      const code = component + '-migrations-pending';
+      f.adapter.service.runModel = async () => {
+        throw new AgentSystemLifecycleError(component, code, 'private database path');
+      };
+      const call = { ...event, params: { action: 'review', operation: 'scan' } };
+      await f.hook(call, coordinator);
+      const result = await f.build().execute(call.toolCallId, call.params);
+      const details = result.details as { code: string; presentation: string };
+      assert.equal(details.code, code);
+      assert.match(details.presentation, /✨ UPDATE REQUIRED[\s\S]*Review requests/);
+      assert.match(details.presentation, /Run Agent System Install/);
+      assert.doesNotMatch(JSON.stringify(result), /private database path|SCAN BLOCKED/);
+    }
+  });
+
+  it('identifies the review operation on an unscoped snapshot conflict', async () => {
+    const f = fixture();
+    f.adapter.service.runModel = async () => {
+      throw new Error('private-state-snapshot-conflict');
+    };
+    const call = { ...event, params: { action: 'review', operation: 'next' } };
+    await f.hook(call, coordinator);
+    const result = await f.build().execute(call.toolCallId, call.params);
+    const details = result.details as { notice: { message: string }; presentation: string };
+    assert.equal(typeof details.presentation, 'string', JSON.stringify(details));
+    assert.match(details.presentation, /dispatch:review:next · dispatch/);
+    assert.equal(details.presentation, details.notice.message);
   });
 
   it('should return a redacted git provider failure card from the native dispatch boundary', async () => {

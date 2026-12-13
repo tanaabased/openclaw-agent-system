@@ -17,6 +17,7 @@ import { reviewFeedback } from '../channels/github/provider/review-feedback.ts';
 import { scanCodexFeedback } from '../agent/tasks/feedback/codex-feedback-scan.ts';
 import codexDispatchHandoff from '../agent/tasks/dispatch/codex-dispatch-handoff.ts';
 import reportDispatch from '../agent/tasks/dispatch/codex-dispatch-reporting.ts';
+import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
 import commentProviderFixture from './github-comment-provider-fixture.ts';
@@ -573,6 +574,43 @@ describe('agent/codex-feedback', () => {
       assert.equal(calls.includes(8), association === 'relinked');
     });
   }
+  it('saves independent feedback checkpoints while the dispatch lock is held', async () => {
+    const secondId = 'e'.repeat(64);
+    await store.exclusive(async (state, save) => {
+      const peer = structuredClone(state.records[0]!);
+      peer.id = peer.issueKey = peer.issueBranch!.attemptId = secondId;
+      peer.threadId = 'second-child';
+      state.records.push(peer);
+      await save();
+    });
+    const snapshot = await store.read();
+    const scans = snapshot.records.map((record) => ({
+      id: record.id,
+      before: feedbackDiscoveryOwner(record),
+      resetGeneration: snapshot.resetGeneration,
+      feedback: { startedAt: baseline, baseline: {}, events: [], scannedTime: baseline },
+    }));
+    const [a, b] = scans;
+    assert.ok(a && b);
+    await store.exclusive(async () => {
+      await discoveryCheckpoint(store, a, () => discoveryCheckpoint(store, b));
+    });
+    const saved = await store.read();
+    assert.deepEqual(
+      saved.records.map((record) => record.feedback),
+      [a.feedback, b.feedback],
+    );
+    await assert.rejects(
+      discoveryCheckpoint(store, {
+        ...a,
+        feedback: { ...a.feedback, scannedTime: baseline + 1 },
+      }),
+      /discovery-checkpoint-changed/,
+    );
+    assert.deepEqual((await store.read()).records[0]!.feedback, a.feedback);
+    await store.reset('later-generation');
+    await assert.rejects(discoveryCheckpoint(store, a), /notification-reset-stale-operation/);
+  });
   it('should continue scanning after an owner changes during its first checkpoint', async () => {
     const state = await store.read();
     const first = state.records[0]!;

@@ -203,7 +203,11 @@ export async function discoverFeedback(input: {
             (source) => isReviewFeedback(source) && source.feedback.receipt.members[reply.nodeId],
           );
           if (group) return;
-          const review = await reviewClient.getReview(owner, name, number, reply.reviewId);
+          // A complete review listing has the same projection as a direct review read.
+          // Never substitute a checkpoint from an earlier scan for fresh reply context.
+          const review =
+            (!discovery && reviews?.find((value) => value.databaseId === reply.reviewId)) ||
+            (await reviewClient.getReview(owner, name, number, reply.reviewId));
           const parent = reviewComments!.find((comment) => comment.databaseId === reply.replyToId);
           sources.push(reviewReplyFeedback(review, reply, parent));
         });

@@ -1,3 +1,8 @@
+import { bindAgentStore } from '../agent/storage/backend.ts';
+import {
+  gitWorktreeDirectoryName,
+  gitWorktreeRepositoryDirectoryName,
+} from '../tools/git/worktree-names.ts';
 import { codexStoragePaths } from '../agent/storage/codex-storage.ts';
 import { bindSqliteInstallation } from '../agent/storage/agent-database.ts';
 import assert from 'node:assert/strict';
@@ -55,6 +60,49 @@ describe('tools/git/worktree cleanup repository boundary', () => {
 
   afterEach(async () => {
     await rm(fixture.workspaceDir, { recursive: true, force: true });
+  });
+
+  it('should fence both general and task preparation before git while leaving other paths available', async () => {
+    const agentId = 'fixture';
+    const store = await bindAgentStore(agentId, codexStoragePaths(fixture.workspaceDir));
+    await store.install();
+    const context = { ...fixture.context, agentId };
+    const input = { baseRef: 'HEAD', repositoryId, workId: 'fixture', cloneUrl: source };
+    const path = join(
+      fixture.layout.worktreeRoot,
+      gitWorktreeRepositoryDirectoryName(repositoryId).replace(/\.git$/u, ''),
+      gitWorktreeDirectoryName(repositoryId, input.workId),
+    );
+    const peer = await bindAgentStore('peer', codexStoragePaths(fixture.workspaceDir));
+    await peer.install();
+    await peer.claimCheckoutPreparation(path, 'other');
+    // An agent with the same attempt label cannot release the peer's claim.
+    await store.releaseCheckout(path, 'other', 'prepare');
+    await store.claimCheckoutPreparation(path + '-other', 'independent');
+    for (const branch of [undefined, { number: 1, title: 'test', suffix: '12345' }]) {
+      await assert.rejects(
+        service.prepare(context, { ...input, issueBranch: branch }),
+        /worktree-custody-pending/,
+      );
+    }
+    await peer.releaseCheckout(path, 'other', 'prepare');
+    await store.claimCheckoutPreparation(path, 'successor');
+  });
+
+  it('should not reclaim an abandoned preparation from age or a new process identity', async () => {
+    const location = codexStoragePaths(fixture.workspaceDir);
+    const original = await bindAgentStore('fixture', location);
+    await original.install();
+    const path = join(fixture.layout.worktreeRoot, 'abandoned');
+    await original.claimCheckoutPreparation(path, 'original-attempt');
+    // A new binding knows the path but has no evidence that the Git operation ended.
+    const successor = await bindAgentStore('fixture', location);
+    await successor.releaseCheckout(path, 'different-attempt', 'prepare');
+    await assert.rejects(
+      successor.claimCheckoutPreparation(path, 'different-attempt'),
+      /worktree-custody-pending/,
+    );
+    await successor.claimCheckoutPreparation(path + '-other', 'different-attempt');
   });
 
   for (const operation of ['cleanup', 'remove'] as const) {

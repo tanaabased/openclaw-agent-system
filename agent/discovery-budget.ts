@@ -12,7 +12,7 @@ export default class DiscoveryBudget {
   readonly signal: AbortSignal;
   readonly deadline: number;
   constructor(
-    milliseconds = 20000,
+    readonly milliseconds = 20000,
     parent?: AbortSignal,
     readonly clock = Date.now,
     private readonly progress = { operation: 'discovery' },
@@ -25,6 +25,15 @@ export default class DiscoveryBudget {
   }
   get remaining() {
     return Math.max(0, this.deadline - this.clock());
+  }
+  itemAllowance(count: number) {
+    // A stalled item should leave another a turn; don't shrink every successive read.
+    return count > 1 ? this.remaining / 2 : this.remaining;
+  }
+  discovery(followUpDue: boolean) {
+    // Even an idle scan must checkpoint and assemble its result before the parent expires.
+    const reserve = followUpDue ? this.milliseconds / 4 : Math.min(1000, this.milliseconds / 20);
+    return this.fork(this.remaining - reserve);
   }
   fork(milliseconds: number) {
     return new DiscoveryBudget(

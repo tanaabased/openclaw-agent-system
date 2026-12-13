@@ -71,6 +71,8 @@ jobs:
       - name: Pack prepared plugin
         id: pack
         uses: tanaabased/actions/npm-pack@v1
+        with:
+          package-directory: dist
       - name: Checkout Canon build fixture
         uses: actions/checkout@v7
         with:

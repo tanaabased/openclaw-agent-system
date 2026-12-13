@@ -2,6 +2,7 @@ import opDiagnostic from './op-diagnostic.ts';
 import { providerDiagnostic, type ProviderDiagnostic } from '../utils/provider-diagnostic.ts';
 import type { GetVariablesResponse } from '@1password/sdk';
 
+import type { CacheRead } from './op-cache-transfer.ts';
 import OpCache, { opDigest } from './op-cache.ts';
 
 import type { OpEnvironmentRequirements } from './op-requirements.ts';
@@ -119,6 +120,13 @@ export default class OpEnvironmentService {
   readonly #integrationVersion: string;
   readonly #cache: OpCache;
   readonly #readCachePolicy: () => unknown;
+
+  readSnapshot?: CacheRead;
+
+  respond(message: string) {
+    this.#cache.configure(this.#readCachePolicy());
+    return this.#cache.respond(message);
+  }
 
   flush(agentId?: string) {
     return this.#cache.flush(agentId);
@@ -314,6 +322,7 @@ export default class OpEnvironmentService {
       );
     });
     return this.#cache.load({
+      read: this.readSnapshot,
       agentId,
       workspaceDir: options.workspaceDir,
       token,
@@ -338,104 +347,117 @@ export default class OpEnvironmentService {
   ): Promise<OpEnvironmentLoadResult> {
     const secrets = new Map<string, string>();
     const environments = new Map<string, GetVariablesResponse>();
-    const setValues = new Map<string, string>();
-    for (const secret of requirements.secrets) {
-      try {
-        if (!secrets.has(secret.reference)) {
-          this.#cache.count('resourceReads');
-          secrets.set(secret.reference, await client.resolveSecret(secret.reference));
-        }
-        setValues.set(secret.name, secrets.get(secret.reference)!);
-      } catch (error) {
-        const evidence = this.#cache.failure(
-          token,
-          opDiagnostic(error, 'secret-resolve', [
-            token,
-            ...requirements.secrets.map((entry) => entry.reference),
-            ...requirements.environmentIds,
-            ...secrets.values(),
-          ]),
-        );
-        return invalid(
-          'op-secret-unavailable',
-          'A declared OP secret could not be resolved.',
-          `/environment/set/${secret.name}`,
-          evidence,
-        );
-      }
-    }
-
     const sources: AgentEnvironmentInputSource[] = [];
-    for (const [index, environmentId] of requirements.environmentIds.entries()) {
-      let response: GetVariablesResponse;
-      try {
-        if (!environments.has(environmentId)) {
+    const seen = new Set<string>();
+    const reads = [
+      ...requirements.secrets.map(({ name, reference }) => ({
+        kind: 'secret' as const,
+        name,
+        reference,
+      })),
+      ...requirements.environmentIds.map((id, index) => ({
+        kind: 'environment' as const,
+        id,
+        index,
+      })),
+    ];
+    // Settle pairs before inspecting failures so both values can be redacted and
+    // no reads survive the cache operation. Commit results in declaration order.
+    for (let offset = 0; offset < reads.length; offset += 2) {
+      const pair = reads.slice(offset, offset + 2);
+      const results = await Promise.allSettled(
+        pair.map(async (read) => {
+          const key =
+            read.kind === 'secret' ? 'secret:' + read.reference : 'environment:' + read.id;
+          if (seen.has(key)) return;
+          seen.add(key);
           this.#cache.count('resourceReads');
-          environments.set(environmentId, await client.getVariables(environmentId));
-        }
-        response = environments.get(environmentId)!;
-      } catch (error) {
-        const evidence = this.#cache.failure(
-          token,
-          opDiagnostic(error, 'environment-read', [
+          if (read.kind === 'secret') {
+            secrets.set(read.reference, await client.resolveSecret(read.reference));
+          } else {
+            environments.set(read.id, await client.getVariables(read.id));
+          }
+        }),
+      );
+      for (const [position, result] of results.entries()) {
+        const read = pair[position]!;
+        if (result.status === 'rejected') {
+          const evidence = this.#cache.failure(
             token,
-            ...requirements.secrets.map((entry) => entry.reference),
-            ...requirements.environmentIds,
-            ...secrets.values(),
-            ...[...environments.values()].flatMap((entry) =>
-              entry.variables.map((variable) => variable.value),
+            await opDiagnostic(
+              result.reason,
+              read.kind === 'secret' ? 'secret-resolve' : 'environment-read',
+              [
+                token,
+                ...requirements.secrets.map((entry) => entry.reference),
+                ...requirements.environmentIds,
+                ...secrets.values(),
+                ...[...environments.values()].flatMap((entry) =>
+                  entry.variables.map((variable) => variable.value),
+                ),
+              ],
             ),
-          ]),
-        );
-        return invalid(
-          'op-environment-unavailable',
-          'A declared OP Environment could not be resolved.',
-          `${opFieldPath}/${index}`,
-          evidence,
-        );
-      }
-
-      const values = new Map<string, string>();
-      const sensitiveNames: string[] = [];
-      for (const variable of response.variables) {
-        if (!environmentVariableNamePattern.test(variable.name)) {
-          this.#cache.count('failures');
+          );
+          return read.kind === 'secret'
+            ? invalid(
+                'op-secret-unavailable',
+                'A declared OP secret could not be resolved.',
+                `/environment/set/${read.name}`,
+                evidence,
+              )
+            : invalid(
+                'op-environment-unavailable',
+                'A declared OP Environment could not be resolved.',
+                `${opFieldPath}/${read.index}`,
+                evidence,
+              );
+        }
+        if (read.kind === 'secret') continue;
+        const { id: environmentId, index } = read;
+        const response = environments.get(environmentId)!;
+        const values = new Map<string, string>();
+        const sensitiveNames: string[] = [];
+        for (const variable of response.variables) {
+          if (!environmentVariableNamePattern.test(variable.name)) {
+            this.#cache.count('failures');
+            return invalid(
+              'op-variable-invalid',
+              'A declared OP Environment returned an invalid variable name.',
+              `${opFieldPath}/${index}`,
+            );
+          }
+          if (values.has(variable.name)) {
+            this.#cache.count('failures');
+            return invalid(
+              'op-variable-duplicate',
+              'A declared OP Environment returned duplicate variable names.',
+              `${opFieldPath}/${index}`,
+            );
+          }
+          values.set(variable.name, variable.value);
+          if (variable.masked) sensitiveNames.push(variable.name);
+        }
+        const required = requirements.requiredVariable;
+        if (required?.environmentId === environmentId && !values.has(required.name)) {
           return invalid(
-            'op-variable-invalid',
-            'A declared OP Environment returned an invalid variable name.',
-            `${opFieldPath}/${index}`,
+            'op-variable-missing',
+            'The declared 1Password Environment variable is missing.',
           );
         }
-        if (values.has(variable.name)) {
-          this.#cache.count('failures');
-          return invalid(
-            'op-variable-duplicate',
-            'A declared OP Environment returned duplicate variable names.',
-            `${opFieldPath}/${index}`,
-          );
-        }
-        values.set(variable.name, variable.value);
-        if (variable.masked) sensitiveNames.push(variable.name);
+        sources.push({
+          source: `environment.op[${index}]`,
+          sensitiveNames,
+          values: Object.fromEntries(values),
+        });
       }
-      const required = requirements.requiredVariable;
-      if (required?.environmentId === environmentId && !values.has(required.name)) {
-        return invalid(
-          'op-variable-missing',
-          'The declared 1Password Environment variable is missing.',
-        );
-      }
-      sources.push({
-        source: `environment.op[${index}]`,
-        sensitiveNames,
-        values: Object.fromEntries(values),
-      });
     }
-
     return {
       status: 'loaded',
       set: {
         sensitiveNames: requirements.secrets.map(({ name }) => name),
-        values: Object.fromEntries(setValues),
+        values: Object.fromEntries(
+          requirements.secrets.map(({ name, reference }) => [name, secrets.get(reference)!]),
+        ),
       },
       sources,
     };

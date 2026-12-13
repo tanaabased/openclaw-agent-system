@@ -11,9 +11,9 @@ const child = spawn(git, [...prefix, 'ls-files', '--cached', '-z'], {
 const closed = once(child, 'close');
 const stdout = buffer(child.stdout);
 const stderr = buffer(child.stderr);
-const deadline = AbortSignal.timeout(30_000);
 try {
-  const [code, signal] = await once(child, 'exit', { signal: deadline });
+  // The enclosing automation owns the deadline; stdin stays open until the launcher exits.
+  const [code, signal] = await closed;
   assert.equal(code, 0, (await stderr).toString());
   assert.equal(signal, null);
   assert.equal(child.stdin.writableEnded, false);

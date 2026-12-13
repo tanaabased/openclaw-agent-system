@@ -1,4 +1,4 @@
-import automationModels from './automation-models.ts';
+import automationModels, { coordinatorProfile } from './automation-models.ts';
 import reviewJobs, { reviewAutomationId } from './review-jobs.ts';
 import issuePickupJobs, { issuePickupAutomationId } from './issue-pickup-jobs.ts';
 import { issueChatTitleGuidance } from '../tasks/dispatch/issue-chat-title.ts';
@@ -35,8 +35,8 @@ export function codexIntakeJobs(
   const selected = codexIntakePolicy(manifest);
   if (!selected) return [...jobs, ...reviews];
   const settings = selected.policy.issueAssignment!;
-  if (settings.model === undefined && !manifest.models?.low)
-    throw new IntakeError('intake-low-profile-required');
+  if (settings.model === undefined && !manifest.models?.default)
+    throw new IntakeError('intake-default-profile-required');
   return [
     ...jobs,
     ...automationModels(
@@ -52,7 +52,7 @@ export function codexIntakeJobs(
             seconds: githubWorkflowIntervalMinutes(selected.policy, 'issueAssignment') * 60,
           },
           thread: { name: 'ISSUE ASSIGNMENTS' },
-          model: settings.model ?? 'low',
+          model: settings.model ?? coordinatorProfile(manifest.models),
           ...(settings.effort === undefined ? {} : { effort: settings.effort }),
           overrides: {},
           payload: {

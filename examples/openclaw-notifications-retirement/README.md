@@ -160,6 +160,12 @@ test -f "$TMPDIR/retirement-queue-released"
 sleep 61
 run_id=$(node --import tsx "$GITHUB_WORKSPACE/scripts/refresh-notifications.ts" --repository tanaabased/big-test-bucket --kind issue --number "$number")
 node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "$run_id" 600000
+remaining=$(node --import tsx "$GITHUB_WORKSPACE/examples/openclaw-notifications-retirement/verify-disposal.ts" "$XDG_CONFIG_HOME/tanaab/agent-system/agent-system-dispatch-v2" "$TMPDIR/notification-dispatch-before.json" --checkpoint)
+if test "$remaining" != done; then
+  sleep "$remaining"
+  run_id=$(node --import tsx "$GITHUB_WORKSPACE/scripts/refresh-notifications.ts" --repository tanaabased/big-test-bucket --kind issue --number "$number")
+  node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "$run_id" 600000
+fi
 node --import tsx "$GITHUB_WORKSPACE/examples/openclaw-notifications-retirement/verify-disposal.ts" "$XDG_CONFIG_HOME/tanaab/agent-system/agent-system-dispatch-v2" "$TMPDIR/notification-dispatch-before.json"
 test ! -e "$(jq -er .worktree "$TMPDIR/notification-dispatch-before.json")"
 helper=$(jq -er .childSessionKey "$TMPDIR/notification-helper.json")

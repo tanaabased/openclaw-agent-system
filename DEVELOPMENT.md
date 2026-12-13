@@ -13,13 +13,15 @@ references for product behavior.
 - OpenClaw 2026.11.12 for development and as the minimum Gateway version
 - A configured `tanaabot` agent with usable model authentication only for the recommended live DevGuard workflow
 
-OpenClaw does not support running the Gateway under Bun. Agent System builds ESM for Node.js and keeps package dependencies external.
+OpenClaw does not support running the Gateway under Bun. Agent System bundles application code for Node.js. OpenClaw supplies the SDK. The package includes the TypeBox declarations used by the public manifest API.
 
 ## Install From Source
 
 ### OpenClaw
 
-Install a linked development checkout in the normal OpenClaw profile:
+Run `bun run build` after editing source or `bun run sync` to install locked dependencies first. Both commands assemble `dist`, the plugin root for development and release. Pack it with `npm pack ./dist --ignore-scripts`. Don't pack the checkout or put local files in the generated package: each build replaces it.
+
+If you previously linked the checkout root, switch the link to the built package once. Install the link in the normal OpenClaw profile:
 
 ```sh
 git clone https://github.com/tanaabased/openclaw-agent-system.git
@@ -30,7 +32,7 @@ brew bundle
 bun run sync
 
 # link this checkout into the normal openclaw profile.
-openclaw plugins install --link . --accept-capabilities
+openclaw plugins install --link ./dist --accept-capabilities
 openclaw plugins enable agent-system
 
 # verify the linked plugin.
@@ -46,7 +48,7 @@ installation.
 Linked installs use a `config` origin. After changing the OpenClaw dependency
 or memory secret-provider source:
 
-1. Run `bun run sync` to install locked dependencies, rebuild, and verify the provider.
+1. Run `bun run sync` to install locked dependencies, rebuild the plugin and provider.
 2. Run `openclaw agent-system install` from the agent workspace.
 3. Restart the Gateway.
 
@@ -222,6 +224,27 @@ See the [example guidance](./examples/AGENTS.md) for scenario selection, fixture
 Agent System follows the shared JavaScript, OpenClaw plugin, documentation, and Leia conventions in the [Tanaab Canon repository](https://github.com/tanaabased/canon). The repository's [AGENTS.md](./AGENTS.md) adds Agent System-specific identity, configuration, structure, and validation boundaries.
 
 See the [API reference](./API.md) for the public manifest loader and command report format.
+
+### SQLite Naming
+
+Use lowercase snake case in both installation and agent databases. Name the fact
+you store, not its current encoding. Put units, epochs and serialization formats
+in the schema or conversion code and verify them in round-trip tests.
+
+- Lead with the domain. Use plural nouns for collections (`reply_drafts`), singular
+  names for singletons and `_state` for scoped headers. Distinguish reservations
+  (`_claims`) from current ownership (`_owners`). Prefix a runtime only when the
+  concept belongs to that runtime alone.
+- Use `id` for local identity, `<entity>_id` for related identities and `_key` for
+  derived keys. Distinguish GitHub node IDs, numeric database IDs and display
+  numbers: `issue_node_id`, `comment_database_id`, `issue_number`.
+- Use `_at` for instants (`started_at`, `retry_at`) and name durations separately
+  (`retry_delay`). Name documents by purpose (`receipt`, `writers`); reserve
+  `data` for remaining record fields. Avoid storage suffixes such as `_ms`,
+  `_json` and `_blob`.
+- Use consistent names for the same concept across databases, such as
+  `checkout_path` and `owner_key`. Name indexes and constraints by table and
+  purpose, using `idx_`, `uq_`, `pk_`, `fk_` or `ck_` for explicitly named objects.
 
 ## Documentation
 

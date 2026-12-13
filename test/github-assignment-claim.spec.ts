@@ -152,7 +152,7 @@ describe('channels/github/provider/assignment-claim', () => {
     });
     client.verify = async () => {};
     await assert.rejects(
-      client.update(source, 1, 'claim', 'accepted'),
+      client.update(source, 1, 'claim', 'accepted', async () => {}),
       /claim-update-unconfirmed/u,
     );
     assert.equal(patched, true);

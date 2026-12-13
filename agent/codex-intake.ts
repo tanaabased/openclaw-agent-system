@@ -2,7 +2,7 @@ import { codexPickupStore } from './storage/codex-storage.ts';
 import { withDispatchTask } from './tasks/dispatch/dispatch-task-scope.ts';
 import IssuePickupFailure from './issue-pickup-failure.ts';
 import { omit } from 'lodash-es';
-import reconcileIssuePickup from './issue-pickup-reconcile.ts';
+import { issuePickupPolicyDigest, type IssuePickupAuthority } from './issue-pickup-authority.ts';
 import workflowFailure from './tasks/workflow-failure.ts';
 import type { GitHubNotificationPolicy } from '../channels/github/workflow-policy.ts';
 import issuePickupReport from './issue-pickup-report.ts';
@@ -15,7 +15,6 @@ import {
 import issuePickup, { pickupAuthority, type PickupInput } from './issue-pickup.ts';
 import type { IssuePickupClient } from '../channels/github/provider/issue-pickup-client.ts';
 import { assertDispatchStorage } from './tasks/dispatch/dispatch-storage.ts';
-import type { IssuePickupAuthority } from './issue-pickup-authority.ts';
 import { connectCodexGitHub } from './codex-github-client.ts';
 import {
   selectCodexTaskContext,
@@ -364,7 +363,7 @@ export async function runCodexIssuePickup(
       authority = { enrollment: retained.enrollment, receipts: [] };
     }
     return await withDispatchTask('codex', undefined, () =>
-      journal.exclusive(async (state, save, signal) => {
+      journal.runPickup(input, async (state, save, signal) => {
         const readPolicy = async () => {
           const live = await selectCodexTaskContext(pluginData, deps);
           if (live.store.location.scope !== current.store.location.scope || !live.policy)
@@ -464,17 +463,36 @@ export async function prepareCodexPickupEnrollment(
     deps,
     AbortSignal.timeout(30_000),
   )) as IssuePickupClient;
-  return current.journal.exclusive(async (state, save) =>
-    store.prepare({
-      policy,
-      runtime: 'codex',
-      scope: current.store.location.scope,
-      workspaceDir: current.workspace,
-      agentId: current.agentId,
-      client,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      now: (deps.now ?? Date.now)(),
-      reconcile: (record, commit) => reconcileIssuePickup(state, save, record, commit),
-    }),
-  );
+  const journal = current.journal;
+  const resetGeneration = (await journal.readHeader()).resetGeneration;
+  const digest = issuePickupPolicyDigest(policy);
+  return store.prepare({
+    policy,
+    runtime: 'codex',
+    scope: current.store.location.scope,
+    workspaceDir: current.workspace,
+    agentId: current.agentId,
+    client,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    now: (deps.now ?? Date.now)(),
+    preparation: {
+      storageScope: journal.contract.persistence.storageScope,
+      resetGeneration,
+      assertCurrent: async () => {
+        const live = await selectCodexTaskContext(pluginData, deps);
+        if (
+          live.store.location.scope !== current.store.location.scope ||
+          live.workspace !== current.workspace ||
+          live.agentId !== current.agentId
+        )
+          throw new IntakeError('intake-workspace-binding-changed');
+        if (
+          !live.policy?.policy.issuePickup ||
+          live.policy.username !== current.policy?.username ||
+          issuePickupPolicyDigest(live.policy.policy) !== digest
+        )
+          throw new IntakeError('issue-pickup-enrollment-changed');
+      },
+    },
+  });
 }

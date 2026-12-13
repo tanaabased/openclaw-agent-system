@@ -42,7 +42,6 @@ import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
 import type { OpenClawPluginApi } from 'openclaw/plugin-sdk/plugin-entry';
 import { parseAgentSessionKey } from 'openclaw/plugin-sdk/routing';
 import { runPluginCommandWithTimeout } from 'openclaw/plugin-sdk/run-command';
-import { resolveSecretRefValues } from 'openclaw/plugin-sdk/secret-ref-runtime';
 
 import { withPrivateStateLock } from './private-state-lock-context.ts';
 import createGoogleCapability from '../tools/google/capability.ts';
@@ -62,6 +61,7 @@ import {
 } from '../agent/automations/automation-gateway.ts';
 import { AutomationError } from '../agent/automations/automation-errors.ts';
 import BoundCommandService from '../agent/bound-command-service.ts';
+import { opDigest } from '../environment/op-cache.ts';
 import AgentCommandAuthority from '../agent/command-authority.ts';
 import AgentDoctorService from '../agent/lifecycle/doctor-service.ts';
 import AgentEnvironmentService, { resolveWorkspaceEnvironment } from '../environment/service.ts';
@@ -222,6 +222,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     input: process.stdin,
     output: process.stderr,
   });
+  const cacheId = opDigest([packageDir, api.runtime.state.resolveStateDir(), privateStateRoot]);
   const opCache = processOpCache({
     packageDir,
     stateDir: api.runtime.state.resolveStateDir(),
@@ -234,7 +235,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     readCachePolicy() {
       const config = readRuntimeConfig();
       const pluginConfig = config.plugins?.entries?.['agent-system']?.config;
-      opCache.configureContext([config.agents, pluginConfig]);
+      opCache.configureContext([cacheId, config.agents, pluginConfig]);
       return pluginConfig?.opCache;
     },
   });
@@ -779,6 +780,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
       },
       async inspectConfiguredSecret({ config, id }) {
         try {
+          const { resolveSecretRefValues } = await import('openclaw/plugin-sdk/secret-ref-runtime');
           const resolved = await resolveSecretRefValues(
             [{ source: 'exec', provider: memorySecretProviderAlias, id }],
             { config, env: process.env },
@@ -886,20 +888,6 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     opEnvironmentService,
   });
   environmentServiceRef.current = environmentService;
-  const commandAuthority = new AgentCommandAuthority({
-    ...(currentUid === undefined ? {} : { currentUid }),
-    manifestService,
-    async resolveCodexAgentId({ codexHome, openClawStateDir }) {
-      const config = api.runtime.config.current() as OpenClawConfig;
-      return resolveCodexCommandAgentId({
-        agentIds: listAgentIds(config),
-        codexHome,
-        ...(openClawStateDir === undefined ? {} : { openClawStateDir }),
-        resolveAgentDir: (agentId) => api.runtime.agent.resolveAgentDir(config, agentId),
-        resolveStateDir: () => api.runtime.state.resolveStateDir(),
-      });
-    },
-  });
   const doctorService = new AgentDoctorService({
     lifecycleRegistry,
     toolRegistry,
@@ -914,6 +902,21 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     excludedExecutableDirectories: excludedToolExecutableDirectories,
     logger: lifecycleLogger,
     manifestService,
+  });
+  const commandAuthority = new AgentCommandAuthority({
+    ...(currentUid === undefined ? {} : { currentUid }),
+    manifestService,
+    cache: { id: cacheId, respond: (message) => opEnvironmentService.respond(message) },
+    async resolveCodexAgentId({ codexHome, openClawStateDir }) {
+      const config = api.runtime.config.current() as OpenClawConfig;
+      return resolveCodexCommandAgentId({
+        agentIds: listAgentIds(config),
+        codexHome,
+        ...(openClawStateDir === undefined ? {} : { openClawStateDir }),
+        resolveAgentDir: (agentId) => api.runtime.agent.resolveAgentDir(config, agentId),
+        resolveStateDir: () => api.runtime.state.resolveStateDir(),
+      });
+    },
   });
   const setupCommands: SetupCommandService = new SetupCommandService({
     baseEnvironment: process.env,
@@ -1056,6 +1059,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     },
   );
   api.registerCli(({ program }) => {
+    opEnvironmentService.readSnapshot = (message) => commandAuthority.lookupCache(cacheId, message);
     const automations = new AutomationService({
       ...automationDependencies,
       request: requestAutomationGateway,

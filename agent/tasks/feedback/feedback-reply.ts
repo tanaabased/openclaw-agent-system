@@ -96,6 +96,10 @@ async function runFeedbackReply(
   };
   await deps.assertCurrent();
   const store = new ReplyStore(deps.binding, deps.sessionStorage);
+  const selection =
+    !input.target && !deps.feedback && !['compose', 'context'].includes(input.operation)
+      ? { turnId: deps.turnId, inputId: deps.inputId }
+      : undefined;
   const result = await store.edit(async (drafts, save) => {
     const independent = !input.purpose && !deps.feedback;
     let draft =
@@ -741,7 +745,7 @@ async function runFeedbackReply(
               ? ''
               : '\n\nPublication is unconfirmed; reconcile this retained attempt without reposting.'),
     };
-  });
+  }, selection);
   return {
     ...result,
     ...('presentation' in result && typeof result.presentation === 'string'

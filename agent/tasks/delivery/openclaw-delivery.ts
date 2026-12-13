@@ -68,17 +68,41 @@ export default async function openClawDelivery(input: {
     state?: DeliveryAnnouncementState,
   ): Promise<NonNullable<DeliveryAnnouncementState['composition']>>;
   connect(): Promise<OpenClawDeliveryConnection>;
+  assertLocal?(): Promise<void>;
   assertCurrent(): Promise<void>;
   reauthorize(): Promise<void>;
   save(): Promise<void>;
   signal: AbortSignal;
+  trace?(event: { stage: string; status: 'start' | 'done' | 'failed'; elapsedMs: number }): void;
   now?: number;
 }) {
-  const { record, intake, action, assertCurrent } = input;
+  const { record, intake, action } = input;
+  const timed = async <T>(stage: string, run: () => Promise<T>) => {
+    if (!input.trace || !['publish', 'reconcile'].includes(action.operation)) return run();
+    const start = performance.now();
+    const emit = (status: 'start' | 'done' | 'failed') => {
+      try {
+        input.trace?.({ stage, status, elapsedMs: Math.round(performance.now() - start) });
+      } catch {
+        /* Diagnostics must not change publication or its receipt. */
+      }
+    };
+    emit('start');
+    try {
+      const result = await run();
+      emit('done');
+      return result;
+    } catch (error) {
+      emit('failed');
+      throw error;
+    }
+  };
+  const assertCurrent = () => timed('validate', () => input.assertCurrent());
+  const reauthorize = () => timed('reauthorize', () => input.reauthorize());
   if (action.base !== undefined && !['prepare', 'publish'].includes(action.operation))
     throw invalidDeliveryRequest(action.operation, 'openclaw');
   const save = async () => {
-    await input.save();
+    await timed('receipt-save', () => input.save());
   };
   if (action.pullRequest !== undefined && !['bind', 'link'].includes(action.operation))
     throw invalidDeliveryRequest(action.operation, 'openclaw');
@@ -256,11 +280,23 @@ export default async function openClawDelivery(input: {
   )
     throw new Error('delivery-implementation-not-authorized');
   await assertCurrent();
-  const connection = await input.connect();
+  const connection = await timed('connect', () => input.connect());
   const git = async (argv: string[]) => {
-    await assertCurrent();
-    if (argv[0] === 'push') await input.reauthorize();
-    return (await connection.git(argv)).trim();
+    const localRead =
+      (argv[0] === 'branch' && argv[1] === '--show-current') ||
+      (argv[0] === 'remote' && argv[1] === 'get-url') ||
+      (argv[0] === 'merge-base' && argv[1] === '--is-ancestor') ||
+      (argv[0] === 'rev-list' && argv[1] === '--count') ||
+      ['status', 'rev-parse', 'check-ref-format', 'for-each-ref'].includes(argv[0] ?? '');
+    if (localRead && input.assertLocal) await timed('validate-local', input.assertLocal);
+    else await assertCurrent();
+    if (argv[0] === 'push') await reauthorize();
+    return (
+      await timed(
+        argv[0] === 'push' ? 'git-push' : argv[0] === 'ls-remote' ? 'git-readback' : 'git-check',
+        () => connection.git(argv),
+      )
+    ).trim();
   };
   const repository = `${intake.repository.owner.login}/${intake.repository.name}`;
   if (record.adoptedPullRequest && !record.delivery) {
@@ -460,12 +496,21 @@ export default async function openClawDelivery(input: {
     observationScope: connection.account.observationScope,
     credentialFingerprint: connection.account.credentialFingerprint,
     async execute(...args) {
-      await assertCurrent();
-      // The fixed provider uses explicit REST methods for writes; its GraphQL lookup is read-only.
+      // Only fixed REST inspections can use local authority. GraphQL includes the link mutation.
       const argv = args[0];
-      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(argv[argv.indexOf('--method') + 1] ?? ''))
-        await input.reauthorize();
-      return connection.account.execute(...args);
+      const method = argv.indexOf('--method');
+      const inspection =
+        !argv.includes('graphql') &&
+        args[1] === undefined &&
+        (method >= 0
+          ? argv[method + 1] === 'GET'
+          : !argv.some((arg) =>
+              ['-X', '--input', '-f', '-F', '--field', '--raw-field'].includes(arg),
+            ));
+      if (inspection && input.assertLocal) await timed('validate-local', input.assertLocal);
+      else await assertCurrent();
+      if (!inspection && method >= 0 && argv[method + 1] !== 'GET') await reauthorize();
+      return timed('github-request', () => connection.account.execute(...args));
     },
   });
   const publication: IssueDeliveryInput = {
@@ -502,7 +547,7 @@ export default async function openClawDelivery(input: {
   };
   if (action.operation === 'publish') {
     if (successor) {
-      await input.reauthorize();
+      await reauthorize();
       checkpointDeliverySuccessor(record, successor);
       delete record.adoptedPullRequest;
       delete record.adoptedLocalBranch;
@@ -524,7 +569,7 @@ export default async function openClawDelivery(input: {
       git,
       authorize: async () => {
         await assertCurrent();
-        await input.reauthorize();
+        await reauthorize();
       },
       beforeCreate: async () => {
         if (input.existingOnly || adopted) throw new Error('feedback-delivery-owner-changed');
@@ -535,22 +580,15 @@ export default async function openClawDelivery(input: {
     if (!previous) throw new Error('delivery-reconciliation-required');
     if (previous.reconciled) await provider.inspect(publication);
     else {
-      const remote = (await git(['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])).split(
-        /\s/u,
-      )[0];
-      // reconciliation never pushes newer local work or recreates an uncertain PR.
-      if (remote !== head) throw new Error('delivery-publication-required');
       await publishIssueDelivery({
+        requirePublishedHead: true,
         delivery: previous,
         publication: { ...publication, headSha: head },
         provider,
         git,
-        push: async () => {
-          throw new Error('delivery-publication-required');
-        },
         authorize: async () => {
           await assertCurrent();
-          await input.reauthorize();
+          await reauthorize();
         },
         beforeCreate: async () => {
           if (input.existingOnly || adopted) throw new Error('feedback-delivery-owner-changed');

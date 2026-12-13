@@ -209,10 +209,14 @@ inherited effort. Finally, runtime overrides replace model and effort independen
 Codex shared models must use the `openai/` provider; Codex runtime overrides may still
 use unqualified native model IDs.
 
-Codex Install applies these settings to new and existing managed chats and verifies
-saved readback. OpenClaw Install registers chats without selecting models; Doctor
-does not inspect automation chat model settings or report model drift. Prompt jobs
-carry the resolved pair in their native cron payload. Command jobs select it through
+Install applies the configured model and effort to new and existing managed chats
+and verifies the saved settings. This replaces manual changes to managed fields.
+OpenClaw registers the chat first. If the chat is running or the model runtime is
+unavailable, scheduling can proceed. Run Install again when the chat is idle and
+the runtime is available. Doctor reports differences without changing the chat.
+
+OpenClaw prompt jobs carry the resolved pair in their native cron payload.
+Command jobs select it through
 guarded `sessions.patch` before their report-formatting turn. Unavailable selections
 fail at execution without substituting another model. The same resolved pair feeds
 independent jobs and schedule drift detection.

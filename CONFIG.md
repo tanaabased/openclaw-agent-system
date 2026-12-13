@@ -92,8 +92,12 @@ to identify which grants Agent System may remove.
 ### `opCache`
 
 Controls in-memory reuse of 1Password clients and resolved values. Gateway tools
-share the cache; separate CLI processes do not. GitHub responses, permissions,
-and command results are not cached.
+share the cache. OpenClaw CLI commands can read a matching warm snapshot over
+the private local socket after resolving their own credential. The installation,
+agent, workspace, credential source and token, policy, and requested resources
+must match. A miss or unavailable Gateway uses the local provider and does not
+populate the Gateway. Execution and terminal handling stay local. GitHub
+responses, permissions, and command results are not cached.
 
 | Field             | Type    | Required | Default | Behavior                                                                               |
 | ----------------- | ------- | -------- | ------- | -------------------------------------------------------------------------------------- |

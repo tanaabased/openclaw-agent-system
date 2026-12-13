@@ -209,7 +209,7 @@ describe('google store', () => {
       { code: 'configuration_unavailable' },
     );
   });
-  it('should serialize installation and leave the winning credentials usable', async () => {
+  it('should reject a stale activation and preserve only the winning generation', async () => {
     let enter!: () => void;
     let release!: () => void;
     const entered = new Promise<void>((resolve) => {
@@ -238,14 +238,16 @@ describe('google store', () => {
     const installing = owned.reconcile('one', googleConfiguration.account, material(), workspace);
     await entered;
     try {
-      await assert.rejects(
-        owned.reconcile('one', googleConfiguration.account, material(), workspace),
-        /installation is busy/u,
+      assert.equal(
+        await owned.reconcile('one', googleConfiguration.account, material(), workspace),
+        'created',
       );
     } finally {
       release();
     }
-    assert.equal(await installing, 'created');
+    await assert.rejects(installing, /activation changed/);
+    const directory = owned.location('one');
+    assert.deepEqual(await readdir(directory), [(await activation(directory)).generation]);
     assert.equal(await owned.inspect('one', googleConfiguration.account, material()), 'ready');
     assert.equal(
       await owned.reconcile('one', googleConfiguration.account, material(), workspace),

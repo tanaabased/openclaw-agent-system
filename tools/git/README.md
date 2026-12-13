@@ -299,6 +299,13 @@ The packaged command automatically uses managed Git in agent context and
 sanitized host execution outside it. See the
 [command-routing contract](../../CLI.md#trust-boundary).
 
+## Interrupted checkout operations
+
+A lost reply does not prove Git has stopped. If a checkout remains reserved
+after an interruption, preserve its files and registration. Do not rerun
+removal or clear the claim based on its age, a missing parent process, or a
+notification reset. Other checkout paths remain available.
+
 ## Launcher Bindings
 
 Agent-bound Gateway and setup children receive `AGENT_SYSTEM_GIT` when Git is

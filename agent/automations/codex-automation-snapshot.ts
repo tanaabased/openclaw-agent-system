@@ -1,3 +1,4 @@
+import { reviewAutomationId } from './review-jobs.ts';
 import { isOpenClawLedger } from './automation-store.ts';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
@@ -56,6 +57,7 @@ function hasSchedules(ledger: Ledger) {
 export async function readCodexAutomationSnapshot(
   pluginData: string,
   dependencies: CodexAutomationDependencies,
+  readOnlyJob?: string,
 ) {
   const inspection = await (dependencies.inspectBinding ?? inspectCodexWorkspaceBinding)(
     pluginData,
@@ -152,7 +154,9 @@ export async function readCodexAutomationSnapshot(
   const storage = automationLedgerStorage('codex', scope, agentStorage);
   let ledger: Ledger;
   try {
-    const contents = previousLedger ?? (await storage.read());
+    const contents =
+      previousLedger ??
+      (await storage.read(readOnlyJob === undefined ? undefined : { id: readOnlyJob }));
     const parsed = contents === undefined ? { version: 1, scope, records: [] } : contents;
     ledger = validateCodexLedger(parsed, scope, loaded.manifest.agent.id);
   } catch {
@@ -197,13 +201,36 @@ export async function readCodexAutomationSnapshot(
     scope,
     agentStorage,
     confirmOwner: async () => {
+      if (readOnlyJob !== undefined) throw new CodexAutomationError('automation-ownership-invalid');
       if (shared.status !== 'healthy' || rebound) return;
       const agentId = hasSchedules(ledger) ? currentAgent : verifiedEmptyScheduleOwner;
       // Sync also fences a writer from a previous empty binding, even when both have no jobs.
       if (agentId === verifiedEmptyScheduleOwner || savedOwner?.agentId !== agentId)
         await installation.saveScheduleOwner({ ...owner, agentId });
     },
+    updateReviewBaseline: async (
+      baseline: NonNullable<Ledger['records'][number]['reviewBaseline']>,
+    ) => {
+      const record = expected.records[0];
+      if (
+        rebound ||
+        readOnlyJob !== reviewAutomationId ||
+        record?.id !== reviewAutomationId ||
+        expected.pending?.action.manifestId === reviewAutomationId
+      )
+        throw new CodexAutomationError('automation-ownership-invalid');
+      const next = { ...expected, records: [{ ...record, reviewBaseline: baseline }] };
+      validateCodexLedger(next, scope, currentAgent);
+      await agentStorage.saveAutomationLedger(
+        'codex',
+        next,
+        expected,
+        { ...owner, agentId: currentAgent },
+        'review-baseline',
+      );
+    },
     writeLedger: async (next: Ledger) => {
+      if (readOnlyJob !== undefined) throw new CodexAutomationError('automation-ownership-invalid');
       const active = hasSchedules(next);
       let agentId: string | null = active ? currentAgent : verifiedEmptyScheduleOwner;
       if (rebound && (active || retained.length > 1)) {

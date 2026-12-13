@@ -6,9 +6,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { extract, pack, type Header } from 'tar-stream';
 
 export const clawHubSourceMaps = [
-  'dist/index.js.map',
-  'dist/memory-secret-provider-entry.js.map',
-  'dist/codex/codex-runtime.js.map',
+  'index.js.map',
+  'memory-secret-provider-entry.js.map',
+  'codex/codex-runtime.js.map',
 ];
 
 export function withoutClawHubSourceMapReference(path: string, contents: Buffer): Buffer {

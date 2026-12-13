@@ -55,14 +55,16 @@ export default async function openClawEntryContext<T>(
   const journal = current.dispatch(deps.root);
   return deps.credential.use(authority, async (request) => {
     const managed: AssessmentEntryDependencies['managed'] = async (target) => {
-      const state = await journal.read();
-      const admitted = await current.store.read();
-      const owner = assessmentOwner(
-        state.records,
-        admitted?.records ?? [],
-        caller.sessionKey,
-        target,
-      );
+      // A thread is only a hint. Recheck all issue, checkout and conversation competitors.
+      const candidate = records[0];
+      const state = await journal.read(candidate?.id);
+      if (
+        candidate &&
+        !state.records.some((row) => row.id === candidate.id && row.threadId === caller.sessionKey)
+      )
+        throw new Error('assessment-managed-context-invalid');
+      const admitted = await current.store.admissions(state.records);
+      const owner = assessmentOwner(state.records, admitted, caller.sessionKey, target);
       if (!owner) return;
       const { record, digest } = owner;
       if (!record.worktree) throw new Error('assessment-managed-checkout-unavailable');
@@ -86,12 +88,10 @@ export default async function openClawEntryContext<T>(
         evidence: record.context,
       };
     };
-    const records = discoverThread
-      ? await journal.threadContextCandidates(caller.sessionKey)
-      : (await journal.read()).records.filter((record) => record.threadId === caller.sessionKey);
+    const records = await journal.threadContextCandidates(caller.sessionKey);
     if (records.length > 1) throw new Error('assessment-managed-owner-ambiguous');
     const admission =
-      records[0] && dispatchAdmission(records[0], (await current.store.read())?.records ?? []);
+      records[0] && dispatchAdmission(records[0], await current.store.admissions(records));
     if (records.length && !admission) throw new Error('assessment-managed-admission-missing');
     const currentTarget = admission ? managedTargetUrl(admission) : undefined;
     const nativeContextRequest =

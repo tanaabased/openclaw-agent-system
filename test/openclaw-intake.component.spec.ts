@@ -19,7 +19,9 @@ import { codexIntakePolicy } from '../agent/automations/codex-intake-policy.ts';
 import OpenClawIntake from '../agent/openclaw-intake.ts';
 import AgentDoctorService from '../agent/lifecycle/doctor-service.ts';
 import doctorAgentSystem from '../cli/doctor.ts';
-import AgentSystemLifecycleRegistry from '../core/lifecycle-registry.ts';
+import AgentSystemLifecycleRegistry, {
+  AgentSystemLifecycleError,
+} from '../core/lifecycle-registry.ts';
 import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
 import { automationPatch, projectAutomation } from '../agent/automations/automation-projection.ts';
 import { type NativeAutomation } from '../agent/automations/automation-gateway.ts';
@@ -559,9 +561,13 @@ describe('openclaw v2 intake slice', () => {
     assert.equal(value.automations, undefined);
     assert.equal(job.schedule.kind, 'every');
     assert.equal(automationThreadSelection(job, 'openclaw')!.group, 'AGENT SYSTEM');
-    assert.equal(job.overrides.openclaw!.model, 'openai/gpt-6-astra');
-    assert.equal(job.overrides.openclaw!.effort, 'medium');
-    assert.equal(value.models.low.model, 'openai/gpt-6-luna');
+    assert.equal(job.overrides.openclaw!.model, value.models.low.model);
+    assert.equal(job.overrides.openclaw!.effort, value.models.low.effort);
+    const fallback = { ...value, models: { default: value.models.default } };
+    assert.equal(
+      openclawIntakeJobs(fallback)[0]!.overrides.openclaw!.model,
+      value.models.default.model,
+    );
     const desired = projectAutomation(job, { anchorMs: baseline, marker: 'owned' } as never, {
       agentId: 'receiver',
       workspaceDir: root,
@@ -1080,6 +1086,16 @@ describe('openclaw v2 intake slice', () => {
     await assert.rejects(tool.execute('call', event.params), /tool-call-authorization-missing/);
     assert.equal(calls, 3);
     assert.match((await hook(event, { ...context, runId: '' }))!.blockReason!, /run-id-missing/);
+    for (const component of ['agent-storage', 'agent-system-storage']) {
+      const code = component + '-migrations-pending';
+      failure = new AgentSystemLifecycleError(component, code, 'private database path');
+      const update = await hook(event, context);
+      assert.equal(update?.block, true);
+      assert.match(update.blockReason!, /✨ UPDATE REQUIRED[\s\S]*Issue pickup/);
+      assert.ok(update.blockReason!.includes(code));
+      assert.doesNotMatch(update.blockReason!, /private database path|SCAN BLOCKED/);
+      await assert.rejects(tool.execute('call', event.params), /tool-call-authorization-missing/);
+    }
     failure = new AutomationError('automation-lifecycle-drift');
     assert.match((await hook(event, context))!.blockReason!, /automation-lifecycle-drift/);
     failure = new Error('private filesystem and credential details');

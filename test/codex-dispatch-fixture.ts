@@ -390,7 +390,8 @@ export default function codexDispatchFixture() {
         });
         return id;
       },
-      async update(_source, id, previous, body) {
+      async update(_source, id, previous, body, beforePatch) {
+        await beforePatch();
         const comment = comments.find((comment) => comment.databaseId === id)!;
         assert.equal(comment.body, previous);
         comment.body = body;

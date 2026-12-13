@@ -68,9 +68,16 @@ Pass ordinary noninteractive `gh` arguments in `argv`. Use `stdin` only for ordi
 
 Prefer `--json` with `--jq`, or `gh api` with `--jq`, for targeted output.
 
+For an issue's closing PRs use `issue view <number> --repo <owner/repo> --json number,url,closedByPullRequestsReferences`, not `linkedPullRequests`. Closing references are not every mention or link.
+
 ## Outputs
 
 The native tool returns structured `exitCode`, `stdout`, `stderr`, and `truncated` fields. Report the GitHub result without exposing or guessing the selected credential.
+
+For JSON queries, check the command result before decoding `stdout`. Parse the
+command envelope only if it is text. Check the projected shape before selecting
+nested fields; missing or truncated evidence is not an empty result. Use `--jq`
+to bound the projection rather than slicing JSON before parsing.
 
 ## Failure Handling
 

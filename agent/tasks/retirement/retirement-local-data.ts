@@ -30,18 +30,22 @@ export default async function retirementLocalData(input: {
     await save();
   });
   if ('origin' in input.intake) return;
-  await new DirectEntryStore(
+  const store = new DirectEntryStore(
     input.binding,
     implementationEntriesSchema,
     'implementation',
     input.sessionStorage,
-  ).exclusive(async (entries, save) => {
-    await input.retain(
-      entries
-        .filter(owns)
-        .flatMap((entry) => retirementDeliveryEffects(entry.delivery, input.intake)),
-    );
-    entries.splice(0, entries.length, ...entries.filter((entry) => !owns(entry)));
-    await save();
-  });
+  );
+  const entries = (await store.inspect()).filter(owns);
+  const receipts = entries.flatMap((entry) =>
+    retirementDeliveryEffects(entry.delivery, input.intake),
+  );
+  await input.retain(receipts);
+  await input.sessionStorage.removeImplementationEntries(
+    store.scope,
+    input.intake.repository.nodeId,
+    input.intake.issue.nodeId,
+    entries,
+    new Map(receipts.map((effect) => [effect.publicationAttempt, effect.id])),
+  );
 }

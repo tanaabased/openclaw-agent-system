@@ -37,6 +37,32 @@ describe('agent/automation-gateway', () => {
       },
     );
 
+  it('should recover a disabled declaration rejected during codex harness reload only once', async () => {
+    const saved = { ...job('pickup'), declarationKey: 'agent-system:test:pickup' };
+    const missing = Object.assign(
+      new Error('invalid cron.add params: Requested agent harness "codex" is not registered.'),
+      {
+        name: 'GatewayClientRequestError',
+        gatewayCode: 'INVALID_REQUEST',
+        retryable: false,
+      },
+    );
+    let adds = 0;
+    let recovering = true;
+    const request = createAutomationGateway(async (method, _options, params) => {
+      if (method === 'cron.list') return { jobs: [], hasMore: false };
+      if (method === 'cron.status') return { jobs: 0 };
+      assert.equal(method, 'cron.add');
+      assert.equal(params, saved);
+      adds++;
+      if (!recovering || adds === 1) throw missing;
+      return saved;
+    });
+    assert.deepEqual(await request('cron.add', saved), saved);
+    recovering = false;
+    await assert.rejects(request('cron.add', saved), /automation-gateway-rejected/);
+    assert.equal(adds, 4);
+  });
   for (const committed of [false, true]) {
     it(`should recover a stale declared cron.add with committed=${committed}`, async () => {
       const saved = { ...job('pickup'), declarationKey: 'agent-system:test:pickup' };
@@ -62,6 +88,57 @@ describe('agent/automation-gateway', () => {
       assert.deepEqual(jobs, [saved]);
     });
   }
+
+  for (const ending of ['absent', 'committed', 'deadline', 'cancelled', 'denied'] as const)
+    it(`should reconcile repeated plugin reloads during disabled job creation: ${ending}`, async () => {
+      const saved = { ...job('pickup'), declarationKey: 'agent-system:test:pickup' };
+      const jobs: (typeof saved)[] = [];
+      const controller = new AbortController();
+      let elapsed = 0;
+      let adds = 0;
+      let lists = 0;
+      const request = createAutomationGateway(
+        async (method, _options, params) => {
+          if (method === 'cron.status') return { jobs: jobs.length };
+          if (method === 'cron.list') {
+            lists++;
+            if (ending === 'deadline' && lists === 2) elapsed += 120_000;
+            return { jobs, hasMore: false };
+          }
+          assert.equal(method, 'cron.add');
+          assert.equal(params, saved);
+          assert.equal(adds++, lists);
+          if (adds === 2 && ending === 'denied') throw new Error('permission denied');
+          if (adds === 2 && ending === 'committed') jobs.push(saved);
+          if (adds <= 2) {
+            const error = staleInstance();
+            error.message = error.message.replace('Plugin codex', 'Plugin agent-system');
+            throw error;
+          }
+          jobs.push(saved);
+          return saved;
+        },
+        async (ms) => {
+          elapsed += ms;
+          if (ending === 'cancelled' && adds === 2) controller.abort();
+        },
+        undefined,
+        () => elapsed,
+      );
+      const result = withPrivateStateLock({ signal: controller.signal, assertHeld() {} }, () =>
+        request('cron.add', saved),
+      );
+      if (ending === 'absent' || ending === 'committed') {
+        assert.deepEqual(await result, saved);
+        assert.deepEqual(jobs, [saved]);
+        assert.equal(lists, 2);
+        assert.ok(elapsed > 0);
+      } else {
+        await assert.rejects(result);
+        assert.equal(adds, 2);
+        assert.equal(lists, ending === 'deadline' ? 2 : 1);
+      }
+    });
 
   for (const method of ['sessions.resolve', 'sessions.list'] as const)
     it(`should recover the same stale ${method} read with capped backoff and no reload`, async () => {
@@ -165,6 +242,37 @@ describe('agent/automation-gateway', () => {
       await assert.rejects(request(method, {}), { code: 'automation-gateway-rejected' });
       assert.equal(calls, 1);
     }
+  });
+
+  it('should tolerate repeated metadata replacement without repeating catalog acquisition', async () => {
+    const reads: unknown[] = [];
+    let elapsed = 0;
+    const request = createAutomationGateway(
+      async (_method, _options, params) => {
+        reads.push(params);
+        if (reads.length < 3)
+          throw Object.assign(
+            new Error(
+              'Chat metadata access changed while preparing its metadata. Retry the request.',
+            ),
+            {
+              name: 'GatewayClientRequestError',
+              gatewayCode: 'UNAVAILABLE',
+              retryable: true,
+              retryAfterMs: 0,
+            },
+          );
+        return { models: [] };
+      },
+      async (ms) => {
+        elapsed += ms;
+      },
+      undefined,
+      () => elapsed,
+    );
+    await request('models.list', { refresh: true });
+    assert.deepEqual(reads, [{ refresh: true }, { preparedOnly: true }, { preparedOnly: true }]);
+    assert.ok(elapsed > 0);
   });
 
   it('should honor a native retry hint once and re-read after superseded catalog acquisition', async () => {

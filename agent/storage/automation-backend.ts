@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { resolve } from 'node:path';
 import withWorkflowLock from './workflow-lock.ts';
 
 import nodeErrorCode from '../../utils/node-error-code.ts';
@@ -17,8 +16,8 @@ export default function automationLedgerStorage(
   agent: Pick<BoundStorage['agent'], 'readAutomationLedger' | 'saveAutomationLedger'>,
 ) {
   return {
-    async read(nativeId?: string): Promise<unknown> {
-      return agent.readAutomationLedger(scope, nativeId).catch((error: unknown) => {
+    async read(selector?: string | { id: string }): Promise<unknown> {
+      return agent.readAutomationLedger(scope, selector).catch((error: unknown) => {
         if (nodeErrorCode(error) !== 'ENOENT') throw error;
         return undefined;
       });
@@ -40,7 +39,7 @@ export default function automationLedgerStorage(
   };
 }
 
-const registrationThread = new AsyncLocalStorage<string>();
+const registrationThread = new AsyncLocalStorage<ReadonlySet<string>>();
 
 function lockThreads<T>(path: string, run: () => Promise<T>) {
   return withWorkflowLock(path, 'Automation conversations', run, {
@@ -48,17 +47,40 @@ function lockThreads<T>(path: string, run: () => Promise<T>) {
   });
 }
 
-// A registration selecting a native thread holds its binding stable through the handoff.
+// Acquire only selected binding keys in a common order. A nested native
+// resolution may reuse its registration's bindings, never an unrelated key.
 export function withRegistrationThread<T>(
   agent: BoundStorage['agent'],
   scope: string,
   run: () => Promise<T>,
+  keys: string[] = [],
 ) {
-  const path = agent.workflowLockPath('automation-threads', scope);
-  return lockThreads(path, () => registrationThread.run(resolve(path), run));
+  const paths = [
+    ...new Set(
+      keys.map((key) => agent.workflowLockPath('automation-threads', JSON.stringify([scope, key]))),
+    ),
+  ].sort();
+  const acquire = (index: number): Promise<T> => {
+    const path = paths[index];
+    return path
+      ? lockThreads(path, () => acquire(index + 1))
+      : registrationThread.run(new Set(paths), run);
+  };
+  return acquire(0);
 }
-
-export function withAutomationThreadLock<T>(path: string, run: () => Promise<T>) {
-  if (registrationThread.getStore() === resolve(path)) return registrationThread.exit(run);
-  return lockThreads(path, run);
+export function withAutomationThreadLock<T>(
+  agent: BoundStorage['agent'],
+  scope: string,
+  keys: string[],
+  run: () => Promise<T>,
+) {
+  const held = registrationThread.getStore();
+  if (
+    held &&
+    keys.every((key) =>
+      held.has(agent.workflowLockPath('automation-threads', JSON.stringify([scope, key]))),
+    )
+  )
+    return registrationThread.exit(run);
+  return withRegistrationThread(agent, scope, run, keys);
 }

@@ -12,6 +12,15 @@ if [ "$mode" = shim ]; then
   test -z "${PROBE_SELECTED+x}"
   result=$(declared-probe declared)
   test "$result" = declared-child-ready
+  stage managed-io
+  if printf '%s\n' 'input with spaces' | declared-probe 'argument with spaces' '' >shim.stdout 2>shim.stderr; then
+    exit 1
+  else
+    status=$?
+  fi
+  test "$status" -eq 7
+  grep -Fx os-stdout-ready shim.stdout
+  grep -Fx os-stderr-ready shim.stderr
   printf '%s\n' verified > shim.result
   printf '%s\n' os-execution-verified
   exit 0

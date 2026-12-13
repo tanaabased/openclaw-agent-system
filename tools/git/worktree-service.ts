@@ -1,4 +1,5 @@
-import type { RuntimeStorageOptions } from '../../agent/storage/backend.ts';
+import { randomUUID } from 'node:crypto';
+import { bindAgentStore, type RuntimeStorageOptions } from '../../agent/storage/backend.ts';
 import { mkdir, readdir, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -37,6 +38,7 @@ export interface GitWorktreeGitRunner {
 }
 
 export interface GitWorktreeServiceContext {
+  agentId?: string;
   configuration: GitWorktreeConfiguration;
   git: GitWorktreeGitRunner;
   signal?: AbortSignal;
@@ -47,6 +49,7 @@ export interface GitWorktreePrepareInput {
   baseRef: string;
   cloneUrl?: string;
   issueBranch?: {
+    reserveCheckout?(path: string): Promise<void>;
     number: number;
     suffix: string;
     title: string;
@@ -121,6 +124,7 @@ function parseWorktrees(source: string): RegisteredWorktree[] {
 
 /** Prepare, discover, and remove deterministic worktrees while leaving state to Git. */
 export default class GitWorktreeService {
+  readonly #installation: RuntimeStorageOptions['sqliteInstallation'];
   readonly #repositoryService: GitRepositoryService;
   readonly #layoutService: Pick<GitWorktreeLayoutService, 'inspect'>;
 
@@ -130,6 +134,7 @@ export default class GitWorktreeService {
       layoutService: Pick<GitWorktreeLayoutService, 'inspect'>;
     },
   ) {
+    this.#installation = dependencies.sqliteInstallation;
     this.#repositoryService = new GitRepositoryService(dependencies);
     this.#layoutService = dependencies.layoutService;
   }
@@ -140,6 +145,13 @@ export default class GitWorktreeService {
   ): Promise<GitWorktreeResult> {
     this.#validatePrepareInput(input);
     const layout = await this.#readyLayout(context);
+    await input.issueBranch?.reserveCheckout?.(
+      this.#worktreePath(
+        layout,
+        input.repositoryId,
+        gitWorktreeDirectoryName(input.repositoryId, input.workId),
+      ),
+    );
     const lease = await this.#repositoryService.acquire(
       context,
       layout,
@@ -148,13 +160,27 @@ export default class GitWorktreeService {
     );
     try {
       context.signal?.throwIfAborted();
-      return await withPrivateStateLock(lease, () =>
-        this.#prepare(
-          { ...context, signal: privateStateLockSignal(context.signal) },
-          input,
-          layout,
-        ),
+      const store = context.agentId
+        ? await bindAgentStore(context.agentId, this.#installation)
+        : undefined;
+      const path = this.#worktreePath(
+        layout,
+        input.repositoryId,
+        gitWorktreeDirectoryName(input.repositoryId, input.workId),
       );
+      const owner = randomUUID();
+      await store?.claimCheckoutPreparation(path, owner);
+      try {
+        return await withPrivateStateLock(lease, () =>
+          this.#prepare(
+            { ...context, signal: privateStateLockSignal(context.signal) },
+            input,
+            layout,
+          ),
+        );
+      } finally {
+        await store?.releaseCheckout(path, owner, 'prepare');
+      }
     } finally {
       await lease.release();
     }

@@ -1,6 +1,7 @@
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import type { AgentManifest } from '../../../manifest/types.ts';
 import assignmentRetirement from './assignment-retirement.ts';
+import { retirementOwner } from '../dispatch/dispatch-state.ts';
 import { automationHash } from '../../automation-hash.ts';
 import { openClawCleanupConfiguration } from '../../cleanup-configuration.ts';
 import { dispatchAdmission, managedPullRequest, managedTargetUrl } from '../managed-issue.ts';
@@ -27,98 +28,100 @@ export default async function retireOpenClawTask(options: {
   if (!options.operator) throw new Error('dispatch-operator-required');
   await authority.assertCurrent?.();
   const current = await service.scope(manifest, workspace);
-  const snapshot = await current.journal.read();
-  const manualTarget = snapshot.records.find(
-    (record) =>
-      record.manualIssue &&
-      (record.id === input.id || (!input.id && record.threadId === caller.sessionKey)),
-  );
-  const owner =
-    manualTarget?.sourceThreadId ?? (await service.dependencies.coordinator(manifest, workspace));
-  if (!manualTarget && caller.sessionKey === owner)
-    throw new Error('dispatch-operator-caller-required');
-  const selected = await current.journal.exclusive(async (state, save) => {
-    const managedCaller = state.records.find((record) => record.threadId === caller.sessionKey);
-    if (managedCaller && managedCaller.sessionCreation?.sessionId !== caller.sessionId)
-      throw new Error('dispatch-retire-context-mismatch');
-    const id = input.id ?? managedCaller?.id;
-    if (!id) throw new Error('dispatch-retire-selection-required');
-    const record = state.records.find((entry) => entry.id === id);
-    const intake = record && dispatchAdmission(record, current.admitted.records ?? []);
-    if (!record || !intake || record.reset) throw new Error('dispatch-retire-target-mismatch');
-    try {
-      await service.dependencies.credential.use(authority, (request) =>
-        observeRetirementSession(request, record, manifest.agent.id, owner),
+  const selected = await current.journal.transaction(
+    async (state) => {
+      const manualTarget = state.records.find(
+        (record) =>
+          record.manualIssue &&
+          (record.id === input.id || (!input.id && record.threadId === caller.sessionKey)),
       );
-    } catch (error) {
-      if ((!input.apply && !input.digest) || managedPullRequest(intake)) throw error;
-      const client = await service.dependencies.connect(
-        { manifest, workspaceDir: workspace },
-        authority.signal ?? AbortSignal.timeout(20000),
+      const owner =
+        manualTarget?.sourceThreadId ??
+        (await service.dependencies.coordinator(manifest, workspace));
+      if (!manualTarget && caller.sessionKey === owner)
+        throw new Error('dispatch-operator-caller-required');
+      const managedCaller = state.records.find((record) => record.threadId === caller.sessionKey);
+      if (managedCaller && managedCaller.sessionCreation?.sessionId !== caller.sessionId)
+        throw new Error('dispatch-retire-context-mismatch');
+      const id = input.id ?? managedCaller?.id;
+      if (!id) throw new Error('dispatch-retire-selection-required');
+      const record = state.records.find((entry) => entry.id === id);
+      const intake = record && dispatchAdmission(record, current.admitted.records ?? []);
+      if (!record || !intake || record.reset) throw new Error('dispatch-retire-target-mismatch');
+      try {
+        await service.dependencies.credential.use(authority, (request) =>
+          observeRetirementSession(request, record, manifest.agent.id, owner, 'operator'),
+        );
+      } catch (error) {
+        if ((!input.apply && !input.digest) || managedPullRequest(intake)) throw error;
+        const client = await service.dependencies.connect(
+          { manifest, workspaceDir: workspace },
+          authority.signal ?? AbortSignal.timeout(20000),
+        );
+        const { owner: repositoryOwner, name } = intake.repository;
+        const repo = await client.getRepository(repositoryOwner.login, name);
+        const issue = await client.getItem(repositoryOwner.login, name, intake.issue.number);
+        if (
+          !githubIdentityMatches(client.identity, intake.receiving) ||
+          repo.nodeId !== intake.repository.nodeId ||
+          repo.databaseId !== intake.repository.databaseId ||
+          issue.nodeId !== intake.issue.nodeId ||
+          issue.databaseId !== intake.issue.databaseId ||
+          issue.number !== intake.issue.number ||
+          issue.itemType !== 'issue' ||
+          issue.state !== 'closed'
+        )
+          throw error;
+      }
+      const loaded = await service.dependencies.taskContext.manifestService.loadForAgentId(
+        manifest.agent.id,
+        'service',
       );
-      const { owner: repositoryOwner, name } = intake.repository;
-      const repo = await client.getRepository(repositoryOwner.login, name);
-      const issue = await client.getItem(repositoryOwner.login, name, intake.issue.number);
       if (
-        !githubIdentityMatches(client.identity, intake.receiving) ||
-        repo.nodeId !== intake.repository.nodeId ||
-        repo.databaseId !== intake.repository.databaseId ||
-        issue.nodeId !== intake.issue.nodeId ||
-        issue.databaseId !== intake.issue.databaseId ||
-        issue.number !== intake.issue.number ||
-        issue.itemType !== 'issue' ||
-        issue.state !== 'closed'
+        loaded.status !== 'loaded' ||
+        loaded.scope.workspaceDir !== workspace ||
+        loaded.manifest.agent.id !== manifest.agent.id
       )
-        throw error;
-    }
-    const loaded = await service.dependencies.taskContext.manifestService.loadForAgentId(
-      manifest.agent.id,
-      'service',
-    );
-    if (
-      loaded.status !== 'loaded' ||
-      loaded.scope.workspaceDir !== workspace ||
-      loaded.manifest.agent.id !== manifest.agent.id
-    )
-      throw new Error('dispatch-workspace-binding-changed');
-    const configuration = await openClawCleanupConfiguration(service.dependencies.config);
-    const digest = automationHash({
-      record,
-      configuration,
-      manifest: loaded.manifest,
-      caller: { sessionKey: caller.sessionKey, sessionId: caller.sessionId, runId: caller.runId },
-    });
-    await authority.assertCurrent?.();
-    if (!input.apply && !input.digest)
-      return {
-        status: 'retire-available',
-        id,
-        digest,
-        issue: managedTargetUrl(intake),
-        sessionKey: record.threadId,
-        worktree: record.worktree,
-        instruction:
-          'Retire this exact task now without changing GitHub. Native cleanup may discard dirty files and local-only commits. Active work, shared resources and unfinished native cleanup remain pending; repeat this retirement invocation to reconcile.',
-      };
-    if (!input.apply && input.digest !== digest) throw new Error('dispatch-recovery-stale');
-    const now = (service.dependencies.now ?? Date.now)();
-    record.retirement = assignmentRetirement({
-      previous: record.retirement,
-      reason: 'operator-requested',
-      intakeId: record.intakeId ?? record.manualIssue!.id,
-      now,
-      operatorRequest: {
-        caller: caller.sessionKey,
-        turnId: caller.runId,
-        sessionId: caller.sessionId,
-        targetId: id,
-        at: now,
-      },
-    });
-    delete record.feedbackReactivation;
-    await save();
-    return { status: 'retirement-pending', id, retirement: record.retirement };
-  });
+        throw new Error('dispatch-workspace-binding-changed');
+      const configuration = await openClawCleanupConfiguration(service.dependencies.config);
+      const digest = automationHash({
+        record: retirementOwner(record),
+        configuration,
+        manifest: loaded.manifest,
+        caller: { sessionKey: caller.sessionKey, sessionId: caller.sessionId, runId: caller.runId },
+      });
+      await authority.assertCurrent?.();
+      if (!input.apply && !input.digest)
+        return {
+          status: 'retire-available',
+          id,
+          digest,
+          issue: managedTargetUrl(intake),
+          sessionKey: record.threadId,
+          worktree: record.worktree,
+          instruction:
+            'Retire this exact task now without changing GitHub. Native cleanup may discard dirty files and local-only commits. Active work, shared resources and unfinished native cleanup remain pending; repeat this retirement invocation to reconcile.',
+        };
+      if (!input.apply && input.digest !== digest) throw new Error('dispatch-recovery-stale');
+      const now = (service.dependencies.now ?? Date.now)();
+      const retirement = assignmentRetirement({
+        previous: record.retirement,
+        reason: 'operator-requested',
+        intakeId: record.intakeId ?? record.manualIssue!.id,
+        now,
+        operatorRequest: {
+          caller: caller.sessionKey,
+          turnId: caller.runId,
+          sessionId: caller.sessionId,
+          targetId: id,
+          at: now,
+        },
+      });
+      await current.journal.recordRetirement(state, { ...record, retirement }, caller.sessionKey);
+      return { status: 'retirement-pending', id, retirement };
+    },
+    { signal: authority.signal },
+  );
   if (selected.status !== 'retirement-pending') return selected;
   return (
     (await reconcileOpenClawLifecycle({

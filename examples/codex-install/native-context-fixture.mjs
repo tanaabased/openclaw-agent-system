@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 // ci-only: the native host runs packaged hooks; a local endpoint observes its model input.
 const [pluginRoot, pluginData, home] = process.argv.slice(2);
 await mkdir(home, { recursive: true });
-const runtime = join(pluginRoot, 'dist/codex/codex-runtime.js');
+const runtime = join(pluginRoot, 'codex/codex-runtime.js');
 const captured = [];
 const endpoint = createServer(async (request, response) => {
   let body = '';
@@ -165,7 +165,6 @@ try {
           env: { ...env, CODEX_THREAD_ID: thread.id },
           input: '',
           encoding: 'utf8',
-          timeout: 20000,
         },
       );
       assert.equal(lookup.status, 0, lookup.stderr || lookup.error?.message);

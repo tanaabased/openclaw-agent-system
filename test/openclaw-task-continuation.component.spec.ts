@@ -3,6 +3,7 @@ import composeResponseBlocks from '../channels/github/presentation/response-bloc
 import { taskResponseOutput } from '../agent/tasks/response/task-response.ts';
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { Value } from 'typebox/value';
 import {
@@ -1195,6 +1196,40 @@ describe('agent/openclaw task-continuation', () => {
       assert.deepEqual((await fixtureState.record()).request, before.request);
     });
 
+  it('reads managed assessment context without decoding unrelated dispatch or intake rows', async () => {
+    const input = await fixtureState.next();
+    await fixtureState.prepare(input);
+    await fixtureState.assess(input.id);
+    using db = new DatabaseSync(
+      join(fixtureState.root, 'storage', fixtureState.manifest.agent.id + '.sqlite'),
+    );
+    for (const table of ['dispatch_records', 'intake_records']) {
+      db.exec(
+        `INSERT INTO ${table}(scope,id,position,data) SELECT scope,'unrelated',999,'broken' FROM ${table} LIMIT 1`,
+      );
+      assert.equal(db.prepare('SELECT changes() AS n').get()!.n, 1);
+    }
+    await openClawEntryContext(
+      {
+        manifest: fixtureState.manifest,
+        workspace: fixtureState.root,
+        caller: fixtureState.assessor(input.id),
+        action: { action: 'assessment', operation: 'context' },
+        operator: false,
+        authority: {},
+        dependencies: fixtureState.service.dependencies,
+      },
+      async (entry) => assert.ok(entry.currentTarget),
+    );
+    const bound = await fixtureState.service.runModel(
+      fixtureState.manifest,
+      fixtureState.root,
+      fixtureState.assessor(input.id),
+      { action: 'context' },
+    );
+    assert.equal(bound.status, 'verified');
+  });
+
   it('should reject a competing issue owner outside an indexed thread lookup before supplying context', async () => {
     const input = await fixtureState.next();
     await fixtureState.prepare(input);
@@ -1766,7 +1801,7 @@ describe('agent/openclaw task-continuation', () => {
     });
   }
 
-  it('should release the presentation lock during native reads and recover the same complete card', async () => {
+  it('should allow journal writes during native presentation reads and recover the same complete card', async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const { journal, present, effects } = await fixtureState.publishedFollowup(async () => {
@@ -1820,7 +1855,7 @@ describe('agent/openclaw task-continuation', () => {
     assert.doesNotMatch(shown.presentation, /feedback delivery is not available/);
   });
 
-  it('should report retryable snapshot contention without changing the publication receipt', async () => {
+  it('should present while the dispatch lock is held without changing the publication receipt', async () => {
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const setup = await fixtureState.publishedFollowup();
@@ -1832,13 +1867,7 @@ describe('agent/openclaw task-continuation', () => {
     const before = await fixtureState.record();
     try {
       const result = await setup.present();
-      assert.equal(result.status, 'busy');
-      assert.ok(
-        'retryable' in result &&
-          result.retryable &&
-          'stage' in result &&
-          result.stage === 'snapshot',
-      );
+      assert.equal(result.status, 'presented');
       assert.deepEqual(
         { ...(await fixtureState.record()), lifecycleCheckedAt: 0 },
         { ...before, lifecycleCheckedAt: 0 },

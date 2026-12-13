@@ -233,7 +233,6 @@ async function runCodexDeliveryScoped(
   const native = deps.native ?? codexDispatchNative(connection!.request);
   const commitOptions = {
     ...codexCommit(current.policy?.policy.maxConcurrentItems, input.id, 'delivery'),
-    operation: 'delivery-checkpoint' as const,
   };
   try {
     return await store.transaction(async (state, checkpoint, signal) => {
@@ -606,16 +605,21 @@ async function runCodexDeliveryScoped(
         await deps.authorizeSchedule?.();
         if (!feedbackEvent) return;
         const live = await selectCodexTaskContext(pluginData, deps);
+        const provider = await (deps.feedbackConnect ?? connectCodexFeedback)(
+          current.workspace,
+          signal,
+        );
         await authorizeCodexFeedback({
           conversation: true,
           current: live,
           record,
           event: feedbackEvent,
           intake,
-          provider: await (deps.feedbackConnect ?? connectCodexFeedback)(current.workspace, signal),
+          provider,
         });
+        return provider;
       };
-      await authorizePublication();
+      const initialFeedback = await authorizePublication();
       if (deps.schedule) {
         if (deps.schedule.current.workflow !== 'issue-assignment')
           throw new Error('delivery-schedule-binding-mismatch');
@@ -638,10 +642,11 @@ async function runCodexDeliveryScoped(
           };
         else throw new WorkflowPolicyHeld('implementation-disabled');
       }
-      const connected = await (deps.connect ?? connectCodexGitHubAccount)(
-        current.workspace,
-        signal,
-      );
+      // Share only the initial read phase. Subsequent writes still verify the live host account.
+      const connected =
+        initialFeedback && !deps.connect && !deps.feedbackConnect
+          ? initialFeedback
+          : await (deps.connect ?? connectCodexGitHubAccount)(current.workspace, signal);
       const checked = await revalidateDispatchAssignment(
         current,
         intake,
@@ -980,7 +985,9 @@ async function runCodexDeliveryScoped(
                 signal,
               );
             },
-            authorize: authorizePublication,
+            authorize: async () => {
+              await authorizePublication();
+            },
             save,
           });
           return {

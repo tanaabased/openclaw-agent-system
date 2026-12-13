@@ -91,8 +91,9 @@ export async function codexDispatchResponse<T>(pluginData: string, value: T): Pr
     { resolvePolicy: false, inspectionOnly: true },
   );
   const journal = current.journal;
-  const state = await journal.read();
-  return nativeDispatchResponse(value, state.records, (await current.store.read())?.records ?? []);
+  if (typeof value.id !== 'string') return value;
+  const { records } = await journal.readOwnerSnapshot({ id: value.id });
+  return nativeDispatchResponse(value, records, await current.store.admissions(records));
 }
 
 export async function codexFeedbackReconciliation(

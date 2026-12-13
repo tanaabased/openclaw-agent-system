@@ -200,32 +200,50 @@ export function createAutomationGateway(
         const isStale = (error: unknown) =>
           isGatewayClientRequestError(error) &&
           staleSessionRead(method, error.gatewayCode, error.message);
+        const stalePlugin = (failure: unknown) =>
+          isGatewayClientRequestError(failure) &&
+          failure.gatewayCode === ErrorCodes.UNAVAILABLE &&
+          failure.message ===
+            'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.';
         if (
           method === 'cron.add' &&
           params.enabled === false &&
           typeof params.declarationKey === 'string' &&
           params.declarationKey.startsWith('agent-system:') &&
           typeof params.agentId === 'string' &&
-          isGatewayClientRequestError(error) &&
-          error.gatewayCode === ErrorCodes.UNAVAILABLE &&
-          error.message ===
-            'PluginInstanceUnavailableError: Plugin agent-system was reloaded or disabled; use its current tools.'
+          (stalePlugin(error) ||
+            (isGatewayClientRequestError(error) &&
+              error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+              error.message ===
+                'invalid cron.add params: Requested agent harness "codex" is not registered.'))
         ) {
-          await waitForReady?.(method);
-          const jobs = await listNativeAutomations(request, { requireComplete: true });
-          const matches = jobs.filter((job) => job.declarationKey === params.declarationKey);
-          if (matches.length > 1 || (matches[0] && matches[0].agentId !== params.agentId))
-            throw new AutomationError('automation-ownership-conflict');
-          // The service verifies the recovered job's configuration before enabling it.
-          if (matches[0]) return matches[0];
-          assertPrivateStateLocksHeld();
-          privateStateLockSignal()?.throwIfAborted();
-          // Native cron.add converges this same scoped declaration inside a locked transaction.
-          // A failed second send cannot establish that the original was never dispatched.
-          try {
-            return await invoke();
-          } catch {
-            throw error;
+          const lease = privateStateLockSignal();
+          const remaining = () => {
+            assertPrivateStateLocksHeld();
+            lease?.throwIfAborted();
+            const ms = Math.floor(resolutionDeadline - now());
+            if (ms <= 0) throw error;
+            return ms;
+          };
+          // A stale plugin can reject consecutive adds. Only the same disabled
+          // declaration converges under the scheduler lock; reconcile before each send.
+          for (let delay = 250; ; delay = Math.min(delay * 2, 5_000)) {
+            await sleep(Math.min(delay, remaining()), lease);
+            remaining();
+            await waitForReady?.(method);
+            remaining();
+            const jobs = await listNativeAutomations(request, { requireComplete: true });
+            const matches = jobs.filter((job) => job.declarationKey === params.declarationKey);
+            if (matches.length > 1 || (matches[0] && matches[0].agentId !== params.agentId))
+              throw new AutomationError('automation-ownership-conflict');
+            // The service verifies the recovered job's configuration before enabling it.
+            if (matches[0]) return matches[0];
+            try {
+              return await invoke(params, remaining(), lease);
+            } catch (next) {
+              // Keep the single recovery attempt for a missing Codex harness.
+              if (!stalePlugin(error) || !stalePlugin(next)) throw next;
+            }
           }
         }
         if (isStale(error)) {
@@ -253,12 +271,36 @@ export function createAutomationGateway(
         if (!readOnly || (!retryable && !automationGatewayUnavailable(error))) throw error;
         if (retryable) await sleep(error.retryAfterMs ?? 0, privateStateLockSignal());
         assertPrivateStateLocksHeld();
-        if (retryable && method === 'models.list' && params.refresh === true) {
+        if (retryable && method === 'models.list') {
           // Acquisition may have published before the response was invalidated. Read
           // the current evidence rather than initiating another catalog replacement.
           const readParams = { ...params };
           delete readParams.refresh;
-          return await readCatalog({ ...readParams, preparedOnly: true });
+          const prepared = params.refresh === true ? { ...readParams, preparedOnly: true } : params;
+          try {
+            return await readCatalog(prepared);
+          } catch (next) {
+            // Metadata can change again during the first retry. Bound read-only recovery
+            // by the same deadline as session reads; never request another refresh.
+            return await retrySessionRead(
+              next,
+              (timeout, signal) => invoke(prepared, timeout, signal),
+              {
+                sleep,
+                now,
+                deadline: resolutionDeadline,
+                signal: privateStateLockSignal(),
+                assertCurrent: assertPrivateStateLocksHeld,
+                isStale: (failure) =>
+                  isGatewayClientRequestError(failure) &&
+                  failure.gatewayCode === ErrorCodes.UNAVAILABLE &&
+                  failure.retryable === true &&
+                  !failure.retryAfterMs &&
+                  failure.message ===
+                    'Chat metadata access changed while preparing its metadata. Retry the request.',
+              },
+            );
+          }
         }
         return await (method === 'models.list' ? readCatalog() : invoke());
       }
@@ -304,24 +346,9 @@ export function createAutomationGateway(
 
 export const requestAutomationGateway: AutomationGateway = async (method, params) => {
   const { callGatewayFromCli } = await import('openclaw/plugin-sdk/gateway-runtime');
-  return createAutomationGateway(callGatewayFromCli, undefined, async (method) => {
-    const { default: waitForAutomationGateway, waitForSchedulerConfig } =
-      await import('./automation-gateway-readiness.ts');
+  return createAutomationGateway(callGatewayFromCli, undefined, async () => {
+    const { default: waitForAutomationGateway } = await import('./automation-gateway-readiness.ts');
     await waitForAutomationGateway();
-    if (method === 'cron.add' || method === 'cron.update')
-      await waitForSchedulerConfig(method, (timeout, signal) =>
-        callGatewayFromCli(
-          'config.get',
-          { timeout: String(timeout) },
-          {},
-          {
-            progress: false,
-            scopes: ['operator.read'],
-            sharedStateMode: 'read-only',
-            signal,
-          },
-        ),
-      );
   })(method, params);
 };
 operatorGateways.add(requestAutomationGateway);

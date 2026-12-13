@@ -104,6 +104,41 @@ describe('agent/openclaw-intake-policy', () => {
       assert.doesNotMatch(result?.message ?? '', /secret provider response/);
     }
   });
+  it('should retain measured lock facts from both returned and thrown trigger failures', async () => {
+    const value = manifest();
+    value.models = { default: { model: 'openai/gpt-6-luna', effort: 'medium' } };
+    const script = openclawIntakeJobs(value).find((job) => job.id === 'github-issue-assignment')!
+      .internalOpenClaw!.trigger!.script;
+    const failure = {
+      status: 'busy',
+      code: 'private-state-file-lock-busy',
+      origin: {
+        source: 'private-state-file-lock',
+        reason: 'filesystem-busy',
+        elapsedMs: 37,
+        budgetMs: 40,
+      },
+      contention: { operation: 'intake-observation', holderOperation: '/private/path' },
+    };
+    for (const throws of [true, false]) {
+      let message = '';
+      await runInNewContext('(async()=>{' + script + '})()', {
+        agent_system_dispatch: async () => {
+          if (throws) throw failure;
+          return failure;
+        },
+        json: (result: { message: string }) => {
+          message = result.message;
+        },
+      });
+      assert.match(
+        message,
+        /intake-observation · filesystem-busy · 37 ms elapsed · 40 ms budget · holder: unknown/,
+      );
+      assert.ok(!message.includes('/private/path'));
+    }
+  });
+
   it('should retain discovery and unrelated jobs when a workflow stage is unsupported', () => {
     for (const change of [
       { mode: 'work' as const },

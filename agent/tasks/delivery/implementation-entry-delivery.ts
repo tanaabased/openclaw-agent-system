@@ -1,4 +1,5 @@
 import { deliveryHasEffects, verifyDeliveryCommits } from './delivery-base.ts';
+import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import type { Static } from 'typebox';
 
@@ -21,15 +22,22 @@ export default async function implementationEntryDelivery(input: {
   entry: ImplementationEntry;
   action: Static<typeof directImplementationRequestSchema>;
   deps: AssessmentEntryDependencies;
-  save(): Promise<void>;
+  save?(): Promise<void>;
   provider?: Pick<IssueDeliveryProvider, 'inspect' | 'publish'>;
 }) {
   const { entry, action, deps, save } = input;
   const locator = replyLocator(entry.target);
   const repository = `${locator.owner}/${locator.name}`;
+  const observePush =
+    entry.scope === 'local' &&
+    action.deliveryOperation === 'reconcile' &&
+    !!entry.delivery?.pendingPush;
   const authorize = async () => {
     await deps.assertCurrent();
-    if (entry.scope !== 'pull-request' || entry.progression?.stage !== 'implementation')
+    if (
+      (!observePush && entry.scope !== 'pull-request') ||
+      entry.progression?.stage !== 'implementation'
+    )
       throw new Error('implementation-publication-not-authorized');
     if (await deps.managed({ repository, number: locator.number }))
       throw new Error('implementation-managed-context-changed');
@@ -112,6 +120,24 @@ export default async function implementationEntryDelivery(input: {
     authorId: connection.account.identity.nodeId,
   };
   assertDeliveryBinding(previous, binding);
+  if (observePush) {
+    const pending = previous!.pendingPush!;
+    const ref = `refs/heads/${binding.branch}`;
+    for (const remote of remotes) {
+      const [remoteHead, remoteRef] = (await git(['ls-remote', '--heads', remote, ref])).split(
+        /\s+/u,
+      );
+      if (remoteHead !== pending.head || remoteRef !== ref || pending.head !== binding.head)
+        throw new Error('delivery-push-unverified');
+    }
+    // Evidence of one reserved push is not PR delivery or authority for a later write.
+    return {
+      status: 'push-verified',
+      id: entry.id,
+      head: pending.head,
+      publicationAuthorized: false,
+    };
+  }
   const title = action.title ?? previous?.title,
     body = action.body ?? previous?.body;
   if (!title?.trim() || !body?.trim() || title.includes('\0') || body.includes('\0'))
@@ -130,6 +156,11 @@ export default async function implementationEntryDelivery(input: {
     title,
     body,
     creationAttempted: previous?.creationAttempted ?? false,
+    publicationRun: randomUUID(),
+    publicationAttempt: (!previous?.reconciled && previous?.publicationAttempt) || randomUUID(),
+    creationAttemptId:
+      previous?.creationAttemptId ??
+      (!previous?.creationAttempted && !previous?.pullRequest ? randomUUID() : undefined),
     reconciled: false,
   };
   const contentUpdate = deliveryContentUpdate(previous, delivery);
@@ -160,6 +191,15 @@ export default async function implementationEntryDelivery(input: {
       instruction:
         'Publish authored title and body through the owning runtime within the existing publication scope. The native caller and selected issue determine the retained work; do not supply IDs or digests. Native denials stop publication; reconcile uncertain effects through their original receipts without replay.',
     };
+  if (!save) throw new Error('implementation-delivery-checkpoint-required');
+  if (previous?.pendingPush && !previous.reconciled && !previous.creationAttempted) {
+    const ref = `refs/heads/${branch}`;
+    const [observed, observedRef] = (await git(['ls-remote', '--heads', 'origin', ref])).split(
+      /\s+/u,
+    );
+    if (observedRef !== ref || observed !== previous.pendingPush.head)
+      throw new Error('delivery-push-uncertain');
+  }
   entry.delivery = delivery;
   await save();
   await publishIssueDelivery({
@@ -178,9 +218,12 @@ export default async function implementationEntryDelivery(input: {
       title,
       body,
       headSha: head,
+      creationAttemptId: delivery.creationAttemptId,
+      recoverCreation: delivery.creationAttempted && !delivery.pullRequest,
       linkIssue: true,
     },
     provider,
+    reconcileMarkedCreate: operation === 'reconcile',
     git:
       operation === 'reconcile'
         ? async (argv) => {
@@ -189,6 +232,11 @@ export default async function implementationEntryDelivery(input: {
           }
         : git,
     authorize,
+    beforeLink: save,
+    beforeUpdate: () => {
+      if (delivery.contentUpdateAttempted !== false)
+        throw new Error('delivery-content-update-uncertain');
+    },
     beforeCreate: async () => {
       if (operation === 'reconcile') throw new Error('delivery-publication-required');
     },

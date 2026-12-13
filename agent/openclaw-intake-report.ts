@@ -21,6 +21,8 @@ import retirementNotice, { retainedCheckoutSummary } from './tasks/retirement/re
 import taskPullRequest from './tasks/delivery/task-pull-request.ts';
 import workflowRecovery from './tasks/workflow-recovery.ts';
 import workflowStatus from './tasks/workflow-status.ts';
+export const closedIssueCode = 'dispatch-issue-closed';
+
 export interface IntakeObservation {
   status: 'ready' | 'blocked';
   changed: boolean;
@@ -97,6 +99,21 @@ export default function openclawIntakeReport(input: {
   const ownedElsewhere = waiting && countOwnedElsewhere(waiting, input.claims);
   const pending = waiting && waiting.length - (ownedElsewhere ?? 0);
   const missingTargets = intake ? missingIssueRecoveryTargets(active, intake.records) : [];
+  const preparationBlockers = active.filter(
+    (record) =>
+      record.blocker &&
+      !record.handoff &&
+      (!record.sessionCreation?.verified ||
+        (record.failureStage === 'assessment-turn' && record.blocker.startsWith('dispatch-turn-'))),
+  );
+  const debugClosed = input.debug
+    ? [
+        ...new Set([
+          ...managing.filter((record) => record.feedback?.code === closedIssueCode),
+          ...preparationBlockers.filter((record) => record.blocker === closedIssueCode),
+        ]),
+      ]
+    : [];
   const failures = [
     ...missingTargets,
     ...(state.isolatedRecords ?? []).map(({ id, code }) => ({ id, code })),
@@ -109,20 +126,13 @@ export default function openclawIntakeReport(input: {
       : []),
     ...(intake?.deferred ?? []).map((entry) => ({ id: 'deferred-' + entry.key, code: entry.code })),
     ...managing
-      .filter((record) => record.feedback?.code)
+      .filter((record) => record.feedback?.code && record.feedback.code !== closedIssueCode)
       .map((record) => ({
         id: 'feedback-' + record.id,
         code: record.feedback!.code!,
       })),
-    ...active
-      .filter(
-        (record) =>
-          record.blocker &&
-          !record.handoff &&
-          (!record.sessionCreation?.verified ||
-            (record.failureStage === 'assessment-turn' &&
-              record.blocker.startsWith('dispatch-turn-'))),
-      )
+    ...preparationBlockers
+      .filter((record) => record.blocker !== closedIssueCode)
       .map((record) => ({ id: record.id, code: record.blocker! })),
   ].sort((a, b) => (a.id + a.code).localeCompare(b.id + b.code));
   const problems = failures.map(({ id, code }) => id + ':' + code);
@@ -132,7 +142,7 @@ export default function openclawIntakeReport(input: {
       !state.intakeReport?.problems.includes(id + ':' + code),
   );
   const recovered = (state.intakeReport?.problems ?? []).filter((problem) => {
-    if (problems.includes(problem)) return false;
+    if (problem.endsWith(':' + closedIssueCode) || problems.includes(problem)) return false;
     const id = problem.slice(0, problem.indexOf(':'));
     if (id === 'storage') return storage.level === 'normal';
     if (id === 'intake') return observation.status === 'ready';
@@ -149,6 +159,7 @@ export default function openclawIntakeReport(input: {
   });
   const fingerprintFacts = {
     problems,
+    ...(debugClosed.length ? { closed: debugClosed.map(({ id }) => id).sort() } : {}),
     managing: managing.length,
     pending: pending ?? null,
     ...(ownedElsewhere ? { ownedElsewhere } : {}),
@@ -160,7 +171,10 @@ export default function openclawIntakeReport(input: {
     started.length > 0 ||
     delivered.length > 0 ||
     (fingerprint !== state.intakeReport?.fingerprint &&
-      (Boolean(state.intakeReport) || problems.length > 0 || Boolean(waiting?.length)));
+      (Boolean(state.intakeReport) ||
+        debugClosed.length > 0 ||
+        problems.length > 0 ||
+        Boolean(waiting?.length)));
   const lines: string[] = [];
   if (storage.level !== 'normal' || recovered.some((entry) => entry.startsWith('storage:')))
     lines.push(
@@ -185,6 +199,10 @@ export default function openclawIntakeReport(input: {
     });
     return path ? `[${title}](${path})` : title;
   };
+  for (const record of debugClosed.slice(0, 12)) {
+    const notice = workflowRecovery(closedIssueCode)!;
+    lines.push(`- **Debug:** ${text(label(record))} · ${notice.summary} ${notice.next}`);
+  }
   for (const record of started) lines.push(`- **Issue:** ${chatLink(record)}`);
   if (started.length) lines.push('');
   for (const record of active) {
@@ -260,9 +278,13 @@ export default function openclawIntakeReport(input: {
           `  **Operation:** ${inlineCode(stall.operation)}`,
         );
       }
+      const notice = workflowRecovery(failure.code);
       lines.push(
+        ...(notice ? [`  **What happened:** ${notice.summary}`] : []),
         `  **Diagnostic:** ${inlineCode(failure.code)}`,
-        '  **Action:** Later bounded checks retry automatically. If this persists, inspect the named operation and provider access or latency. Preserve the saved checkpoint; do not reset or replay.',
+        notice
+          ? `  **Action:** ${notice.next}`
+          : '  **Action:** Later bounded checks retry automatically. If this persists, inspect the named operation and provider access or latency. Preserve the saved checkpoint; do not reset or replay.',
       );
       continue;
     }

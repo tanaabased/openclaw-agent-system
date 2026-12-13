@@ -158,7 +158,7 @@ Pickup uses the existing GitHub access and approved assignment and feedback auth
 | Field                           | Required | Meaning                                                                                                                                                                                                                                                                                                              |
 | ------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `effort`                        | no       | Optional [automation effort](../../MANIFEST.md#automations). Inherits the selected profile’s effort; a direct model reference inherits `models.default.effort`.                                                                                                                                                      |
-| `model`                         | no       | String: `default`, `low`, `medium`, `high`, or a `provider/model` reference. Defaults to `default` in both runtimes. Uses [automation model rules](../../MANIFEST.md#automations).                                                                                                                                   |
+| `model`                         | no       | String: `default`, `low`, `medium`, `high`, or a `provider/model` reference. Defaults to `low` when configured, otherwise `default`. Uses [automation model rules](../../MANIFEST.md#automations).                                                                                                                   |
 | `paused`                        | no       | Defaults to `false`; pauses new pickup immediately. Run Install to synchronize the saved native job.                                                                                                                                                                                                                 |
 | `start`                         | no       | Daily local start time; defaults to `"03:00"`. Accepts `"3 am"`, `"3 A.M."`, `"3:00am"` and 24-hour clocks.                                                                                                                                                                                                          |
 | `window`                        | no       | Duration, default `"2 hours"`; accepts seconds, minutes, hours, days, short units (`"2h"`) and compounds (`"1 hour 30 minutes"`). Maximum 24 hours. `duration` is an alias.                                                                                                                                          |
@@ -224,7 +224,7 @@ guidance stops selection. Full guidance appears only in debug output.
 Verified pickup enters the existing
 assessment and Work workflow; ordinary assignments keep their configured mode.
 Missed windows are not replayed. Accepted issue work may finish after a window or pause.
-Both runtimes use `models.default` for issue pickup unless `model` overrides it.
+Both runtimes use `models.low` for issue pickup when available, otherwise `models.default`.
 Explicit `effort` wins over inherited effort. These settings select the pickup
 coordinator, not the models that assess or implement individual issues. Existing
 [standalone Codex limitations](../../MANIFEST.md#automations) still apply.
@@ -271,14 +271,18 @@ skill does not change which mode may proceed to implementation.
 | Field    | Type or supported values                                         | Required | Default                                                                          |
 | -------- | ---------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------- |
 | `effort` | [Automation effort](../../MANIFEST.md#automations)               | no       | Selected profile’s effort; `models.default.effort` for a direct model reference. |
-| `model`  | String: `default`, `low`, `medium`, `high`, or `provider/model`. | no       | `low` in standalone Codex; `default` in OpenClaw.                                |
+| `model`  | String: `default`, `low`, `medium`, `high`, or `provider/model`. | no       | `low` when configured, otherwise `default`.                                      |
 
 Choose the assignment coordinator’s model independently of issue assessment and
 implementation routing. Explicit settings win; omitted fields keep the defaults
-above. An effort-only setting keeps the runtime’s default model profile.
-Run Install to apply changes to the existing native job and chat. Profile changes
-also need Install. Selection follows the shared [automation model rules](../../MANIFEST.md#automations),
+above. An effort-only setting keeps the coordinator’s selected profile.
+Selection follows the shared [automation model rules](../../MANIFEST.md#automations),
 including standalone Codex provider and effort limits.
+
+Run Install after changing a coordinator’s `model`, `effort`, or selected profile.
+It updates the scheduled job and managed chat, replacing manual chat overrides.
+If OpenClaw defers the chat update because the chat is running or the model
+runtime is unavailable, run Install again when both are ready.
 
 ### `feedback`
 
@@ -352,14 +356,14 @@ actor and therefore no assigner-derived default assignee.
 This object declares one independent review coordinator in each selected runtime.
 Install reconciles its chat and schedule using the shared interval and pause settings.
 
-| Field      | Type                                              | Required | Default                                  | Description                                                  |
-| ---------- | ------------------------------------------------- | -------- | ---------------------------------------- | ------------------------------------------------------------ |
-| `allowed`  | [Identity list](#identity-lists), users only      | no       | `[]`                                     | Approved requesters and reviewer-feedback authors.           |
-| `effort`   | Supported reasoning effort                        | no       | selected profile                         | Coordinator effort override; not the reviewer chat's effort. |
-| `feedback` | [Workflow customization](#workflow-customization) | no       | `agent-system:agent-system-github-reply` | Reviewer reply composition and guidance.                     |
-| `model`    | Model profile or provider/model                   | no       | `low` profile                            | Coordinator model, using the shared automation model rules.  |
-| `paused`   | boolean                                           | no       | `false`                                  | Stop future scheduled review occurrences.                    |
-| `review`   | [Workflow customization](#workflow-customization) | no       | `agent-system:agent-system-task-review`  | Replace or guide the review skill.                           |
+| Field      | Type                                              | Required | Default                                    | Description                                                  |
+| ---------- | ------------------------------------------------- | -------- | ------------------------------------------ | ------------------------------------------------------------ |
+| `allowed`  | [Identity list](#identity-lists), users only      | no       | `[]`                                       | Approved requesters and reviewer-feedback authors.           |
+| `effort`   | Supported reasoning effort                        | no       | selected profile                           | Coordinator effort override; not the reviewer chat's effort. |
+| `feedback` | [Workflow customization](#workflow-customization) | no       | `agent-system:agent-system-github-reply`   | Reviewer reply composition and guidance.                     |
+| `model`    | Model profile or provider/model                   | no       | `low` when configured, otherwise `default` | Coordinator model, using the shared automation model rules.  |
+| `paused`   | boolean                                           | no       | `false`                                    | Stop future scheduled review occurrences.                    |
+| `review`   | [Workflow customization](#workflow-customization) | no       | `agent-system:agent-system-task-review`    | Replace or guide the review skill.                           |
 
 Reviewer chats use the reviewer's [shared model profiles](../../MANIFEST.md#models),
 not the PR author's model. An explicit operator model/effort selection wins. Otherwise,

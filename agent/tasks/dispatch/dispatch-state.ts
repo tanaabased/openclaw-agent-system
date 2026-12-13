@@ -1,4 +1,6 @@
+import { assertWorkflowIdle } from '../../storage/workflow-lock.ts';
 import type { BoundStorage } from '../../storage/storage-lifecycle.ts';
+import { DispatchSnapshotConflict } from './dispatch-snapshot-conflict.ts';
 import dispatchOwnershipSchema from './dispatch-ownership-schema.ts';
 import { reviewAdmissionSchema, reviewKey } from '../review/review-admission.ts';
 import { reviewDraftSchema } from '../../../channels/github/provider/review-draft.ts';
@@ -10,9 +12,11 @@ import { isAbsolute, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Type, type Static, type TObject, type TSchema } from 'typebox';
 import { Value } from 'typebox/value';
-import { withDispatchLock } from '../../storage/dispatch-backend.ts';
+import type { PrivateStateLockOperation } from '../../../core/private-state-lock-operations.ts';
+import { withDispatchLock, type DiscoveryCheckpoint } from '../../storage/dispatch-backend.ts';
 import mergeStateSnapshot, {
   refreshStateSnapshot,
+  snapshotGuard,
   stateSnapshotConflictCode,
 } from '../../../core/merge-state-snapshot.ts';
 import storedDataSchema from '../../../core/stored-data-schema.ts';
@@ -70,12 +74,14 @@ export const dispatchRecordProperties = {
   reviewAdmission: Type.Optional(reviewAdmissionSchema),
   reviewWaitingNotice: Type.Optional(Type.Literal(true)),
   reviewObservation: Type.Optional(Type.String({ minLength: 1 })),
+  reviewRecoveryObservation: Type.Optional(text),
   reviewPublication: Type.Optional(
     Type.Object(
       {
         head: Type.String({ pattern: '^[a-f0-9]{40,64}$' }),
         turnId: Type.Optional(text),
         draft: reviewDraftSchema,
+        authorLogin: Type.Optional(text),
         attempted: Type.Boolean(),
         rejected: Type.Optional(Type.Boolean()),
         receipt: Type.Optional(
@@ -156,6 +162,120 @@ export const dispatchRecordProperties = {
 export type SharedDispatchRecord = Static<TObject<typeof dispatchRecordProperties>> & {
   request?: unknown;
 };
+// Compare custody and pending effects, not scheduling or activity observations.
+// A poll observes membership and native activity. Retry diagnostics and
+// publication receipts do not change which session was inspected.
+function observationInputs(record: SharedDispatchRecord) {
+  return [
+    'id',
+    'issueKey',
+    'sourceThreadId',
+    'intakeId',
+    'threadId',
+    'request',
+    'worktree',
+    'reset',
+    'retirement',
+    'cleanupPending',
+    'supersededBy',
+    'predecessorId',
+    'assignmentObservation',
+    'feedbackReactivation',
+    'manualIssue',
+    'reviewAdmission',
+    ...(record.reviewAdmission
+      ? ['context', 'reviewInput', 'reviewObservation', 'reviewPublication']
+      : []),
+    'sessionCreation',
+    'receiptThreadId',
+    'claimAcceptancePending',
+    'nativeTurns',
+    'nativeInactive',
+    'lifecyclePending',
+    'lifecycleCheckedAt',
+  ].map((key) => record[key as keyof SharedDispatchRecord]);
+}
+
+export function retirementOwner(record: SharedDispatchRecord) {
+  return [
+    record.id,
+    record.issueKey,
+    record.intakeId,
+    record.manualIssue,
+    record.reviewAdmission,
+    record.createdAt,
+    record.sourceThreadId,
+    record.threadId,
+    record.request,
+    record.worktree,
+    record.reset,
+    record.cleanupPending,
+    record.retirement,
+    record.feedbackReactivation,
+    record.supersededBy,
+    record.predecessorId,
+    record.recovery,
+    ...[
+      'sessionCreation',
+      'receiptThreadId',
+      'clientThreadId',
+      'worktreeAttemptId',
+      'separateCheckout',
+      'project',
+      'issueBranch',
+      'claimId',
+    ].map((key) => Reflect.get(record, key)),
+  ];
+}
+
+export function dispatchOwner(record: SharedDispatchRecord) {
+  return [
+    record.id,
+    record.issueKey,
+    record.intakeId,
+    record.sourceThreadId,
+    record.threadId,
+    record.reset,
+    record.retirement,
+    record.cleanupPending,
+    record.supersededBy,
+    record.predecessorId,
+    record.feedbackReactivation,
+    record.manualIssue,
+    record.recovery,
+    record.request,
+    record.manifestDigest,
+    record.context,
+    record.routing,
+    record.routingInstructions,
+    record.handoff,
+    record.worktree,
+    record.effective,
+    record.assessment,
+    record.reviewAdmission,
+    record.reviewObservation,
+    record.reviewRecoveryObservation,
+    record.reviewWaitingNotice,
+    record.reviewPublication,
+    ...[
+      'sessionCreation',
+      'claimId',
+      'claimAccepted',
+      'claimAcceptancePending',
+      'reviewInput',
+      'project',
+      'receiptThreadId',
+      'clientThreadId',
+      'creationAfterItemId',
+      'preparationTurnId',
+      'denial',
+      'creationFailure',
+      'creationRecovery',
+      'issueBranch',
+      'worktreeAttemptId',
+    ].map((key) => Reflect.get(record, key)),
+  ];
+}
 export function dispatchStateSchema<R extends SharedDispatchRecord>(recordSchema: TSchema) {
   return Type.Object(
     {
@@ -206,6 +326,7 @@ export function dispatchStateSchema<R extends SharedDispatchRecord>(recordSchema
           { additionalProperties: false },
         ),
       ),
+      discoveryRevision: Type.Optional(Type.Integer({ minimum: 1 })),
       discoveryCycleAt: Type.Optional(Type.Integer({ minimum: 0 })),
       discoveryCheckedAt: Type.Optional(Type.Integer({ minimum: 0 })),
       discoveryTimings: Type.Optional(
@@ -258,9 +379,26 @@ export function normalizeDispatchPickup(state: unknown): unknown {
 }
 
 export interface DispatchPersistence<R extends SharedDispatchRecord> {
+  checkpoint<T>(
+    scope: string,
+    change: (current: unknown) => { state?: DispatchState<R>; result: T },
+    lifecycleId?: string,
+  ): Promise<T>;
+  saveDiscovery(checkpoint: DiscoveryCheckpoint): Promise<DispatchState<R>['discoveryProgress']>;
+  storageScope: string;
   lockPath: string;
   agentStorage: BoundStorage['agent'];
-  read(): Promise<unknown>;
+  registerOccurrence(
+    expected: Pick<DispatchState<R>, 'scope' | 'resetGeneration' | 'openclawOccurrence'>,
+    occurrence: NonNullable<DispatchState<R>['openclawOccurrence']>,
+  ): Promise<void>;
+  changeRecord(
+    scope: string,
+    id: string,
+    caller: string | undefined,
+    change: (current: unknown) => R,
+  ): Promise<void>;
+  read(lifecycleId?: string): Promise<unknown>;
   readThread(threadId: string): Promise<unknown[]>;
   save(state: DispatchState<R>, expected: DispatchState<R>): Promise<void>;
 }
@@ -288,6 +426,12 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   private assertManagement() {
     const persistence = this.contract.persistence;
     return assertNotificationManagement(this.scope, persistence.agentStorage);
+  }
+  async saveDiscovery(checkpoint: Parameters<DispatchPersistence<R>['saveDiscovery']>[0]) {
+    if (this.contract.runtime !== 'openclaw' || checkpoint.scope !== this.scope)
+      throw new Error('dispatch-state-invalid');
+    await this.assertManagement();
+    return this.contract.persistence.saveDiscovery(checkpoint);
   }
   private validateEnvelope(state: unknown): asserts state is DispatchState<R> {
     if (!Value.Check(this.envelopeSchema, state) || state.scope !== this.scope)
@@ -586,8 +730,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     this.assertIndependent(record, restored.records);
     return restored;
   }
-  async readEnvelope() {
-    const saved = await this.contract.persistence.read();
+  async readEnvelope(lifecycleId?: string) {
+    const saved = await this.contract.persistence.read(lifecycleId);
     const state =
       saved === undefined
         ? { version: 4, scope: this.scope, resetGeneration: 'initial', records: [] }
@@ -599,9 +743,234 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     this.validateEnvelope(state);
     return state;
   }
-  private async snapshot() {
-    const raw = await this.readEnvelope();
-    return { raw, state: this.project(raw) };
+  async recordRetirement(before: DispatchState<R>, selected: R, caller: string) {
+    return this.changeCheckpoint(
+      before,
+      selected.id,
+      (target) => {
+        const next = { ...target, retirement: selected.retirement };
+        delete next.feedbackReactivation;
+        return next;
+      },
+      caller,
+    );
+  }
+  async checkpointFailure(id: string, change: (record: R) => void) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    await agentStorage.updateTasks(storageScope, this.scope, [id], (_id, value) => {
+      if (!value) return;
+      const target = value as R;
+      if (!this.validRecord(target)) throw new Error('dispatch-task-record-invalid');
+      if (target.retirement || target.reset) throw snapshotGuard('record-retiring-or-reset');
+      change(target);
+      if (!this.validRecord(target)) throw new Error('dispatch-task-record-invalid');
+    });
+  }
+  private async changeCheckpoint(
+    before: DispatchState<R>,
+    id: string,
+    change: (record: R) => R,
+    caller?: string,
+  ) {
+    await this.assertManagement();
+    const findCaller = (state: DispatchState<R>) =>
+      state.records.filter((r) => r.threadId === caller).map(retirementOwner);
+    await this.contract.persistence.changeRecord(this.scope, id, caller, (stored) => {
+      const raw = normalizeDispatchPickup(stored);
+      this.validateEnvelope(raw);
+      if (raw.resetGeneration !== before.resetGeneration)
+        throw new Error('notification-reset-stale-operation');
+      const state = this.project(raw);
+      const target = state.records.find((r) => r.id === id);
+      const expected = before.records.find((r) => r.id === id);
+      if (
+        !target ||
+        !expected ||
+        !isDeepStrictEqual(retirementOwner(target), retirementOwner(expected)) ||
+        (caller !== undefined && !isDeepStrictEqual(findCaller(state), findCaller(before)))
+      )
+        throw snapshotGuard('record-or-caller-changed');
+      const next = change(target);
+      const proposed = {
+        ...state,
+        records: state.records.map((r) => (r.id === next.id ? next : r)),
+      };
+      const restored = this.restore(proposed, { raw, state });
+      assertDispatchStorage(restored, false);
+      return next;
+    });
+  }
+
+  async registerOccurrence(
+    before: DispatchState<R>,
+    occurrence: NonNullable<DispatchState<R>['openclawOccurrence']>,
+    assertCurrent?: () => Promise<void>,
+  ) {
+    if (
+      this.contract.runtime !== 'openclaw' ||
+      !Value.Check(this.envelopeSchema.properties.openclawOccurrence, occurrence)
+    )
+      throw new Error('dispatch-state-invalid');
+    await this.assertManagement();
+    await assertCurrent?.();
+    await this.contract.persistence.registerOccurrence(before, occurrence);
+  }
+  async hasNativeOwner(threadId: string) {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const alternate = this.contract.runtime === 'openclaw' ? 'requestKey' : 'receiptThreadId';
+    const state = await agentStorage.readOwnerSnapshot(storageScope, { threadId, alternate });
+    if (!state) return false;
+    this.validateEnvelope(state);
+    return state.records.length > 0;
+  }
+
+  async readOwnerSnapshot(
+    selector:
+      | { threadId: string; pending?: boolean; alternate?: 'requestKey' | 'receiptThreadId' }
+      | { id: string }
+      | { reviews: true },
+  ) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const state: unknown = (await agentStorage.readOwnerSnapshot(storageScope, selector)) ?? {
+      version: 4,
+      scope: this.scope,
+      resetGeneration: 'initial',
+      records: [],
+    };
+    this.validateEnvelope(state);
+    for (const record of state.records)
+      if (!this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
+    return state;
+  }
+  async ownedReview<T>(
+    threadId: string,
+    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+    signal = new AbortController().signal,
+    unbound?: () => Promise<T>,
+  ) {
+    signal.throwIfAborted();
+    const state = await this.readOwnerSnapshot({ threadId });
+    const [record] = state.records;
+    if (!record && unbound) return unbound();
+    if (
+      !record?.reviewAdmission ||
+      state.records.length !== 1 ||
+      record.reset ||
+      record.retirement ||
+      record.supersededBy
+    )
+      throw new Error('review-native-owner-required');
+    let expected = structuredClone(record);
+    const { agentStorage, storageScope } = this.contract.persistence;
+    return run(
+      state,
+      async () => {
+        signal.throwIfAborted();
+        await this.assertManagement();
+        await agentStorage.updateTasks(
+          storageScope,
+          this.scope,
+          [expected.id],
+          (_id, row) => {
+            signal.throwIfAborted();
+            const live = row as R | undefined;
+            if (
+              !live ||
+              !this.validRecord(live) ||
+              !isDeepStrictEqual(dispatchOwner(live), dispatchOwner(expected))
+            )
+              throw new DispatchSnapshotConflict(
+                { records: [expected] },
+                { records: live ? [live] : [] },
+                expected.id,
+              );
+            for (const field of [
+              'reviewPublication',
+              'reviewObservation',
+              'reviewRecoveryObservation',
+            ] as const) {
+              if (record[field] === undefined) delete live[field];
+              else Object.assign(live, { [field]: structuredClone(record[field]) });
+            }
+            if (!this.validRecord(live)) throw new Error('dispatch-task-record-invalid');
+          },
+          { generation: state.resetGeneration, threadId },
+        );
+        expected = structuredClone(record);
+      },
+      signal,
+    );
+  }
+
+  async readIssueOwners(id: string) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const value: unknown = await agentStorage.readIssueOwners(storageScope, id);
+    if (!value) throw new Error('dispatch-recovery-owner-missing');
+    this.validateEnvelope(value);
+    for (const r of value.records)
+      if (!this.validRecord(r)) throw new Error('dispatch-task-record-invalid');
+    return value;
+  }
+
+  async checkpointFeedback(
+    id: string,
+    generation: string | undefined,
+    change: (record: R | undefined) => void,
+    signal?: AbortSignal,
+  ) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    await agentStorage.updateTasks(
+      storageScope,
+      this.scope,
+      [id],
+      (_id, row) => {
+        signal?.throwIfAborted();
+        const record = row as R | undefined;
+        if (record && !this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
+        change(record);
+        if (record && !this.validRecord(record)) throw new Error('dispatch-task-record-invalid');
+      },
+      { generation },
+    );
+  }
+  async checkpointHeader<T>(
+    generation: string | undefined,
+    change: (
+      header: Pick<DispatchState<R>, 'retirementEffects' | 'discoveryRun' | 'openclawOccurrence'>,
+    ) => T,
+    signal?: AbortSignal,
+  ) {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    let result!: T;
+    await agentStorage.changeObservation(storageScope, this.scope, (stored) => {
+      signal?.throwIfAborted();
+      const current = normalizeDispatchPickup(stored);
+      this.validateEnvelope(current);
+      if (current.resetGeneration !== generation)
+        throw new Error('notification-reset-stale-operation');
+      const next = structuredClone(current);
+      result = change(next);
+      if (isDeepStrictEqual(current, next)) return undefined;
+      this.validateEnvelope(next);
+      return { ...next, records: [] };
+    });
+    return result;
+  }
+  async readHeader() {
+    await this.assertManagement();
+    const { agentStorage, storageScope } = this.contract.persistence;
+    const header = await agentStorage.readDispatchHeader(storageScope);
+    const value = normalizeDispatchPickup({
+      ...(header ?? { version: 4, scope: this.scope, resetGeneration: 'initial' }),
+      records: [],
+    });
+    this.validateEnvelope(value);
+    return value;
   }
   async inspectIntake() {
     const state = await this.readEnvelope();
@@ -614,19 +983,37 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     run: (
       state: Pick<DispatchState<R>, 'run' | 'checked'>,
       save: () => Promise<void>,
+      readOwners: () => Pick<DispatchState<R>, 'records' | 'resetGeneration'>,
     ) => Promise<T>,
+    includeOwners = false,
   ): Promise<T> {
-    return this.exclusive(
-      async (state, save) => {
-        const observation = { run: state.run, checked: state.checked };
-        return run(observation, async () => {
-          state.run = observation.run;
-          state.checked = observation.checked;
-          await save();
+    await this.assertManagement();
+    const snapshot = includeOwners ? await this.readEnvelope() : await this.readHeader();
+    const fields = (state: DispatchState<R>) => ({ run: state.run, checked: state.checked });
+    let expected = fields(snapshot);
+    const observation = structuredClone(expected);
+    return run(
+      observation,
+      async () => {
+        await this.assertManagement();
+        const next = structuredClone({ run: observation.run, checked: observation.checked });
+        const { agentStorage, storageScope } = this.contract.persistence;
+        await agentStorage.changeObservation(storageScope, this.scope, (stored) => {
+          const current = normalizeDispatchPickup(stored);
+          this.validateEnvelope(current);
+          if (current.resetGeneration !== snapshot.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          if (!isDeepStrictEqual(fields(current), expected)) {
+            if (isDeepStrictEqual(fields(current), next)) return undefined;
+            throw snapshotGuard('intake-observation-changed');
+          }
+          const proposed = { ...current, ...next };
+          this.validateEnvelope(proposed);
+          return { ...proposed, records: [] };
         });
+        expected = next;
       },
-      true,
-      'intake-observation',
+      () => this.project(structuredClone(snapshot)),
     );
   }
   /** A hint for native context discovery. The caller must verify the owner against the full journal. */
@@ -638,8 +1025,8 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     }
     return (await this.read()).records.filter((record) => record.threadId === threadId);
   }
-  async read(): Promise<DispatchState<R>> {
-    return (await this.snapshot()).state;
+  async read(lifecycleId?: string): Promise<DispatchState<R>> {
+    return this.project(await this.readEnvelope(lifecycleId));
   }
   retainRetirementEffects(state: DispatchState<R>, effects: RetirementEffect[]) {
     if (!effects.length) return;
@@ -660,12 +1047,130 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
       if (pass.started) pass.started = pass.started.filter((id) => id !== record.id);
     }
   }
+  private prepareSave(
+    state: DispatchState<R>,
+    snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
+    committed: DispatchState<R>,
+    intake: boolean,
+    restore: (
+      proposed: DispatchState<R>,
+      snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
+    ) => DispatchState<R>,
+  ) {
+    const retained = structuredClone(state);
+    const originalBytes = dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
+    const pressure = originalBytes > dispatchSoftBytes;
+    if (!intake && this.contract.runtime === 'openclaw' && snapshot.raw === snapshot.state) {
+      for (const pass of retained.openclawPasses ?? []) {
+        if (pass.completed) continue;
+        const started = intakePassStarted(
+          pass,
+          retained.records as unknown as OpenClawDispatchRecord[],
+        );
+        if (started.length || pass.started) pass.started = started;
+        if (
+          pressure &&
+          retained.openclawOccurrence &&
+          !sameIntakeRun(pass, retained.openclawOccurrence) &&
+          started.length >= pass.allowance &&
+          pass.recovery.every((id) => pass.selected.includes(id))
+        ) {
+          pass.completed = true;
+          pass.candidates = [];
+          pass.recovery = [];
+          pass.selected = [];
+          pass.started = [];
+        }
+      }
+    }
+    const admission =
+      !intake &&
+      retained.records.some((record) => {
+        if (record.retirement || record.reset) return false;
+        const previous = committed.records.find((entry) => entry.id === record.id);
+        return !previous || (!previous.request && Boolean(record.request));
+      });
+    const reclaimed =
+      originalBytes - dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
+    if (!intake && reclaimed > 0) retained.storageReclaimedBytes = reclaimed;
+    const restored = restore(retained, snapshot);
+    const contents = assertDispatchStorage(restored, admission);
+    const raw = normalizeDispatchPickup(JSON.parse(contents)) as DispatchState<R>;
+    return { raw, retained };
+  }
+
+  /** Make a local decision from the same SQLite snapshot that retains its result. */
+  async checkpointObservedRecords<T>(
+    baseline: DispatchState<R>,
+    observe: () => Promise<{ record: R; value: T }[]>,
+    apply: (live: R | undefined, unchanged: boolean, value: T) => void,
+    signal?: AbortSignal,
+    save?: () => Promise<void>,
+  ) {
+    // A transaction's save commits pending work and refreshes its in-memory baseline.
+    await save?.();
+    const generation = baseline.resetGeneration;
+    const observed = await observe();
+    if (observed.length) {
+      await this.assertManagement();
+      const { agentStorage, storageScope } = this.contract.persistence;
+      const selected = new Map(observed.map((entry) => [entry.record.id, entry]));
+      await agentStorage.updateTasks(
+        storageScope,
+        this.scope,
+        [...selected.keys()],
+        (id, row) => {
+          signal?.throwIfAborted();
+          const live = row as R | undefined;
+          const { record, value } = selected.get(id)!;
+          if (live && !this.validRecord(live)) throw new Error('dispatch-task-record-invalid');
+          apply(
+            live,
+            !!live && isDeepStrictEqual(observationInputs(live), observationInputs(record)),
+            value,
+          );
+          if (live && !this.validRecord(live)) throw new Error('dispatch-task-record-invalid');
+        },
+        { generation },
+      );
+    }
+    await save?.();
+  }
+
+  async checkpoint<T>(
+    generation: DispatchState<R>['resetGeneration'],
+    change: (state: DispatchState<R>) => T,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    await this.assertManagement();
+    return this.contract.persistence.checkpoint(this.scope, (stored) => {
+      signal?.throwIfAborted();
+      const raw = normalizeDispatchPickup(stored);
+      this.validateEnvelope(raw);
+      const current = this.project(raw);
+      if (current.resetGeneration !== generation)
+        throw new Error('notification-reset-stale-operation');
+      const state = structuredClone(current);
+      const result = change(state);
+      if (isDeepStrictEqual(current, state)) return { result };
+      const saved = this.prepareSave(
+        state,
+        { raw, state: current },
+        current,
+        false,
+        this.restore.bind(this),
+      );
+      return { state: saved.raw, result };
+    });
+  }
+
   /** external work runs unlocked; each save commits only checked changes to fresh state. */
   async transaction<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     options: {
       signal?: AbortSignal;
-      operation?: 'delivery-checkpoint' | 'continuation-checkpoint';
+      taskId?: string;
+      lifecycleId?: string;
       reconcile?: (
         before: DispatchState<R>,
         proposed: DispatchState<R>,
@@ -677,72 +1182,212 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
     const signal = options.signal ?? new AbortController().signal;
     signal.throwIfAborted();
     await this.assertManagement();
-    const state = await this.exclusive(
-      async (current) => current,
-      true,
-      'dispatch-reconcile',
-      signal,
-    );
+    const state = options.taskId
+      ? await this.readOwnerSnapshot({ id: options.taskId })
+      : this.project(await this.readEnvelope(options.lifecycleId));
+    signal.throwIfAborted();
     let before = structuredClone(state);
     return run(
       state,
       async () => {
         signal.throwIfAborted();
-        await this.exclusive(
-          async (current, save) => {
-            signal.throwIfAborted();
-            if (before.resetGeneration !== current.resetGeneration)
-              throw new Error('notification-reset-stale-operation');
-            for (const record of state.records) {
-              const previous = before.records.find((entry) => entry.id === record.id);
-              const fresh = current.records.find((entry) => entry.id === record.id);
-              if (!previous || isDeepStrictEqual(previous, record)) continue;
+        await this.assertManagement();
+        const checkpoint = async (
+          change: (stored: unknown) => { state?: DispatchState<R>; result: DispatchState<R> },
+        ) => {
+          if (!options.taskId)
+            return this.contract.persistence.checkpoint(this.scope, change, options.lifecycleId);
+          const { agentStorage, storageScope } = this.contract.persistence;
+          let result: DispatchState<R> | undefined;
+          await agentStorage.updateTasks(
+            storageScope,
+            this.scope,
+            [options.taskId],
+            (id, value) => {
+              const live = value as R | undefined;
+              if (!live) throw new DispatchSnapshotConflict(before, { records: [] }, id);
+              const current = { ...before, records: [structuredClone(live)] };
+              const changed = change(current);
+              result = changed.result;
+              if (!changed.state) return;
+              const [next] = changed.state.records;
               if (
-                !fresh ||
-                [
-                  'reset',
-                  'retirement',
-                  'supersededBy',
-                  'feedbackReactivation',
-                  'intakeId',
-                  'manualIssue',
-                  'reviewAdmission',
-                  'reviewInput',
-                  'reviewObservation',
-                  'reviewWaitingNotice',
-                  'handoff',
-                  'manifestDigest',
-                  'request',
-                  'assessment',
-                  'threadId',
-                  'worktree',
-                  'effective',
-                ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
+                !next ||
+                changed.state.records.length !== 1 ||
+                !isDeepStrictEqual(
+                  { ...changed.state, records: [] },
+                  { ...current, records: [] },
+                ) ||
+                next.id !== id ||
+                next.threadId !== live.threadId ||
+                next.issueKey !== live.issueKey ||
+                next.intakeId !== live.intakeId ||
+                !isDeepStrictEqual(next.request, live.request)
               )
-                throw Object.assign(new Error(stateSnapshotConflictCode), {
-                  code: stateSnapshotConflictCode,
-                });
-            }
-            options.reconcile?.(before, state, current);
-            const merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
-            options.validate?.(current, merged);
-            if (!isDeepStrictEqual(current, merged)) {
-              refreshStateSnapshot(current, merged);
-              await save();
-            }
-            // checkpoints compare durable json, not optional properties omitted by serialization.
-            const committed = JSON.parse(JSON.stringify(current)) as DispatchState<R>;
-            refreshStateSnapshot(state, committed);
-            before = structuredClone(committed);
-          },
-          true,
-          options.operation,
-          signal,
-        );
+                throw new Error('dispatch-task-isolation-required');
+              for (const key of Object.keys(live))
+                if (!Object.hasOwn(next, key)) delete live[key as keyof R];
+              Object.assign(live, next);
+            },
+            { generation: before.resetGeneration, threadId: before.records[0]?.threadId },
+          );
+          return result!;
+        };
+        const committed = await checkpoint((stored) => {
+          const raw = normalizeDispatchPickup(stored);
+          this.validateEnvelope(raw);
+          const current = this.project(raw);
+          signal.throwIfAborted();
+          if (before.resetGeneration !== current.resetGeneration)
+            throw new Error('notification-reset-stale-operation');
+          for (const record of state.records) {
+            const previous = before.records.find((entry) => entry.id === record.id);
+            const fresh = current.records.find((entry) => entry.id === record.id);
+            if (!previous || isDeepStrictEqual(previous, record)) continue;
+            if (
+              !fresh ||
+              [
+                'reset',
+                'retirement',
+                'supersededBy',
+                'feedbackReactivation',
+                'intakeId',
+                'manualIssue',
+                'reviewAdmission',
+                'reviewInput',
+                'reviewObservation',
+                'reviewWaitingNotice',
+                'handoff',
+                'manifestDigest',
+                'request',
+                'assessment',
+                'threadId',
+                'worktree',
+                'effective',
+              ].some((key) => !isDeepStrictEqual(previous[key as keyof R], fresh[key as keyof R]))
+            )
+              throw new DispatchSnapshotConflict(before, current, record.id);
+          }
+          options.reconcile?.(before, state, current);
+          let merged: DispatchState<R>;
+          try {
+            merged = mergeStateSnapshot(before, state, current) as DispatchState<R>;
+          } catch (error) {
+            if (error instanceof Error && error.message === stateSnapshotConflictCode)
+              throw new DispatchSnapshotConflict(before, current);
+            throw error;
+          }
+          options.validate?.(current, merged);
+          if (isDeepStrictEqual(current, merged)) return { result: current };
+          const saved = this.prepareSave(
+            merged,
+            { raw, state: current },
+            current,
+            false,
+            this.restore.bind(this),
+          );
+          return { state: saved.raw, result: this.project(saved.raw) };
+        });
+        refreshStateSnapshot(state, committed);
+        before = structuredClone(committed);
       },
       signal,
     );
   }
+  // Only another caller competing for the same native operation must wait.
+  async scoped<T>(
+    options: NonNullable<Parameters<DispatchStore<R>['transaction']>[1]> & {
+      resource: string;
+      wait?: boolean;
+    },
+    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    return withDispatchLock(
+      agentStorage.workflowLockPath('dispatch', JSON.stringify([storageScope, options.resource])),
+      this.contract.runtime,
+      'dispatch-commit',
+      options.wait ?? true,
+      options.signal,
+      (guard) =>
+        this.transaction(run, {
+          ...options,
+          signal: guard.signal,
+          reconcile: (before, proposed, current) => {
+            guard.assertHeld();
+            options.reconcile?.(before, proposed, current);
+          },
+        }),
+    );
+  }
+  async runPickup<T>(
+    input: { selection?: unknown; cancel?: string },
+    run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const locked = () =>
+      this.scoped(
+        {
+          resource: 'pickup',
+          reconcile: (before, _proposed, current) => {
+            if (!isDeepStrictEqual(before.issuePickup, current.issuePickup))
+              throw snapshotGuard('pickup-occurrence-changed');
+          },
+        },
+        run,
+      );
+    if (input.selection !== undefined || input.cancel !== undefined) return locked();
+    return this.transaction(
+      (state, save, signal) =>
+        state.issuePickup?.operations.some((op) => op.attemptedAt !== undefined && !op.receipt)
+          ? locked()
+          : run(state, save, signal),
+      {
+        reconcile: (before, _proposed, current) => {
+          // Discovery must not merge its candidates over another occurrence or assignment.
+          if (!isDeepStrictEqual(before.issuePickup, current.issuePickup))
+            throw snapshotGuard('pickup-occurrence-changed');
+        },
+      },
+    );
+  }
+  private taskEffectLock(id: string) {
+    const { agentStorage, storageScope } = this.contract.persistence;
+    return agentStorage.workflowLockPath(
+      'dispatch',
+      JSON.stringify([storageScope, 'review-submit', id]),
+    );
+  }
+
+  // Serialize the attempted marker with reset/retirement. Keep only the
+  // publication lease during GitHub I/O. A fence sees either no attempt
+  // (and the subsequent reservation must revalidate) or a lease to drain.
+  async submitReview<T>(
+    id: string,
+    signal: AbortSignal,
+    reserve: (signal: AbortSignal) => Promise<void>,
+    submit: () => Promise<T>,
+  ) {
+    return withDispatchLock(
+      this.taskEffectLock(id),
+      this.contract.runtime,
+      'review-dispatch',
+      true,
+      signal,
+      async (publication) => {
+        await withDispatchLock(
+          this.contract.persistence.lockPath,
+          this.contract.runtime,
+          'review-dispatch',
+          true,
+          publication.signal,
+          (guard) => reserve(guard.signal),
+        );
+        publication.assertHeld();
+        return submit();
+      },
+    );
+  }
+
   /** Check the current journal under its lock before accepting new effects. */
   async reconcile(signal?: AbortSignal) {
     await this.exclusive(async () => {}, true, 'dispatch-reconcile', signal);
@@ -750,109 +1395,97 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   async exclusive<T>(
     run: (state: DispatchState<R>, save: () => Promise<void>, signal: AbortSignal) => Promise<T>,
     waitForLock = true,
-    operation:
-      | 'dispatch-commit'
-      | 'dispatch-reconcile'
-      | 'occurrence-registration'
-      | 'intake-observation'
-      | 'delivery-checkpoint'
-      | 'continuation-checkpoint' = 'dispatch-commit',
+    operation: Exclude<PrivateStateLockOperation, 'intake-commit'> = 'dispatch-commit',
     signal?: AbortSignal,
+    lifecycleTargetId?: string,
   ): Promise<T> {
-    const intake = operation === 'intake-observation';
-    const snapshotForOperation = async () => {
-      if (!intake) return this.snapshot();
-      const raw = await this.readEnvelope();
-      return { raw, state: raw };
-    };
-    const restore = (
-      proposed: DispatchState<R>,
-      snapshot: { raw: DispatchState<R>; state: DispatchState<R> },
-    ) => {
-      if (!intake) return this.restore(proposed, snapshot);
-      this.validateEnvelope(proposed);
-      if (
-        !isDeepStrictEqual(
-          { ...proposed, run: undefined, checked: undefined },
-          { ...snapshot.raw, run: undefined, checked: undefined },
-        )
-      )
-        throw new Error('dispatch-intake-isolation-required');
-      return proposed;
-    };
+    const targetId = operation === 'assignment-lifecycle' ? lifecycleTargetId : undefined;
+    const { agentStorage, lockPath } = this.contract.persistence;
     return withDispatchLock(
-      this.contract.persistence.lockPath,
+      targetId ? this.taskEffectLock(targetId) : lockPath,
       this.contract.runtime,
-      intake ? 'occurrence-registration' : operation,
+      operation,
       waitForLock,
       signal,
       async (guard) => {
-        await this.assertManagement();
-        let snapshot = await snapshotForOperation();
-        const state = structuredClone(snapshot.state);
-        let committed = structuredClone(state);
-        const save = async () => {
-          guard.assertHeld();
-          await this.assertManagement();
-          const freshSnapshot = await snapshotForOperation();
-          const current = freshSnapshot.state;
-          if (current.resetGeneration !== committed.resetGeneration)
-            throw new Error('notification-reset-stale-operation');
-          if (
-            !isDeepStrictEqual(current, committed) ||
-            !isDeepStrictEqual(freshSnapshot.raw, snapshot.raw)
-          )
-            throw new Error(stateSnapshotConflictCode);
-          const retained = structuredClone(state);
-          const originalBytes = dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
-          const pressure = originalBytes > dispatchSoftBytes;
-          if (!intake && this.contract.runtime === 'openclaw' && snapshot.raw === snapshot.state) {
-            for (const pass of retained.openclawPasses ?? []) {
-              if (pass.completed) continue;
-              const started = intakePassStarted(
-                pass,
-                retained.records as unknown as OpenClawDispatchRecord[],
-              );
-              if (started.length || pass.started) pass.started = started;
-              if (
-                pressure &&
-                retained.openclawOccurrence &&
-                !sameIntakeRun(pass, retained.openclawOccurrence) &&
-                started.length >= pass.allowance &&
-                pass.recovery.every((id) => pass.selected.includes(id))
-              ) {
-                pass.completed = true;
-                pass.candidates = [];
-                pass.recovery = [];
-                pass.selected = [];
-                pass.started = [];
+        // Reset owns the reset lease before inspecting task leases. Lifecycle
+        // owns the task lease before checking reset, so neither can miss the other.
+        if (targetId)
+          await assertWorkflowIdle(agentStorage.workflowLockPath('notification-reset', this.scope));
+        return this.transaction(
+          async (state, save) => {
+            for (const record of state.records) {
+              if (targetId) break;
+              if (operation === 'notification-reset-fence') {
+                await assertWorkflowIdle(this.taskEffectLock(record.id));
+                continue;
               }
+              const publication = record.reviewPublication;
+              if (!publication?.attempted || publication.receipt || publication.rejected) continue;
+              await withDispatchLock(
+                this.taskEffectLock(record.id),
+                this.contract.runtime,
+                operation,
+                waitForLock,
+                guard.signal,
+                async () => {},
+              );
             }
-          }
-          const admission =
-            !intake &&
-            retained.records.some((record) => {
-              if (record.retirement || record.reset) return false;
-              const previous = committed.records.find((entry) => entry.id === record.id);
-              return !previous || (!previous.request && Boolean(record.request));
-            });
-          const reclaimed =
-            originalBytes - dispatchStorageBytes(restore(retained, snapshot)).contentBytes;
-          if (!intake && reclaimed > 0) retained.storageReclaimedBytes = reclaimed;
-          const restored = restore(retained, snapshot);
-          const contents = assertDispatchStorage(restored, admission);
-          const raw = normalizeDispatchPickup(JSON.parse(contents)) as DispatchState<R>;
-          await this.contract.persistence.save(raw, snapshot.raw);
-          refreshStateSnapshot(state, retained);
-          snapshot = { raw, state: intake ? raw : this.project(raw) };
-          committed = structuredClone(snapshot.state);
-        };
-        return run(state, save, guard.signal);
+            return run(
+              state,
+              async () => {
+                guard.assertHeld();
+                await save();
+              },
+              guard.signal,
+            );
+          },
+          {
+            signal: guard.signal,
+            lifecycleId: targetId,
+            reconcile: (before, proposed, current) => {
+              guard.assertHeld();
+              if (
+                operation === 'intake-observation' &&
+                !isDeepStrictEqual(before.records, proposed.records)
+              )
+                throw new Error('dispatch-intake-isolation-required');
+              if (
+                operation === 'issue-pickup-run' &&
+                !isDeepStrictEqual(before.issuePickup, current.issuePickup)
+              )
+                throw snapshotGuard('pickup-occurrence-changed');
+              const target = before.records.find((r) => r.id === lifecycleTargetId);
+              if (target) {
+                const owners = (state: DispatchState<R>) =>
+                  state.records
+                    .filter(
+                      (r) =>
+                        r.id === target.id ||
+                        r.issueKey === target.issueKey ||
+                        (target.worktree && r.worktree === target.worktree) ||
+                        (target.threadId && r.threadId === target.threadId),
+                    )
+                    .map(dispatchOwner);
+                if (!isDeepStrictEqual(owners(before), owners(current)))
+                  throw new DispatchSnapshotConflict(before, current, target.id);
+              }
+              for (const record of before.records) {
+                const desired = proposed.records.find((r) => r.id === record.id);
+                if (isDeepStrictEqual(record, desired)) continue;
+                const live = current.records.find((r) => r.id === record.id);
+                if (!live || !isDeepStrictEqual(dispatchOwner(record), dispatchOwner(live)))
+                  throw new DispatchSnapshotConflict(before, current, record.id);
+              }
+            },
+          },
+        );
       },
     );
   }
   async reset(generation: string): Promise<void> {
-    await this.exclusive(async (state, save) => {
+    const expected = (await this.read()).resetGeneration;
+    await this.checkpoint(expected, (state) => {
       if (state.resetGeneration === generation) return;
       const pickup = resetIssuePickup(state.issuePickup, state.records);
       const version = state.version;
@@ -864,7 +1497,6 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
         records: [],
         ...(pickup ? { issuePickup: pickup } : {}),
       });
-      await save();
-    }, true);
+    });
   }
 }

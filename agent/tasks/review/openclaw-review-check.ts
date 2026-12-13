@@ -3,7 +3,6 @@ import GitHubWorkEventClient from '../../../channels/github/provider/work-event-
 import type { AgentManifest } from '../../../manifest/types.ts';
 import { selectOpenClawTaskContext } from '../context/openclaw-task-context.ts';
 import type { OpenClawDispatchDependencies } from '../dispatch/openclaw-dispatch-context.ts';
-import { scanReviewFeedback } from './openclaw-review-feedback.ts';
 import DiscoveryBudget from '../../discovery-budget.ts';
 import repositoryScope from '../../../channels/github/repository-scope.ts';
 import reviewRouteAvailable from './openclaw-review-route.ts';
@@ -38,7 +37,9 @@ export default async function openClawReviewCheck(
     assertNotificationManagement(scope, current.store.agentStorage),
   );
   const journal = current.dispatch(deps.root);
-  const state = await budget.read('review-journal', () => journal.read());
+  const state = await budget.read('review-journal', () =>
+    journal.readOwnerSnapshot({ reviews: true }),
+  );
   const records = state.records.filter((r) => r.reviewAdmission && !r.reset && !r.supersededBy);
   const pending = new Map<string, ReviewAdmission>(
     records.map((r) => [r.issueKey, r.reviewAdmission!]),
@@ -58,6 +59,11 @@ export default async function openClawReviewCheck(
   const baseline = await budget.read('review-baseline', () =>
     deps.reviewBaseline!(manifest, workspace, client.identity.login),
   );
+  // Wake for known due work before discovery spends the budget. Lifecycle still
+  // revalidates the PR and native session before it can archive anything.
+  const now = (deps.now ?? Date.now)();
+  if (records.some(({ retirement }) => retirement && retirement.eligibleAt <= now))
+    return { status: 'ready', changed: true };
   const order = reviewReadOrder(deps, scope, 'check', {
     credential: client.account.observationScope ?? client.account,
     fingerprint: client.account.credentialFingerprint,
@@ -80,7 +86,7 @@ export default async function openClawReviewCheck(
         discovered.set(admission.id, reads);
       }
     },
-    pending.size ? budget.fork(budget.remaining / 2) : budget,
+    budget.discovery(pending.size > 0),
     order,
     deferred,
   );
@@ -106,10 +112,11 @@ export default async function openClawReviewCheck(
   let wake = false;
   const remaining = new Map(pending);
   const prioritized = work.prioritize([...pending], ([, admission]) => admission.id, budget, order);
+  const perAdmission = budget.itemAllowance(pending.size);
   for (const [key, admission] of prioritized) {
     if (budget.exhausted) break;
     remaining.delete(key);
-    const slice = budget.fork(budget.remaining / 2);
+    const slice = budget.fork(perAdmission);
     const target = `https://github.com/${admission.repository.owner.login}/${admission.repository.name}/pull/${admission.issue.number}`;
     try {
       const r = records.find((record) => record.issueKey === key);
@@ -124,19 +131,6 @@ export default async function openClawReviewCheck(
       if (r?.retirement || (subject.status === 'closed' && r?.request)) {
         work.complete(admission.id);
         return result(true);
-      }
-      if (
-        (subject.status === 'open' || subject.status === 'draft') &&
-        r?.sessionCreation?.verified
-      ) {
-        await slice.read('review-feedback-identity', () =>
-          current.store.identities.resolve(policy, client, 'review-feedback', true),
-        );
-        const feedback = await slice.read('review-feedback', () =>
-          scanReviewFeedback(r, deps, client, policy, current.sessionStorage),
-        );
-        work.complete(admission.id, 'review-feedback');
-        if (feedback) return result(true);
       }
       if (subject.status !== 'open') {
         work.complete(admission.id);

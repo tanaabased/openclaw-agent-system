@@ -315,9 +315,9 @@ describe('issue pickup installation enrollment', () => {
         assert.deepEqual(jobs[0]!.schedule.times, [600, 601, 602, 603, 605, 606, 607, 608]);
       assert.equal(
         jobs[0]!.overrides?.[runtime]?.model,
-        runtime === 'codex' ? 'gpt-6-astra' : 'openai/gpt-6-astra',
+        runtime === 'codex' ? 'gpt-6-luna' : 'openai/gpt-6-luna',
       );
-      assert.equal(jobs[0]!.overrides?.[runtime]?.effort, 'high');
+      assert.equal(jobs[0]!.overrides?.[runtime]?.effort, 'medium');
       policy.issuePickup!.paused = true;
       assert.equal(issuePickupJobs(manifest, runtime)[0]!.enabled, false);
       policy.issuePickup!.paused = false;

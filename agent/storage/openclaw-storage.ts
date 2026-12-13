@@ -1,5 +1,4 @@
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
-import { readConfigFileSnapshotForWrite } from 'openclaw/plugin-sdk/config-mutation';
 
 import type { AgentSystemLifecycleContribution } from '../../core/lifecycle-registry.ts';
 import { parseStorageConfig, type StorageBackend } from '../../manifest/storage-schema.ts';
@@ -22,6 +21,7 @@ export function openClawInstallationBackend(config: OpenClawConfig) {
 }
 
 export async function readOpenClawStorageConfig(): Promise<OpenClawConfig> {
+  const { readConfigFileSnapshotForWrite } = await import('openclaw/plugin-sdk/config-mutation');
   const { snapshot } = await readConfigFileSnapshotForWrite({ observe: false });
   if (!snapshot.valid) throw new Error('OpenClaw storage configuration is unavailable.');
   return snapshot.sourceConfig;

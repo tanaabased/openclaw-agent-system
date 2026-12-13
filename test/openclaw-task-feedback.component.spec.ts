@@ -7,14 +7,18 @@ import OpenClawDispatchStore from '../agent/tasks/dispatch/openclaw-dispatch-sta
 import { runInNewContext } from 'node:vm';
 import { automationHash } from '../agent/automation-hash.ts';
 import openclawIntakeJobs from '../agent/automations/openclaw-intake-policy.ts';
+import reconcileOpenClawLifecycle from '../agent/tasks/dispatch/openclaw-assignment-lifecycle.ts';
 import DiscoveryBudget, { DiscoveryPaused } from '../agent/discovery-budget.ts';
-import discoveryCheckpoint from '../agent/discovery-checkpoint.ts';
+import {
+  scanOpenClawFeedback,
+  saveFeedbackCheckpoint as discoveryCheckpoint,
+} from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
+import feedbackDiscoveryOwner from '../agent/tasks/feedback/feedback-discovery-owner.ts';
 import openClawConditionCheck from '../agent/openclaw-condition-check.ts';
 import { issueKey } from '../agent/tasks/dispatch/dispatch-pending.ts';
 import { pendingRecoveryFeedback } from '../agent/tasks/dispatch/issue-task-recovery.ts';
 import openClawCapacity from '../agent/tasks/dispatch/openclaw-capacity.ts';
 import OpenClawDispatch from '../agent/tasks/dispatch/openclaw-dispatch.ts';
-import { scanOpenClawFeedback } from '../agent/tasks/feedback/openclaw-feedback-scan.ts';
 import { feedbackTarget } from '../agent/tasks/feedback/reply-target.ts';
 import type { GitHubCanonicalIssueComment } from '../channels/github/provider/comment-admission.ts';
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
@@ -723,6 +727,7 @@ describe('agent/openclaw task-feedback', () => {
             return client.getRepository(...args);
           },
           getItem: async (owner, name, number) => {
+            await current.journal.exclusive(async () => {}, false, 'assignment-next');
             observedItems.push(number);
             wall += readCost;
             const item = await client.getItem(owner, name, number);
@@ -757,6 +762,49 @@ describe('agent/openclaw task-feedback', () => {
       } finally {
         Date.now = realNow;
       }
+    });
+
+  for (const change of ['record', 'reset'] as const)
+    it(`discards a closed-issue observation after a concurrent ${change}`, async () => {
+      const f = fixtureState;
+      await f.feedbackOwner();
+      const { journal } = await f.service.scope(f.manifest, f.root);
+      const connect = f.service.dependencies.connect;
+      let changed = false;
+      f.service.dependencies.now = () => baseline + 300_000;
+      f.service.dependencies.connect = async (...args) => {
+        const client = await connect(...args);
+        return {
+          ...client,
+          getItem: async (...params) => {
+            const item = await client.getItem(...params);
+            if (change === 'reset') await journal.reset('replacement-generation');
+            else
+              await journal.exclusive(
+                async (state, save) => {
+                  state.records[0]!.lifecycleCheckedAt = baseline + 1;
+                  await save();
+                },
+                false,
+                'assignment-next',
+              );
+            changed = true;
+            return { ...item, state: 'closed' };
+          },
+        };
+      };
+      const pass = reconcileOpenClawLifecycle({
+        service: f.service,
+        manifest: f.manifest,
+        workspace: f.root,
+        authority: {},
+      });
+      if (change === 'reset') await assert.rejects(pass, /notification-reset-stale-operation/);
+      else await pass;
+      assert.ok(changed);
+      const state = await journal.read();
+      assert.ok(!state.records.some((record) => record.retirement));
+      if (change === 'record') assert.equal(state.records[0]!.lifecycleCheckedAt, baseline + 1);
     });
 
   it('should inspect one saved feedback owner without provider reads or lifecycle changes', async () => {
@@ -801,114 +849,124 @@ describe('agent/openclaw task-feedback', () => {
     assert.deepEqual(missing.records, []);
   });
 
-  for (const [operation, idle] of [
-    ['delivery-checkpoint', false],
-    ['dispatch-commit', false],
-    ['dispatch-commit', true],
-  ] as const) {
-    it(
-      'should resume a contended ' +
-        operation +
-        (idle ? ' after an idle scan' : ' without losing or repeating feedback'),
-      async () => {
-        const f = fixtureState;
-        const { journal, store } = await f.service.scope(f.manifest, f.root);
-        if (idle) {
-          await store.exclusive(async (state, save) => {
-            state!.records = [];
-            await save(state!);
-          });
-          f.manifest.github!.notifications!.routing = ['!*/*'];
-          await f.service.check(f.manifest, f.root);
-        } else await f.feedbackOwner(true, false);
-        const before = await journal.read();
-        const sends = f.sends().length;
-        const exclusive = OpenClawDispatchStore.prototype.exclusive;
-        const collide: typeof exclusive = async function (
-          this: OpenClawDispatchStore,
-          run,
-          wait,
-          op,
-          signal,
-        ) {
-          if (wait !== false || op !== operation)
-            return exclusive.bind(this)(run, wait, op, signal);
-          if (idle) {
-            // A holder outside the in-process queue has no observable operation or start time.
-            const lockDir = journal.contract.persistence.lockPath + '.lock';
-            await mkdir(lockDir);
-            try {
-              return await exclusive.bind(this)(run, wait, op, signal);
-            } finally {
-              await rm(lockDir, { recursive: true });
-            }
-          }
-          const entered = Promise.withResolvers<void>();
-          const release = Promise.withResolvers<void>();
-          const holder = journal.exclusive(
-            async () => {
-              entered.resolve();
-              await release.promise;
+  it('saves discovery progress while retirement holds the legacy lock', async () => {
+    const f = fixtureState;
+    await f.feedbackOwner(true, false);
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const save = OpenClawDispatchStore.prototype.saveDiscovery;
+    const intercept = mock.method(
+      OpenClawDispatchStore.prototype,
+      'saveDiscovery',
+      function (this: OpenClawDispatchStore, checkpoint: Parameters<typeof save>[0]) {
+        return journal.exclusive(async (state) => {
+          const record = state.records[0]!;
+          const progress = await save.call(this, checkpoint);
+          await journal.recordRetirement(
+            state,
+            {
+              ...record,
+              retirement: {
+                reason: 'issue-closed',
+                at: 1,
+                checkedAt: 1,
+                eligibleAt: 1,
+                intakeId: record.intakeId!,
+              },
             },
-            true,
-            'dispatch-reconcile',
+            'operator',
           );
-          try {
-            await Promise.race([entered.promise, holder]);
-            return await exclusive.bind(this)(run, wait, op, signal);
-          } finally {
-            release.resolve();
-            await holder;
-          }
-        };
-        const intercept = mock.method(OpenClawDispatchStore.prototype, 'exclusive', collide);
-        const check = () => f.service.check(f.manifest, f.root);
-        let partial;
-        try {
-          partial = await check();
-        } finally {
-          intercept.mock.restore();
-        }
-        assert.equal(partial.more, true);
-        assert.equal(partial.code, undefined);
-        assert.equal(partial.diagnostic?.contention?.operation, operation);
-        assert.equal(
-          partial.diagnostic?.contention?.holderOperation,
-          idle ? 'unknown' : 'dispatch-reconcile',
-        );
-        assert.ok(partial.diagnostic!.contention!.waitedMs >= 0);
-        assert.equal(partial.diagnostic?.waitLimitMs, 0);
-        const saved = await journal.read();
-        assert.equal(saved.discoveryCheckedAt, before.discoveryCheckedAt);
-        assert.equal(f.sends().length, sends);
-        if (idle) {
-          assert.equal(partial.changed, false);
-          assert.equal(partial.outcome, 'paused');
-          assert.equal(partial.diagnostic?.contention?.heldMs, undefined);
-          assert.equal((await check()).outcome, 'unchanged');
-          assert.ok((await journal.read()).discoveryCheckedAt! > before.discoveryCheckedAt!);
-          return;
-        }
-        assert.equal(saved.records[0]?.feedback?.code, undefined);
-        if (operation === 'delivery-checkpoint') {
-          assert.deepEqual(saved.records[0]?.feedback, before.records[0]?.feedback);
-        } else {
-          assert.equal(partial.changed, true);
-          assert.equal(partial.outcome, 'actionable');
-          assert.equal(saved.records[0]?.feedback?.events.length, 1);
-        }
-        await check();
-        assert.ok((await journal.read()).discoveryCheckedAt);
-        assert.equal((await f.record()).feedback?.events.length, 1);
-        for (let pass = 0; pass < 2; pass++) {
-          f.coordinator.runId = 'after-contention-' + pass;
-          await f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
-        }
-        assert.equal(f.sends().length, sends + 1);
-        assert.equal((await f.record()).feedback?.events.length, 1);
+          return progress;
+        });
       },
     );
-  }
+    try {
+      await f.service.check(f.manifest, f.root);
+      const after = await journal.read();
+      assert.ok(after.discoveryCheckedAt);
+      assert.equal(after.records[0]?.retirement?.reason, 'issue-closed');
+    } finally {
+      intercept.mock.restore();
+    }
+  });
+
+  it('discards late discovery progress after a newer scan or notification reset', async () => {
+    const f = fixtureState;
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const save = OpenClawDispatchStore.prototype.saveDiscovery;
+    let race: 'scan' | 'save' | 'reset' = 'scan';
+    const pending = { status: 'ready' as const, changed: false, more: true };
+    const intercept = mock.method(
+      OpenClawDispatchStore.prototype,
+      'saveDiscovery',
+      async function (this: OpenClawDispatchStore, checkpoint: Parameters<typeof save>[0]) {
+        if (race === 'reset') await journal.reset('new-generation');
+        else if (race === 'scan') {
+          race = 'save';
+          await f.service.check(f.manifest, f.root, undefined, pending);
+        }
+        return save.call(this, checkpoint);
+      },
+    );
+    try {
+      assert.equal((await f.service.check(f.manifest, f.root)).more, true);
+      assert.equal((await journal.read()).discoveryProgress?.pending, true);
+      await journal.exclusive(async (state, commit) => {
+        state.discoveryProgress!.reported = true;
+        await commit();
+      });
+      await f.service.check(f.manifest, f.root, undefined, pending);
+      assert.equal((await journal.read()).discoveryProgress?.reported, true);
+      race = 'reset';
+      await assert.rejects(
+        f.service.check(f.manifest, f.root),
+        /notification-reset-stale-operation/,
+      );
+      assert.equal((await journal.read()).discoveryProgress, undefined);
+    } finally {
+      intercept.mock.restore();
+    }
+  });
+
+  it('saves feedback under an unrelated lock and rejects a stale owner or reset', async () => {
+    const f = fixtureState;
+    await f.feedbackOwner(true, false);
+    const { journal } = await f.service.scope(f.manifest, f.root);
+    const before = await journal.read();
+    const owner = before.records[0]!;
+    const scan = {
+      id: owner.id,
+      before: feedbackDiscoveryOwner(owner),
+      feedback: { ...owner.feedback!, scannedTime: baseline },
+      resetGeneration: before.resetGeneration,
+    };
+    await journal.exclusive(async () => {
+      await discoveryCheckpoint(journal, scan, () =>
+        journal.transaction(async (state, commit) => {
+          state.discoveryCheckedAt = baseline + 1;
+          await commit();
+        }),
+      );
+    });
+    const saved = await journal.read();
+    assert.equal(saved.discoveryCheckedAt, baseline + 1);
+    assert.deepEqual(saved.records[0]!.feedback, scan.feedback);
+    await assert.rejects(discoveryCheckpoint(journal, scan), /discovery-checkpoint-changed/);
+    await journal.reset('new-generation');
+    await assert.rejects(discoveryCheckpoint(journal, scan), /notification-reset-stale-operation/);
+  });
+
+  it('delivers feedback once after checkpointing across repeated polls', async () => {
+    const f = fixtureState;
+    await f.feedbackOwner(true, false);
+    const sends = f.sends().length;
+    await f.service.check(f.manifest, f.root);
+    for (let pass = 0; pass < 2; pass++) {
+      f.coordinator.runId = 'after-contention-' + pass;
+      await f.service.run(f.manifest, f.root, f.coordinator, { action: 'next' });
+    }
+    assert.equal(f.sends().length, sends + 1);
+    assert.equal((await f.record()).feedback?.events.length, 1);
+  });
 
   it('should allow a quiet empty intake check to finish after seven seconds without inspecting feedback', async () => {
     const current = await fixtureState.service.scope(fixtureState.manifest, fixtureState.root);
@@ -1616,7 +1674,8 @@ describe('agent/openclaw task-feedback', () => {
       fixtureState.coordinator,
       { action: 'report' },
     );
-    assert.ok('response' in unchanged && unchanged.response === '');
+    assert.ok('response' in unchanged, 'expected an intake report');
+    assert.equal(unchanged.response, '', 'an unchanged obstacle should not produce another report');
     const occurrenceStartedAt = Date.now();
     await fixtureState.service.check(fixtureState.manifest, fixtureState.root);
     paused = false;

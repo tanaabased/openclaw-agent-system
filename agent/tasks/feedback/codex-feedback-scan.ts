@@ -28,7 +28,9 @@ export async function scanCodexFeedback(input: {
   workflow?: 'issue-assignment' | 'review-request';
   now: number;
   budget?: DiscoveryBudget;
-  checkpoint?(scan: FeedbackScan): Promise<void>;
+  checkpoint?(
+    scan: FeedbackScan & { resetGeneration: DispatchState['resetGeneration'] },
+  ): Promise<void>;
 }): Promise<FeedbackScan[]> {
   const { current, provider, now } = input;
   const budget = input.budget ?? new DiscoveryBudget();
@@ -65,7 +67,12 @@ export async function scanCodexFeedback(input: {
     let before = feedbackDiscoveryOwner(record);
     const save = async () => {
       if (!input.checkpoint) return;
-      await input.checkpoint({ id: record.id, before, feedback });
+      await input.checkpoint({
+        id: record.id,
+        before,
+        feedback,
+        resetGeneration: input.state.resetGeneration,
+      });
       record.feedback = structuredClone(feedback);
       before = feedbackDiscoveryOwner(record);
     };

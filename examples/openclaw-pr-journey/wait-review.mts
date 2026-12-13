@@ -83,12 +83,14 @@ while (Date.now() < deadline) {
         comment.pull_request_review_id === review.id && comment.in_reply_to_id == null,
     );
     assert.equal(findings.length, state === 'APPROVED' ? 0 : 2);
-    for (const value of [
-      review.html_url,
-      head,
-      review.state.replaceAll('_', ' '),
-      review.body.split('\n\n<!-- agent-system-github-publication:')[0],
-    ])
+    const summary = review.body.split('\n\n<!-- agent-system-github-publication:')[0];
+    assert.match(summary, /^@tanaabot\s+\S/u, 'published review must address the PR author');
+    const cardText = visible.replace(/^> ?/gmu, '');
+    assert.ok(
+      cardText.includes(summary.replace('@tanaabot', '[@tanaabot](https://github.com/tanaabot)')),
+      'review card must link the author and preserve the published summary',
+    );
+    for (const value of [review.html_url, head, review.state.replaceAll('_', ' ')])
       assert.ok(visible.includes(value), value);
     for (const finding of findings) {
       assert.ok(

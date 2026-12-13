@@ -91,6 +91,71 @@ function gate() {
 }
 
 describe('environment/op-cache', () => {
+  it('should require matching local credentials and declarations for a sealed hit', async () => {
+    const gateway = fixture();
+    const expected = await gateway.load();
+    const client = fixture();
+    let response = '';
+    client.service.readSnapshot = async (message) => {
+      response = gateway.service.respond(message) ?? '';
+      return response;
+    };
+    assert.deepEqual(await client.load(), expected);
+    assert.deepEqual(client.counts(), { clients: 0, reads: 0, credentials: 1 });
+    assert.equal(gateway.service.status().counts.hits, 1);
+    const prior = response;
+    assert.ok(prior && !prior.includes('private-token'));
+    client.service.readSnapshot = async () => prior;
+    await client.load();
+    assert.equal(client.counts().reads, 2, 'a replay must be a miss');
+    for (const mismatch of [
+      'scope',
+      'agent',
+      'source',
+      'token',
+      'policy',
+      'declaration',
+      'fresh',
+      'off',
+    ]) {
+      const other = fixture();
+      if (mismatch === 'source') other.source('keychain');
+      if (mismatch === 'token') other.token('rotated');
+      if (mismatch === 'policy') other.policy({ mode: 'process-lifetime' });
+      if (mismatch === 'off') other.policy({ mode: 'off' });
+      other.service.readSnapshot = async (message) => gateway.service.respond(message);
+      await other.service.load(
+        mismatch === 'agent' ? 'peer' : 'data',
+        mismatch === 'declaration' ? { ...requirements, environmentIds: ['other'] } : requirements,
+        {
+          workspaceDir: mismatch === 'scope' ? '/other' : '/workspace',
+          fresh: mismatch === 'fresh',
+        },
+      );
+      assert.equal(other.counts().clients, 1, mismatch);
+    }
+    assert.equal(gateway.service.status().counts.hits, 1);
+  });
+
+  it('should not extend a gateway snapshot past expiry or flush', async () => {
+    for (const mode of ['expiry', 'flush', 'offline']) {
+      const gateway = fixture();
+      const cli = fixture();
+      await gateway.load();
+      cli.service.readSnapshot = async (message) => gateway.service.respond(message);
+      await cli.load();
+      assert.equal(cli.counts().reads, 0);
+      if (mode === 'expiry') gateway.time(300000);
+      if (mode === 'flush') gateway.service.flush('data');
+      if (mode === 'offline')
+        cli.service.readSnapshot = async () => {
+          throw new Error('offline');
+        };
+      await cli.load();
+      assert.equal(cli.counts().reads, 2, mode);
+    }
+  });
+
   it('should isolate malformed environment data without provider backoff or partial retention', async () => {
     for (const variables of [
       [{ name: 'INVALID-NAME', value: 'private', masked: true }],

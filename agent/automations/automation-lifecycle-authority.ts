@@ -74,7 +74,9 @@ export async function verifyAutomationLifecycleRun(
         (enabled) => record.hash === effectiveAutomation({ ...declared, enabled }, context).hash,
       )
     )
-      throw new AutomationVerificationError('declaration-hash-mismatch');
+      throw Object.assign(new AutomationVerificationError('declaration-hash-mismatch'), {
+        automationId: declared.id,
+      });
   }
   if (!record.nativeHash) throw new AutomationVerificationError('native-hash-missing');
   if (!scheduler && !request) throw new AutomationError('automation-observation-unavailable');

@@ -1,3 +1,4 @@
+import codexCommit from '../../codex-commit.ts';
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
 import { resolve } from 'node:path';
 import { Type } from 'typebox';
@@ -104,7 +105,7 @@ async function runCodexFeedbackScoped(
       inspectCodexFeedbackActivation(data, dependencies ?? {}, caller));
   const nativeContext =
     input.action !== 'next' &&
-    (await store.read()).records.some(
+    (await store.readOwnerSnapshot({ threadId: caller })).records.some(
       (record) =>
         record.id === input.id &&
         record.threadId === caller &&
@@ -116,7 +117,7 @@ async function runCodexFeedbackScoped(
   const schedule = activation?.schedule;
   const workflow =
     schedule?.current.workflow ??
-    ((await store.read()).records.some(
+    ((await store.readOwnerSnapshot({ threadId: caller })).records.some(
       (record) => record.threadId === caller && record.reviewAdmission,
     )
       ? 'review-request'
@@ -127,6 +128,8 @@ async function runCodexFeedbackScoped(
     caller !== activation!.sourceThreadId
   )
     throw new Error('feedback-schedule-caller-required');
+  // Older schedules may still ask for feedback after formal review intake.
+  if (workflow === 'review-request' && input.action === 'next') return { status: 'unchanged' };
   const nativeConnection = deps.native
     ? undefined
     : await connectCodexThreads(current.workspace, current.codexHome);
@@ -188,7 +191,8 @@ async function runCodexFeedbackScoped(
       if (fresh.sourceThreadId !== activation!.sourceThreadId)
         throw new Error('feedback-schedule-owner-changed');
     }
-    const response = await store.exclusive(async (state, save, signal) => {
+    const checks = codexCommit(undefined, undefined, 'feedback');
+    const response = await store.transaction(async (state, save, signal) => {
       if (applyFeedbackScans(state.records, scans)) await save();
       if (input.action === 'next') {
         let policyObserved = false;
@@ -596,7 +600,7 @@ async function runCodexFeedbackScoped(
         }
       }
       return { status: 'idle' };
-    }, !['next', 'reconcile'].includes(input.action));
+    }, checks);
     if (input.action === 'context' && response.status === 'verified')
       return feedbackContextMaterial(
         response,

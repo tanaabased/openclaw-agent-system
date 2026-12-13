@@ -1,3 +1,4 @@
+import { githubFallbackCooldownMs } from '../../../core/github-request-cooldown.ts';
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
 import debugCard from './debug.ts';
 import type { ReviewDeferral } from '../../../agent/tasks/review/discover-reviews.ts';
@@ -7,12 +8,16 @@ import incomingBody from './incoming-body.ts';
 import card, {
   githubNotificationMarkdownCode as code,
   githubNotificationMarkdownText as text,
-  githubNotificationQuote as quote,
 } from './card.ts';
 import type {
   GitHubPullRequestReview,
   GitHubPullRequestReviewComment,
 } from '../provider/review-types.ts';
+
+import type { AssignmentClaimState } from '../../../agent/tasks/dispatch/assignment-claim-store.ts';
+import { assignmentClaimKey } from '../../../agent/tasks/dispatch/assignment-claim.ts';
+import reviewClaimSource from '../../../agent/tasks/review/review-claim-source.ts';
+import type { ReviewAdmission } from '../../../agent/tasks/review/review-admission.ts';
 
 export function publishedReview(
   review: GitHubPullRequestReview,
@@ -25,7 +30,22 @@ export function publishedReview(
       title: review.state.replaceAll('_', ' '),
       summary: `[Review ↗](${review.url}) · reviewed commit ${code(review.commitId)}`,
     }),
-    ...(body ? [quote(body)] : []),
+    ...(body
+      ? [
+          githubCommentCard({
+            body,
+            label: 'Review',
+            connector: 'by',
+            publication: { url: review.url },
+            author: review.author
+              ? {
+                  label: review.author.login,
+                  url: 'https://github.com/' + encodeURIComponent(review.author.login),
+                }
+              : undefined,
+          }),
+        ]
+      : []),
     ...findings.map((finding) =>
       githubCommentCard(
         {
@@ -76,6 +96,8 @@ export function reviewRequested(
 }
 
 export type ReviewNoticeItem = {
+  checkpoint?: string;
+  readOperation?: string;
   target?: string;
   chat?: string;
   code?: string;
@@ -87,27 +109,73 @@ type ReviewOutcome =
 /** Summarize local review custody and the shared slots from this scan's existing snapshot. */
 export function reviewScanStatus(
   records: readonly {
-    reviewAdmission?: unknown;
+    reviewAdmission?: ReviewAdmission;
     reset?: unknown;
-    retirement?: unknown;
+    retirement?: { retiredAt?: number };
     supersededBy?: string;
     threadId?: string;
   }[],
   slots: number,
   capacity: { occupied: number; available: number },
+  claims?: AssignmentClaimState,
 ) {
   const tracked = records.filter(
     (r) => r.reviewAdmission && !r.reset && !r.retirement && !r.supersededBy,
   );
   const active = tracked.filter((r) => r.threadId).length;
+  const elsewhere = tracked.filter((r) => {
+    if (r.threadId || !claims || r.reviewAdmission?.origin.kind !== 'request') return false;
+    const claim = claims.claims[assignmentClaimKey(reviewClaimSource(r.reviewAdmission))];
+    return (
+      claim?.instanceId === claims.instanceId &&
+      claim.winnerId &&
+      (!claim.attempted || claim.cleaned || claim.cleanupPending)
+    );
+  }).length;
+  const retiring = records.filter(
+    (r) =>
+      r.reviewAdmission &&
+      !r.reset &&
+      !r.supersededBy &&
+      r.retirement &&
+      r.retirement.retiredAt === undefined,
+  ).length;
   return [
     { label: 'Active', value: active + (active === 1 ? ' review chat' : ' review chats') },
-    { label: 'Tracked without a chat', value: String(tracked.length - active) },
+    { label: 'Pending locally', value: String(tracked.length - active - elsewhere) },
+    { label: 'Owned elsewhere', value: String(elsewhere) },
+    { label: 'Retirement pending', value: String(retiring) },
     {
       label: 'Slots',
       value: capacity.occupied + '/' + slots + ' occupied · ' + capacity.available + ' available',
     },
   ];
+}
+
+function cooldownDetail(item?: ReviewNoticeItem) {
+  const d = item?.providerDiagnostic;
+  if (d?.provider !== 'github' || d.classification !== 'rate-limit') return undefined;
+  const read = item?.readOperation ? text(item.readOperation) : 'GitHub request';
+  if (d.localBackoffMs != null)
+    return (
+      read +
+      ': skipped locally; no request sent. Cooldown remaining: ' +
+      Math.ceil(d.localBackoffMs / 1000) +
+      's.'
+    );
+  const wait =
+    d.retryAfterMs != null
+      ? 'Retry-After: ' + Math.ceil(d.retryAfterMs / 1000) + 's'
+      : 'fallback: ' + githubFallbackCooldownMs / 1000 + 's';
+  return (
+    read +
+    ': GitHub throttled the request' +
+    (d.httpStatus ? ' (HTTP ' + d.httpStatus + ')' : '') +
+    '. ' +
+    wait +
+    (d.resetAt != null ? '; reported quota reset: ' + new Date(d.resetAt).toISOString() : '') +
+    '.'
+  );
 }
 
 export function reviewIntake(
@@ -119,14 +187,17 @@ export function reviewIntake(
     status?: ReturnType<typeof reviewScanStatus>;
   },
 ) {
-  if (outcome === 'failed')
+  if (outcome === 'failed') {
+    const cooldown = cooldownDetail(items[0]);
     return workflowNotice({
       event: 'failure',
       changed: true,
       scan: 'Review requests',
       code: items[0]?.code,
       providerDiagnostic: items[0]?.providerDiagnostic,
+      ...(cooldown && { facts: [{ label: 'Cooldown', value: cooldown }] }),
     }).message;
+  }
   const titles: Record<Exclude<ReviewOutcome, 'failed'>, string> = {
     partial: 'Review requests checked — partial scan',
     created: 'Review requests complete — 1 review chat started',
@@ -135,7 +206,8 @@ export function reviewIntake(
     waiting: 'Review requests checked — waiting',
     obstacles: 'Review requests checked — some items need attention',
   };
-  const facts = items.map(({ target, chat, code: reason }) => {
+  const facts = items.map((item) => {
+    const { target, chat, code: reason } = item;
     const pr = target ? new URL(target) : undefined;
     const label = pr?.pathname.replace(/^\//u, '').replace(/\/pull\/(\d+)$/u, '#$1');
     const details = [
@@ -146,7 +218,11 @@ export function reviewIntake(
           ? 'Waiting for CI'
           : reason === 'at-capacity'
             ? 'Waiting for a review slot'
-            : code(reason)),
+            : reason === 'pending'
+              ? 'Reviewer delivery awaiting confirmation'
+              : code(reason)),
+      item.checkpoint && text(item.checkpoint),
+      cooldownDetail(item),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -173,7 +249,7 @@ export function reviewIntake(
     });
   return [
     card({
-      emoji: outcome === 'obstacles' ? '⚠️' : '📥',
+      emoji: outcome === 'obstacles' ? '⚠️' : '⏳',
       title: titles[outcome],
       ...(facts.length ? { facts } : { summary: 'No review chat needs to start or resume.' }),
     }),

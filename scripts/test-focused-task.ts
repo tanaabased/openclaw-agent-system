@@ -26,7 +26,7 @@ try {
     await run([
       'node',
       '--import',
-      'tsx',
+      './scripts/test-runtime.mjs',
       './node_modules/mocha/bin/mocha.js',
       '--no-config',
       '--no-package',
