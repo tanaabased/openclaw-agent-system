@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 
+import type { AdmittedDirectory } from './types.ts';
 import isPathContained from '../utils/is-path-contained.ts';
 import nodeErrorCode from '../utils/node-error-code.ts';
 
@@ -8,7 +9,7 @@ import nodeErrorCode from '../utils/node-error-code.ts';
 export default async function resolveToolWorkingDirectory(
   workspaceDir: string,
   requestedDirectory = '.',
-  admittedDirectories: readonly string[] = [],
+  admittedDirectories: readonly AdmittedDirectory[] = [],
 ): Promise<string> {
   const workspace = await realpath(workspaceDir);
   const candidate = await realpath(
@@ -19,7 +20,9 @@ export default async function resolveToolWorkingDirectory(
   const admitted = await Promise.all(
     admittedDirectories.map(async (path) => {
       try {
-        return await realpath(path);
+        if (typeof path === 'string') return await realpath(path);
+        const canonical = await realpath(path.canonicalPath);
+        return canonical === path.canonicalPath ? canonical : undefined;
       } catch (error) {
         if (nodeErrorCode(error) === 'ENOENT') return undefined;
         throw error;

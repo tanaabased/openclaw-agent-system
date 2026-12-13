@@ -70,6 +70,8 @@ export type AgentSystemCliRunner = (
   request: AgentSystemCliRunRequest,
 ) => Promise<AgentSystemCliResult>;
 
+export type AdmittedDirectory = string | { canonicalPath: string };
+
 export interface AgentSystemToolScope {
   configurationMode?: 'inspect';
   source: 'agent-command' | 'command' | 'tool';
@@ -235,7 +237,7 @@ export interface AgentSystemCliToolDefinition<
         source: AgentSystemToolScope['source'];
         workspaceDir: string;
       },
-    ): Promise<readonly string[]> | readonly string[];
+    ): Promise<readonly AdmittedDirectory[]> | readonly AdmittedDirectory[];
     workingDirectory?(
       input: Static<TParameters>,
       configuration: TResolvedConfiguration,

@@ -318,7 +318,11 @@ export function createGitToolDefinition(
       admittedWorkingDirectories(_input, configuration, scope) {
         if (!configuration.worktrees) return [];
         const layout = resolveGitWorktreeLayout(scope.workspaceDir, configuration.worktrees);
-        return [layout.worktreeRoot, ...Object.values(layout.localRepositories)];
+        const local = Object.values(layout.localRepositories);
+        return [
+          layout.worktreeRoot,
+          ...(scope.source === 'tool' ? local.map((canonicalPath) => ({ canonicalPath })) : local),
+        ];
       },
       workingDirectory(input, _configuration, scope) {
         if (scope.source !== 'tool') return scope.commandWorkingDirectory;
