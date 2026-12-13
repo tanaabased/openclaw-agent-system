@@ -63,6 +63,8 @@ const statusStyles = {
   drift: 'warning',
   warning: 'warning',
   manual: 'warning',
+  unavailable: 'notice',
+  deferred: 'notice',
   created: 'change',
   updated: 'change',
   removed: 'change',
@@ -125,8 +127,11 @@ export default function writeLifecycleReport(
     { terminalColumns: columns },
   );
 
-  const summary: string[] = [];
-  let used = 0;
+  const partial = counts.has('unavailable') || counts.has('deferred');
+  const summary: string[] = partial
+    ? [wrapAnsi(styles.notice('partial'), columns, { hard: true })]
+    : [];
+  let used = partial ? 'partial'.length : 0;
   for (const status of Object.keys(statusStyles) as AgentSystemLifecyclePresentationStatus[]) {
     const count = counts.get(status);
     if (!count) continue;

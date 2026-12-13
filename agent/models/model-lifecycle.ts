@@ -24,6 +24,7 @@ interface ModelListRow {
 
 export interface ModelLifecycleDependencies extends ModelConfigurationDependencies {
   inspectConfiguredModels(params: {
+    gateway?: { unreachable: boolean };
     agentId: string;
     workspaceDir: string;
   }): Promise<ModelListRow[]>;
@@ -45,6 +46,7 @@ async function modelFindings(
   agentId: string,
   workspaceDir: string,
   dependencies: ModelLifecycleDependencies,
+  gateway?: { unreachable: boolean },
 ): Promise<ContributionFinding[]> {
   const declaredRefs = [...new Set(plan.declared.map(({ profile }) => profile.model))].map(
     parseModelRef,
@@ -53,10 +55,13 @@ async function modelFindings(
   let configuredModels: Map<string, ModelListRow>;
   try {
     configuredModels = new Map(
-      (await dependencies.inspectConfiguredModels({ agentId, workspaceDir })).map((row) => [
-        row.key,
-        row,
-      ]),
+      (
+        await dependencies.inspectConfiguredModels({
+          agentId,
+          workspaceDir,
+          ...(gateway ? { gateway } : {}),
+        })
+      ).map((row) => [row.key, row]),
     );
   } catch {
     return [
@@ -173,6 +178,7 @@ export default function createModelLifecycleContribution(
         context.manifest.agent.id,
         context.workspaceDir,
         dependencies,
+        context.gateway,
       );
       const policyFindings = plan.selectionPolicy.findingModels.map((model) => ({
         code: 'agent-model-selection-policy-drift',

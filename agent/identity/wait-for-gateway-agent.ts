@@ -34,7 +34,7 @@ export default async function waitForGatewayAgent(
   agentId: string,
   logger?: Pick<Logger, 'debug' | 'info'>,
   dependencies: Dependencies = nativeDependencies,
-): Promise<void> {
+): Promise<void | 'unreachable'> {
   const { request, now, sleep } = dependencies;
   const started = now();
   const deadline = started + 30_000;
@@ -115,16 +115,9 @@ export default async function waitForGatewayAgent(
               retryable: error.retryable,
             }
           : { kind: 'unknown' };
-      if (
-        !observedGateway &&
-        isGatewayTransportError(error) &&
-        error.kind === 'closed' &&
-        error.code === undefined &&
-        error.requestDispatched === undefined &&
-        gatewayUnavailable(error)
-      ) {
+      if (attempts === 1 && gatewayUnavailable(error)) {
         finish('verification-skipped', failure);
-        return;
+        return 'unreachable';
       }
       const retryableRead =
         method !== 'config.apply' &&

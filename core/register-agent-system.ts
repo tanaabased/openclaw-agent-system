@@ -693,7 +693,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
     }),
     collaboration,
     createModelLifecycleContribution({
-      async inspectConfiguredModels({ agentId, workspaceDir }) {
+      async inspectConfiguredModels({ agentId, workspaceDir, gateway }) {
         const result = await runPluginCommandWithTimeout({
           argv: [...openClawCommand, 'models', 'list', '--agent', agentId, '--json'],
           cwd: workspaceDir,
@@ -703,7 +703,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
           throw new Error(result.stderr.trim() || `OpenClaw models list exited ${result.code}.`);
         }
         const rows = parseModelCatalogRows(result.stdout);
-        if (!rows.some(({ available }) => available === false)) return rows;
+        if (gateway?.unreachable || !rows.some(({ available }) => available === false)) return rows;
         // the CLI omits route-specific absence reasons; retain warnings if native evidence is unavailable.
         try {
           const catalog = await requestAutomationGateway('models.list', {
@@ -725,7 +725,13 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
               ? { ...row, unavailableReason: 'missing-auth' }
               : row;
           });
-        } catch {
+        } catch (error) {
+          if (
+            gateway &&
+            error instanceof AutomationError &&
+            error.code === 'automation-gateway-unavailable'
+          )
+            gateway.unreachable = true;
           return rows;
         }
       },
@@ -1082,6 +1088,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
         automations.contribution(),
       ],
       setupLifecycle,
+      'openclaw-cli',
     );
     const operatorInstall = new AgentInstallService({
       sessionDispatch,

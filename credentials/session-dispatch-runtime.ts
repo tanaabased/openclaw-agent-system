@@ -9,7 +9,10 @@ import {
 } from 'openclaw/plugin-sdk/device-bootstrap';
 
 import acquirePrivateStateFileLock from '../core/private-state-file-lock.ts';
-import connectSessionDispatch, { useSessionDispatchClient } from './session-dispatch-client.ts';
+import connectSessionDispatch, {
+  sessionDispatchPort,
+  useSessionDispatchClient,
+} from './session-dispatch-client.ts';
 import ensurePrivateStateDirectories from '../core/ensure-private-state-directories.ts';
 import KeychainCredentialStore from './keychain-store.ts';
 import type { Logger } from '../core/logger.ts';
@@ -48,6 +51,9 @@ export default function createSessionDispatchCredential(options: {
       } finally {
         await lease.release();
       }
+    },
+    async validateEndpoint() {
+      sessionDispatchPort(await options.readConfig());
     },
     async pairing(deviceId) {
       const inventory = await listDevicePairing(stateDir);

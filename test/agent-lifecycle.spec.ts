@@ -269,9 +269,12 @@ describe('agent/lifecycle', () => {
       async waitForGatewayAgent(agentId) {
         assert.equal(agentId, 'data');
         gatewayChecks++;
+        return 'unreachable';
       },
     });
-    const result = await contribution.reconcile!(context);
+    const gateway = { unreachable: false };
+    const result = await contribution.reconcile!({ ...context, gateway });
+    assert.equal(gateway.unreachable, true);
     assert.deepEqual(
       result.outcomes.map(({ code }) => code),
       ['add-agent', 'set-identity'],

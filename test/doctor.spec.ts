@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cliDiagnosticContext } from '../core/cli-diagnostic-context.ts';
 import { presentDoctor } from '../cli/lifecycle-output.ts';
 import doctorAgentSystem from '../cli/doctor.ts';
-import type { AgentDoctorResult } from '../agent/lifecycle/doctor-service.ts';
+import AgentDoctorService, { type AgentDoctorResult } from '../agent/lifecycle/doctor-service.ts';
 import type { AgentManifestLoadResult } from '../manifest/service.ts';
 import { createCliStyles } from '../cli/output.ts';
 import { doctorFindings } from './lifecycle-presentation-fixtures.ts';
@@ -19,6 +19,57 @@ const manifest: AgentManifestLoadResult = {
 };
 
 describe('cli/doctor', () => {
+  it('should report partial inspection without hiding local drift or blockers', async () => {
+    for (const status of ['healthy', 'drift', 'blocked'] as const) {
+      for (const json of [false, true]) {
+        const output: string[] = [];
+        const errors: string[] = [];
+        const exits: number[] = [];
+        await doctorAgentSystem({
+          doctorService: new AgentDoctorService({
+            lifecycleRegistry: {
+              inspect: async () => [
+                { component: 'agent', code: 'local', message: 'registration', status },
+                {
+                  component: 'automations',
+                  code: 'automation-gateway-unavailable',
+                  message: 'scheduler inspection',
+                  status: 'unavailable',
+                },
+              ],
+            },
+          }),
+          json,
+          manifestService: {
+            loadForAgentId: async () => manifest,
+            loadForCommandDirectory: async () => manifest,
+          },
+          output: {
+            writeStderr: (value) => errors.push(value),
+            writeStdout: (value) => output.push(value),
+          },
+          setExitCode: (code) => exits.push(code),
+          styles: createCliStyles({ NO_COLOR: '1' }),
+          workspaceDir: '/workspace',
+        });
+        assert.deepEqual(exits, [status === 'healthy' ? 2 : 1]);
+        if (json) {
+          const result = JSON.parse(output.join(''));
+          assert.equal(result.status, status === 'healthy' ? 'partial' : status);
+          assert.equal(result.findings[1].status, 'unavailable');
+          assert.equal(errors.join(''), '');
+        } else {
+          assert.match(output.join(''), /partial.*1 unavailable/u);
+          assert.match(output.join(''), /automation\s+unavailable\s+scheduler inspection/u);
+          assert.match(
+            errors.join(''),
+            /gateway unreachable.*rerun openclaw agent-system doctor/su,
+          );
+        }
+      }
+    }
+  });
+
   it('should report required storage updates as blocked in terminal and json', async () => {
     const result: AgentDoctorResult = {
       agentId: 'data',

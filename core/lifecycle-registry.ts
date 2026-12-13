@@ -15,6 +15,8 @@ import {
 } from '../agent/lifecycle/install-options.ts';
 
 export interface AgentSystemLifecycleContext {
+  /** shared only within one OpenClaw CLI invocation, never cached across commands. */
+  gateway?: { unreachable: boolean };
   manifest: AgentManifest;
   /** Replace the accumulated Codex baseline with the invoking environment during install. */
   rebuildCodexPath?: boolean;
@@ -33,7 +35,7 @@ export interface AgentSystemLifecycleExecutionContext extends AgentSystemLifecyc
 }
 
 export type AgentSystemLifecycleOutcomeStatus =
-  'created' | 'removed' | 'skipped' | 'unchanged' | 'updated';
+  'created' | 'deferred' | 'removed' | 'skipped' | 'unchanged' | 'updated';
 
 export interface AgentSystemLifecycleAutomationFacts {
   automationName?: string;
@@ -58,7 +60,7 @@ export interface AgentSystemLifecycleWarning {
 }
 
 export type AgentSystemLifecycleFindingStatus =
-  'blocked' | 'drift' | 'healthy' | 'manual' | 'skipped' | 'warning';
+  'blocked' | 'drift' | 'healthy' | 'manual' | 'skipped' | 'unavailable' | 'warning';
 
 export interface AgentSystemLifecycleFinding extends AgentSystemLifecycleAutomationFacts {
   providerDiagnostic?: ProviderDiagnostic;
@@ -193,6 +195,7 @@ export default class AgentSystemLifecycleRegistry {
   constructor(
     contributions: readonly AgentSystemLifecycleContribution[],
     private readonly setupLifecycle?: Pick<SetupLifecycleService, 'inspect' | 'reconcile'>,
+    private readonly mode: 'default' | 'openclaw-cli' = 'default',
   ) {
     const ids = new Set<string>();
     for (const contribution of contributions) {
@@ -251,6 +254,7 @@ export default class AgentSystemLifecycleRegistry {
     stopOnStorageMigration = false,
     options: InstallSetupOptions = {},
   ): Promise<AgentSystemLifecycleFinding[]> {
+    if (this.mode === 'openclaw-cli') context = { ...context, gateway: { unreachable: false } };
     const findings: AgentSystemLifecycleFinding[] = [];
     const ordered = this.#ordered(context, options);
     const isStorage = ({ id }: OrderedContribution) =>
@@ -291,6 +295,7 @@ export default class AgentSystemLifecycleRegistry {
     context: AgentSystemLifecycleExecutionContext,
     options: InstallSetupOptions = {},
   ): Promise<AgentSystemLifecycleReconcileResult> {
+    if (this.mode === 'openclaw-cli') context = { ...context, gateway: { unreachable: false } };
     const outcomes: AgentSystemLifecycleOutcome[] = [];
     const warnings: AgentSystemLifecycleWarning[] = [];
     const ordered = this.#ordered(context, options);

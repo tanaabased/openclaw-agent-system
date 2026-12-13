@@ -1082,11 +1082,34 @@ describe('agent/automation-service', () => {
     }
     assert.deepEqual(otherWork, ['before', 'after', 'before', 'after']);
     assert.deepEqual(offlineMethods, ['cron.list', 'cron.list', 'cron.list', 'cron.list']);
+    const gateway = { unreachable: false };
+    const cli = new AgentSystemLifecycleRegistry(
+      [service.contribution()],
+      undefined,
+      'openclaw-cli',
+    );
+    const findings = await cli.inspect(input);
+    assert.deepEqual(
+      findings.map(({ status }) => status),
+      ['unavailable'],
+    );
+    const deferred = await cli.reconcile(input);
+    assert.equal(deferred.outcomes[0]?.status, 'deferred');
+    assert.deepEqual(deferred.warnings, []);
+    gateway.unreachable = true;
+    const requests = offlineMethods.length;
+    const partial = await install.install({ ...input, gateway });
+    assert.equal(
+      partial.outcomes.find(({ component }) => component === 'automations')?.status,
+      'deferred',
+    );
+    assert.equal(offlineMethods.length, requests);
+    assert.deepEqual(await store.read(), before);
     await assert.rejects(service.reconcile(manifest, root), {
       code: 'automation-gateway-unavailable',
     });
     service.dependencies.request = online;
-    const synchronized = await install.install(input);
+    const synchronized = await cli.reconcile(input);
     assert.equal(synchronized.warnings.length, 0);
     assert.equal(
       synchronized.outcomes.find(({ component }) => component === 'automations')?.status,
@@ -1239,17 +1262,21 @@ describe('agent/automation-service', () => {
       service.dependencies.request = createAutomationGateway(async () => {
         throw failure;
       });
-      await assert.rejects(
-        service.contribution().reconcile!({ manifest, workspaceDir: root }),
-        (error: unknown) => {
-          assert.ok(error instanceof AgentSystemLifecycleError);
-          assert.equal(error.code, code);
-          assert.deepEqual(error.progress?.warnings, []);
-          assert.deepEqual(error.progress?.outcomes, []);
-          assert.ok(!JSON.stringify(error).includes('secret'));
-          return true;
-        },
+      const cli = new AgentSystemLifecycleRegistry(
+        [service.contribution()],
+        undefined,
+        'openclaw-cli',
       );
+      const input = { runtime: 'openclaw' as const, manifest, workspaceDir: root };
+      assert.equal((await cli.inspect(input))[0]?.status, 'blocked');
+      await assert.rejects(cli.reconcile(input), (error: unknown) => {
+        assert.ok(error instanceof AgentSystemLifecycleError);
+        assert.equal(error.code, code);
+        assert.deepEqual(error.progress?.warnings, []);
+        assert.deepEqual(error.progress?.outcomes, []);
+        assert.ok(!JSON.stringify(error).includes('secret'));
+        return true;
+      });
     }
     assert.equal(native.length, 0);
   });

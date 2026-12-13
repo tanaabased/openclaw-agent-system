@@ -4,6 +4,8 @@ import type { AgentSystemLifecycleFinding } from './lifecycle-registry.ts';
 export type AgentSystemLifecyclePresentationStatus =
   | 'blocked'
   | 'created'
+  | 'deferred'
+  | 'unavailable'
   | 'drift'
   | 'healthy'
   | 'manual'
@@ -61,5 +63,6 @@ export function lifecycleTableLines(
 
 export function doctorStatus(findings: readonly AgentSystemLifecycleFinding[]) {
   if (findings.some(({ status }) => status === 'blocked')) return 'blocked';
-  return findings.some(({ status }) => status === 'drift') ? 'drift' : 'healthy';
+  if (findings.some(({ status }) => status === 'drift')) return 'drift';
+  return findings.some(({ status }) => status === 'unavailable') ? 'partial' : 'healthy';
 }

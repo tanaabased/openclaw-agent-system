@@ -142,6 +142,25 @@ function executionEvidence(state: NativeAutomation['state']): string {
   return ` (last run: ${timestamp}; failure reason: ${reason})`;
 }
 
+async function initialSchedulerRead(
+  request: AutomationGateway,
+  gateway?: { unreachable: boolean },
+) {
+  if (gateway?.unreachable) return undefined;
+  try {
+    return await listNativeAutomations(request);
+  } catch (error) {
+    if (
+      !gateway ||
+      !(error instanceof AutomationError) ||
+      error.code !== 'automation-gateway-unavailable'
+    )
+      throw error;
+    gateway.unreachable = true;
+    return undefined;
+  }
+}
+
 /** own explicit reconciliation; no timers, model calls, credentials or private scheduler access. */
 export default class AutomationService {
   constructor(readonly dependencies: AutomationServiceDependencies) {}
@@ -223,9 +242,10 @@ export default class AutomationService {
     return {
       id: 'automations',
       isConfigured: () => true,
-      inspect: ({ manifest, workspaceDir }) => this.inspect(manifest, workspaceDir),
-      reconcile: ({ manifest, workspaceDir }) =>
-        this.reconcile(manifest, workspaceDir, { deferUnavailableGateway: true }),
+      inspect: ({ manifest, workspaceDir, gateway }) =>
+        this.inspect(manifest, workspaceDir, undefined, gateway),
+      reconcile: ({ manifest, workspaceDir, gateway }) =>
+        this.reconcile(manifest, workspaceDir, { deferUnavailableGateway: true, gateway }),
     };
   }
 
@@ -617,6 +637,7 @@ export default class AutomationService {
       ledger: AutomationLedger;
       observed: NativeAutomation[];
     },
+    gateway?: { unreachable: boolean },
   ): Promise<AgentSystemLifecycleFinding[]> {
     const { store, context } = snapshot ?? (await this.scope(manifest, workspaceDir));
     const ledger = snapshot?.ledger ?? (await store.read());
@@ -667,7 +688,16 @@ export default class AutomationService {
         },
       ];
     const observed =
-      schedules?.jobs ?? snapshot?.observed ?? (await listNativeAutomations(request!));
+      schedules?.jobs ?? snapshot?.observed ?? (await initialSchedulerRead(request!, gateway));
+    if (!observed)
+      return [
+        {
+          component: 'automations',
+          status: 'unavailable',
+          code: 'automation-gateway-unavailable',
+          message: 'scheduler inspection',
+        },
+      ];
     const namedFindings = (items: AgentSystemLifecycleFinding[]) =>
       items.map((item) => {
         const id = item.stepId;
@@ -942,7 +972,7 @@ export default class AutomationService {
   async reconcile(
     manifest: AgentManifest,
     workspaceDir: string,
-    options: { deferUnavailableGateway?: boolean } = {},
+    options: { deferUnavailableGateway?: boolean; gateway?: { unreachable: boolean } } = {},
   ): Promise<AgentSystemLifecycleReconcileResult> {
     const { context, store } = await this.scope(manifest, workspaceDir);
     const initial = await store.read();
@@ -973,16 +1003,23 @@ export default class AutomationService {
       // validate the complete plan before changing any native job.
       for (const job of declarations) effectiveAutomation(job, context);
       automationThreadNames(declarations, 'openclaw');
-      let observed: NativeAutomation[];
-      try {
-        observed = await listNativeAutomations(request);
-      } catch (error) {
-        if (
-          !options.deferUnavailableGateway ||
-          !(error instanceof AutomationError) ||
-          error.code !== 'automation-gateway-unavailable'
-        )
-          throw error;
+      const observed = await initialSchedulerRead(
+        request,
+        options.deferUnavailableGateway ? (options.gateway ?? { unreachable: false }) : undefined,
+      );
+      if (!observed) {
+        if (options.gateway)
+          return {
+            outcomes: [
+              {
+                component: 'automations',
+                code: 'automation-sync-deferred',
+                status: 'deferred',
+                message: 'scheduler synchronization',
+              },
+            ],
+            warnings: [],
+          };
         const deferred = {
           component: 'automations',
           code: 'automation-sync-deferred',

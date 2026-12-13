@@ -19,6 +19,13 @@ import {
   renderCliSummary,
 } from './output.ts';
 
+function gatewayNotice(command: 'install' | 'doctor'): CliNotice {
+  return {
+    severity: 'notice',
+    message: `gateway unreachable; rerun openclaw agent-system ${command} with the same options when the gateway is available.`,
+  };
+}
+
 export function presentDoctor<T extends { workspaceDir: string }>(
   options: CliDiagnosticOptions,
   result: T,
@@ -30,6 +37,8 @@ export function presentDoctor<T extends { workspaceDir: string }>(
     writeCliJson(options.output, result);
     return;
   }
+  if (findings.some(({ status }) => status === 'unavailable'))
+    writeCliDiagnosticNotices(options, [gatewayNotice('doctor')]);
   const migrations = findings.flatMap(({ storageMigration }) =>
     storageMigration ? [storageMigration] : [],
   );
@@ -71,7 +80,11 @@ export function presentInstall<
   T extends AgentSystemLifecycleReconcileResult & { workspaceDir: string },
 >(options: CliDiagnosticOptions & InstallSetupOptions, result: T, agentId: string) {
   if (options.json) writeCliJson(options.output, result);
-  else writeLifecycleReport(options, result.outcomes, result.workspaceDir, agentId);
+  else {
+    writeLifecycleReport(options, result.outcomes, result.workspaceDir, agentId);
+    if (result.outcomes.some(({ status }) => status === 'deferred'))
+      writeCliDiagnosticNotices(options, [gatewayNotice('install')]);
+  }
   writeCliDiagnosticNotices(
     options,
     installNotices(
@@ -204,6 +217,9 @@ export function presentInstallFailure(
   ];
   writeCliDiagnosticNotices(options, [
     ...installNotices(warnings, options.json === true),
+    ...(!options.json && outcomes.some(({ status }) => status === 'deferred')
+      ? [gatewayNotice('install')]
+      : []),
     {
       severity: 'error',
       code: blocked.code,

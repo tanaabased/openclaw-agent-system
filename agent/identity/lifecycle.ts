@@ -27,7 +27,7 @@ export interface AgentLifecycleDependencies {
   logger?: Pick<Logger, 'debug' | 'info'>;
   environmentService?: Pick<AgentEnvironmentService, 'loadForWorkspace'>;
   readConfig(): OpenClawConfig | Promise<OpenClawConfig>;
-  waitForGatewayAgent?(agentId: string): Promise<void>;
+  waitForGatewayAgent?(agentId: string): Promise<void | 'unreachable'>;
   resolveAgentWorkspaceDir?(config: OpenClawConfig, agentId: string): string;
   runOpenClawCommand(args: string[], cwd: string): Promise<AgentLifecycleCommandResult>;
 }
@@ -275,7 +275,8 @@ export default function createAgentLifecycleContribution(
       dependencies.logger?.debug?.(
         `agent registration commands completed: ${JSON.stringify({ agentId: desired.agentId, actions: plan.actions })}`,
       );
-      await dependencies.waitForGatewayAgent?.(desired.agentId);
+      const visibility = await dependencies.waitForGatewayAgent?.(desired.agentId);
+      if (context.gateway && visibility === 'unreachable') context.gateway.unreachable = true;
 
       return {
         outcomes:

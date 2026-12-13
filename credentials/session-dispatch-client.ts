@@ -57,6 +57,21 @@ const clientDependencies: SessionDispatchClientDependencies = {
   },
 };
 
+export function sessionDispatchPort(config: OpenClawConfig) {
+  if (config.gateway?.tls?.enabled)
+    dispatchCredentialError(
+      'session-dispatch-tls-unavailable',
+      'Session dispatch enrollment currently requires a local non-TLS Gateway.',
+    );
+  const port = config.gateway?.port ?? 18789;
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    dispatchCredentialError(
+      'session-dispatch-endpoint-invalid',
+      'The configured local Gateway port is invalid.',
+    );
+  return port;
+}
+
 /** authenticate only with the retained service identity, never ambient gateway credentials. */
 export default async function connectSessionDispatch(
   config: OpenClawConfig,
@@ -81,17 +96,7 @@ export async function useSessionDispatchClient<T>(
   operation: (request: DispatchRequest, hello: { token?: string; scopes: string[] }) => Promise<T>,
   dependencies: SessionDispatchClientDependencies = clientDependencies,
 ) {
-  if (config.gateway?.tls?.enabled)
-    dispatchCredentialError(
-      'session-dispatch-tls-unavailable',
-      'Session dispatch enrollment currently requires a local non-TLS Gateway.',
-    );
-  const port = config.gateway?.port ?? 18789;
-  if (!Number.isInteger(port) || port < 1 || port > 65535)
-    dispatchCredentialError(
-      'session-dispatch-endpoint-invalid',
-      'The configured local Gateway port is invalid.',
-    );
+  const port = sessionDispatchPort(config);
   const assertCurrent = () => {
     authority.signal?.throwIfAborted();
     authority.assertEnrollmentCurrent?.();

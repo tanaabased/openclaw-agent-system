@@ -24,7 +24,7 @@ export default function createSessionDispatchLifecycle(
               'No enabled OpenClaw automation requires session dispatch; existing enrollment is retained.',
           },
         ];
-      return [await service.inspect()];
+      return [await service.inspect({ gateway: context.gateway })];
     },
     async reconcile(context: AgentSystemLifecycleExecutionContext) {
       if (

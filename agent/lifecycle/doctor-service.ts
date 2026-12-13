@@ -17,7 +17,7 @@ export type AgentDoctorFinding = AgentSystemLifecycleFinding;
 export interface AgentDoctorResult {
   agentId: string;
   findings: AgentDoctorFinding[];
-  status: 'blocked' | 'healthy' | 'drift';
+  status: 'blocked' | 'healthy' | 'drift' | 'partial';
   workspaceDir: string;
 }
 

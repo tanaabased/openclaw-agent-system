@@ -32,7 +32,9 @@ the order of tied rows, operations and JSON results.
 Count displayed statuses above the sections. Use the same style for each count
 and its row: regular green for healthy, bold teal for created, updated and
 removed, yellow for manual, drift and warning, red for blocked, and dim for
-unchanged, skipped and neutral. Bold the component on attention rows. Keep
+unchanged, skipped and neutral. Use cyan for the partial summary marker and
+for unavailable checks and deferred operations. Give one informational Gateway
+recovery message per affected command. Bold the component on attention rows. Keep
 unchanged and healthy details dim. Use plain labels such as `database:` and
 `path:` instead of Markdown punctuation. Keep unrecognized external text intact.
 

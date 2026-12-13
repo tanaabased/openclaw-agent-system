@@ -628,7 +628,10 @@ openclaw agent-system doctor --agent tanaabot --json
 Ordinary Doctor also inspects collaboration membership, effective entries, and
 configuration drift without repairing state.
 
-Doctor reports all findings and returns nonzero for failing drift. It recommends
+Doctor exits with code `1` for drift or blockers. If the Gateway is unreachable,
+Doctor continues local checks and marks live checks `unavailable`. With no drift
+or blockers, this returns status `partial` and exit code `2`. Rerun Doctor
+when the Gateway is reachable. It recommends
 `install` for settings Agent System owns; you must repair manually managed settings
 separately.
 Tool-specific checks live in the respective guides.
@@ -671,10 +674,14 @@ Install also updates repository [automations](./MANIFEST.md#automations). Use [`
 to reconcile automation jobs alone, including saved model/effort on existing managed
 chats. Busy chats may need a later Install; denied or uncertain attempts are not
 replayed. See [model settings and recovery](./MANIFEST.md#automations).
-Automation reconciliation requires a running
-Gateway. If initial scheduler discovery cannot reach it, Install continues with
-an `automation-sync-deferred` warning and skipped outcome; scheduler state remains
-unverified and unchanged. Rerun Install or `automations sync` when the Gateway is available. Explicit sync, invalid declarations, authorization and
+Local-only installation can finish without a running Gateway. If required live
+work such as session dispatch enrollment or initial scheduler discovery can’t
+reach the Gateway, Install continues independent work. It reports `deferred`
+outcomes, returns JSON status `partial`, and exits with code `2`. Completed
+changes remain in place. Rerun Install with the same options when the Gateway
+is reachable. Install doesn’t start it for you.
+
+Failures take precedence (exit code `1`). Explicit sync, invalid declarations, authorization and
 ownership failures, and failed read-back remain errors. Completed one-shots and
 native safety disable remain protected; failed synchronization reports partial results.
 

@@ -634,39 +634,56 @@ describe('cli/install', () => {
     }
   });
 
-  it('should expose deferred automation sync in both output modes without failing install', async () => {
-    const deferred = {
-      component: 'automations',
-      code: 'automation-sync-deferred',
-      message:
-        'Automation synchronization is deferred; scheduler state was not verified or changed.',
-    };
+  it('should distinguish deferred work from a failed or complete installation', async () => {
     for (const json of [false, true]) {
+      const styles = createCliStyles({ FORCE_COLOR: '3' });
       const harness = createHarness({
         json,
+        styles,
         install: {
           agentId: 'tanaabot',
           workspaceDir: '/workspace',
-          outcomes: [{ ...deferred, status: 'skipped' }],
-          warnings: [deferred],
+          outcomes: [
+            { component: 'agent', code: 'add-agent', status: 'created', message: 'agent' },
+            {
+              component: 'session-dispatch',
+              code: 'session-dispatch-enrollment-deferred',
+              status: 'deferred',
+              message: 'enrollment; device abcdef123456',
+            },
+            {
+              component: 'automations',
+              code: 'automation-sync-deferred',
+              status: 'deferred',
+              message: 'scheduler synchronization',
+            },
+          ],
+          warnings: [],
         },
       });
       await harness.run();
-      assert.deepEqual(harness.exitCodes, []);
-      assert.match(harness.diagnostics.join(''), /deferred/u);
+      assert.deepEqual(harness.exitCodes, [2]);
+      const output = harness.output.join('');
       if (json) {
-        const result = JSON.parse(harness.output.join(''));
-        assert.equal(result.outcomes[0].status, 'skipped');
-        assert.equal(result.warnings[0].code, 'automation-sync-deferred');
+        const result = JSON.parse(output);
+        assert.equal(result.status, 'partial');
+        assert.deepEqual(
+          result.outcomes.map((item: { status: string }) => item.status),
+          ['created', 'deferred', 'deferred'],
+        );
         assert.equal(result.blocked, undefined);
+        assert.equal(harness.diagnostics.join(''), '');
       } else {
-        assert.match(harness.output.join(''), /skipped/u);
+        for (const label of ['partial', '2 deferred', 'deferred'])
+          assert.ok(output.includes(styles.notice(label)));
+        assert.match(output, /\*\*\*3456/u);
+        assert.doesNotMatch(output, /abcdef/u);
+        assert.equal(harness.diagnostics.join('').match(/gateway unreachable/gu)?.length, 1);
         assert.ok(
-          harness.events.join('').indexOf('workspace  /workspace') <
+          harness.events.join('').indexOf('workspace') <
             harness.events.join('').indexOf('messages'),
         );
       }
-      assert.ok(!harness.output.join('').includes('automation-synchronized'));
     }
   });
 

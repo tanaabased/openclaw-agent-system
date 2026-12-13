@@ -116,6 +116,32 @@ function fixture() {
 }
 
 describe('credentials/session-dispatch', () => {
+  it('should retain offline identity without issuing a bootstrap or retrying live checks', async () => {
+    const f = fixture();
+    const gateway = { unreachable: true };
+    const result = await f.service.enroll({ sessionDispatchConsent: true, gateway });
+    assert.equal(result.status, 'deferred');
+    const id = f.record()!.device.deviceId;
+    assert.deepEqual(f.calls, ['store']);
+    const pending = await f.service.inspect({ gateway });
+    assert.equal(pending.status, 'drift');
+    assert.equal(pending.code, 'session-dispatch-enrollment-required');
+    assert.equal((await f.service.enroll({ sessionDispatchConsent: true })).status, 'created');
+    assert.equal(f.record()!.device.deviceId, id);
+    const before = [...f.calls];
+    assert.equal(await f.service.needsEnrollment(), false);
+    assert.equal((await f.service.enroll({ gateway })).status, 'deferred');
+    assert.deepEqual(f.calls, before);
+    f.dependencies.connect = async () => {
+      throw Object.assign(new Error(), { code: 'ECONNREFUSED' });
+    };
+    gateway.unreachable = false;
+    assert.equal((await f.service.inspect({ gateway })).status, 'unavailable');
+    assert.equal(gateway.unreachable, true);
+    f.setPaired(false);
+    assert.equal((await f.service.inspect({ gateway })).status, 'blocked');
+  });
+
   it('should coordinate every install connection with the same active enrollment authority', async () => {
     const f = fixture();
     const connections: { bootstrap: boolean; wait: boolean | undefined }[] = [];

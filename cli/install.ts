@@ -149,7 +149,13 @@ async function installAgentSystem(options: InstallAgentSystemOptions): Promise<v
       ...(selection.skipSetupAgent ? { skipSetupAgent: true } : {}),
       ...(options.rebuildCodexPath ? { rebuildCodexPath: true } : {}),
     });
-    presentInstall(options, installed, result.manifest.agent.id);
+    const partial = installed.outcomes.some(({ status }) => status === 'deferred');
+    presentInstall(
+      options,
+      partial ? { ...installed, status: 'partial' } : installed,
+      result.manifest.agent.id,
+    );
+    if (partial) options.setExitCode(2);
   } catch (error) {
     const failure = error instanceof AgentSystemLifecycleError ? error : undefined;
     const automationGatewayDiagnostic =

@@ -31,6 +31,7 @@ import type { GitHubNotificationIntakeClient } from '../channels/github/provider
 import type { GitHubNotificationItemSelector } from '../channels/github/provider/work-item.ts';
 import { cliDiagnosticContext } from '../core/cli-diagnostic-context.ts';
 import type { AgentSystemLifecycleContribution } from '../core/lifecycle-registry.ts';
+import sessionDispatchRequirements from './lifecycle/session-dispatch-requirements.ts';
 import type { AgentManifest } from '../manifest/types.ts';
 import assignmentIntakePolicy from './automations/assignment-intake-policy.ts';
 
@@ -250,7 +251,11 @@ export default class OpenClawIntake {
       },
     });
   }
-  async inspectPickup(manifest: AgentManifest, workspaceDir: string) {
+  async inspectPickup(
+    manifest: AgentManifest,
+    workspaceDir: string,
+    gateway?: { unreachable: boolean },
+  ) {
     const policy = manifest.github?.notifications;
     if (!policy?.issuePickup) return [];
     let code: string | undefined = issuePickupConfigurationCode(policy);
@@ -261,6 +266,15 @@ export default class OpenClawIntake {
         if (!pickupStore) throw new Error('issue-pickup-activation-required');
         const enrollment = await pickupStore.inspect(policy, 'openclaw', store.location.scope);
         if (!enrollment.nativeId) throw new Error('issue-pickup-activation-required');
+        if (gateway?.unreachable)
+          return [
+            {
+              component: 'github-intake',
+              status: 'unavailable' as const,
+              code: 'issue-pickup-gateway-unavailable',
+              message: 'issue pickup schedule',
+            },
+          ];
         code = this.dependencies.readiness
           ? await this.readiness(manifest, workspace, issuePickupAutomationId, enrollment.nativeId)
           : 'issue-pickup-observation-unavailable';
@@ -477,7 +491,7 @@ export default class OpenClawIntake {
           })),
         };
       },
-      inspect: async ({ manifest, workspaceDir }) => {
+      inspect: async ({ manifest, workspaceDir, gateway }) => {
         const result = await this.inspect(manifest, workspaceDir);
         const diagnostics = githubNotificationRuntimeDiagnostics(
           manifest.github?.notifications,
@@ -486,7 +500,7 @@ export default class OpenClawIntake {
         if (result.code === 'github-notification-runtime-unsupported') return diagnostics;
         return [
           ...diagnostics,
-          ...(await this.inspectPickup(manifest, workspaceDir)),
+          ...(await this.inspectPickup(manifest, workspaceDir, gateway)),
           ...(result.storage && result.storage.level !== 'normal'
             ? [
                 {
@@ -512,7 +526,7 @@ export default class OpenClawIntake {
           },
         ];
       },
-      reconcile: async ({ manifest, workspaceDir }) => {
+      reconcile: async ({ manifest, workspaceDir, gateway }) => {
         const diagnostics = githubNotificationRuntimeDiagnostics(
           manifest.github?.notifications,
           'openclaw',
@@ -545,6 +559,17 @@ export default class OpenClawIntake {
             state.code,
           )
         ) {
+          if (gateway?.unreachable && sessionDispatchRequirements(manifest).length)
+            return {
+              warnings,
+              outcomes: [
+                {
+                  code: 'intake-activation-deferred',
+                  status: 'deferred',
+                  message: 'activation pending session dispatch enrollment',
+                },
+              ],
+            };
           const result = await this.run(manifest, workspaceDir, 'activate');
           if (result.status !== 'ready')
             throw new IntakeError(result.code ?? 'intake-activation-required');

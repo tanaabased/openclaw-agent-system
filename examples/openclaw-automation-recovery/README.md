@@ -31,9 +31,21 @@ preserving the unrelated prompt.
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE" --needs-secret-service
 openclaw-aimock prepare --scenario openclaw-automation-recovery
 
-# should install the owning workspace before starting the gateway
+# should complete local installation and report deferred scheduler work before startup
 cd "$GITHUB_WORKSPACE/examples/openclaw-automation-recovery"
-openclaw agent-system install --yes --json
+install_status=0
+openclaw agent-system install --yes --json > "$TMPDIR/offline-install.json" || install_status=$?
+test "$install_status" -eq 2
+jq -e '.status == "partial" and any(.outcomes[]; .component == "agent" and .status == "created") and any(.outcomes[]; .code == "automation-sync-deferred" and .status == "deferred")' "$TMPDIR/offline-install.json"
+
+# should report one informational recovery message for incomplete read-only inspection
+cd "$GITHUB_WORKSPACE/examples/openclaw-automation-recovery"
+doctor_status=0
+NO_COLOR=1 openclaw agent-system doctor > "$TMPDIR/offline-doctor.txt" 2> "$TMPDIR/offline-doctor.stderr" || doctor_status=$?
+test "$doctor_status" -eq 2
+grep -F 'partial' "$TMPDIR/offline-doctor.txt"
+grep -E '^automation[[:space:]]+unavailable' "$TMPDIR/offline-doctor.txt"
+test "$(grep -Fc 'gateway unreachable' "$TMPDIR/offline-doctor.stderr")" -eq 1
 
 
 # should group an unavailable gateway failure with evidence and recovery before startup
