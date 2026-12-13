@@ -179,28 +179,34 @@ describe('core/automation-prompt-hook', () => {
     }
   });
 
-  it('should show the required update without admitting stale intake in either harness', async () => {
-    for (const runtime of ['openclaw', 'codex']) {
-      const f = fixture(runtime);
-      f.fail(
-        Object.assign(new AutomationVerificationError('declaration-hash-mismatch'), {
-          automationId: 'github-review-request',
-        }),
-      );
-      const reply = (await f.call('before_agent_reply')) as
-        { reply: { text: string; isError: boolean } } | undefined;
-      if (runtime === 'openclaw') {
-        assert.equal(reply, undefined);
-        const gate = (await f.call('before_agent_run')) as { outcome: string; message: string };
-        assert.equal(gate.outcome, 'block');
-        assert.match(gate.message, /UPDATE REQUIRED/);
-      } else {
-        assert.equal(reply?.reply.isError, true);
-        assert.match(reply.reply.text, /UPDATE REQUIRED/);
+  for (const automationId of ['github-issue-assignment', 'github-review-request']) {
+    it(`should block stale ${automationId} instructions and explain sync in either harness`, async () => {
+      for (const runtime of ['openclaw', 'codex']) {
+        const f = fixture(runtime);
+        f.fail(
+          Object.assign(new AutomationVerificationError('declaration-hash-mismatch'), {
+            automationId,
+          }),
+        );
+        const reply = (await f.call('before_agent_reply')) as
+          { reply: { text: string; isError: boolean } } | undefined;
+        let message: string;
+        if (runtime === 'openclaw') {
+          assert.equal(reply, undefined);
+          const gate = (await f.call('before_agent_run')) as { outcome: string; message: string };
+          assert.equal(gate.outcome, 'block');
+          message = gate.message;
+        } else {
+          assert.equal(reply?.reply.isError, true);
+          message = reply.reply.text;
+        }
+        assert.match(message, /UPDATE REQUIRED/);
+        assert.match(message, /did not start/);
+        assert.match(message, /openclaw agent-system automations sync/);
+        assert.equal(await f.call('before_prompt_build'), undefined);
       }
-      assert.equal(await f.call('before_prompt_build'), undefined);
-    }
-  });
+    });
+  }
 
   it('should select the failure path from the current model binding rather than the provider default', async () => {
     const embedded = fixture('codex');
