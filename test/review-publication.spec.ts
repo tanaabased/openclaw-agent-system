@@ -34,6 +34,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
   const state = {
     ci: { head: pr.headSha, state: 'settled', passing: true } as ReviewCI,
     reviews: [] as GitHubPullRequestReview[],
+    earlier: [] as GitHubPullRequestReview[],
     writes: 0,
     attempts: 0,
     allowed: true,
@@ -41,7 +42,7 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
     inlineChanged: false,
     readbackLimit: 8_000,
   };
-  const publisher = () =>
+  const publisher = (publicationId = 'first-review', head = '1'.repeat(40)) =>
     reviewPublisher(
       {
         item: {
@@ -51,9 +52,9 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
           repositoryNodeId: f.repository.nodeId,
           number: 3,
         },
-        publicationId: 'first-review',
+        publicationId,
         authorLogin: 'operator',
-        head: '1'.repeat(40),
+        head,
         baseRef: reviewedBase,
         draft,
       },
@@ -70,20 +71,25 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
           getItem: f.client.getItem,
           getReviewCI: async () => state.ci,
           reviews: {
-            listReviews: async () => ({ values: state.reviews, nextPage: 1 }),
-            getReviewComments: async () =>
-              draft.comments.map((finding, index) =>
-                reviewCommentFixture({
-                  databaseId: 82 + index,
-                  url: 'https://github.com/owner/repo/pull/3#discussion_r' + (82 + index),
-                  author: account,
-                  path: finding.path,
-                  originalLine: finding.line,
-                  side: finding.side,
-                  originalCommitId: pr.headSha,
-                  body: state.inlineChanged ? 'changed externally' : finding.body,
-                }),
-              ),
+            listReviews: async (_owner, _name, _number, page) =>
+              page === 1 && state.earlier.length
+                ? { values: state.earlier, nextPage: 2 }
+                : { values: state.reviews, nextPage: 1 },
+            getReviewComments: async (_owner, _name, _number, id) =>
+              id === 90
+                ? [reviewCommentFixture({ reviewId: 90 })]
+                : draft.comments.map((finding, index) =>
+                    reviewCommentFixture({
+                      databaseId: 82 + index,
+                      url: 'https://github.com/owner/repo/pull/3#discussion_r' + (82 + index),
+                      author: account,
+                      path: finding.path,
+                      originalLine: finding.line,
+                      side: finding.side,
+                      originalCommitId: pr.headSha,
+                      body: state.inlineChanged ? 'changed externally' : finding.body,
+                    }),
+                  ),
             submit: async (_owner, _name, _number, head, submitted) => {
               state.writes++;
               const result = reviewFixture({
@@ -104,6 +110,80 @@ function fixture(event: ReviewDraft['event'] = 'COMMENT') {
 }
 
 describe('channels/github/publication/formal review', () => {
+  it('requires findings across pages and authors even after a comment and a green retry', async () => {
+    const f = fixture('APPROVE');
+    f.draft.comments = [];
+    const summary = reviewFixture({ state: 'CHANGES_REQUESTED' });
+    const inline = reviewFixture({
+      author: account,
+      databaseId: 90,
+      url: 'https://github.com/owner/repo/pull/3#pullrequestreview-90',
+      state: 'CHANGES_REQUESTED',
+      body: '',
+    });
+    f.state.earlier.push(summary, inline);
+    f.state.reviews.push(
+      reviewFixture({ state: 'COMMENTED', databaseId: 91, body: 'Looks good.' }),
+    );
+    await assert.rejects(f.publisher().publish(), /pullrequestreview-81/u);
+    f.draft.resolutions = [
+      {
+        source: summary.url,
+        disposition: 'withdrawn',
+        evidence: 'Original reviewer withdrew the summary request in the verified discussion.',
+      },
+    ];
+    await assert.rejects(f.publisher().publish(), /discussion_r82/u);
+    assert.equal(f.state.attempts, 0);
+    f.draft.resolutions.push({
+      source: reviewCommentFixture().url,
+      disposition: 'addressed',
+      evidence: 'The published empty-list guard returns before indexing.',
+    });
+    assert.equal((await f.publisher().publish()).status, 'published');
+    assert.equal(f.state.writes, 1);
+  });
+
+  it('allows advisory threads but does not extend approval to a later push', async () => {
+    const f = fixture('APPROVE');
+    f.state.reviews.push(reviewFixture(), reviewFixture({ state: 'PENDING' }));
+    assert.equal((await f.publisher().publish()).status, 'published');
+    f.pr.headSha = '2'.repeat(40);
+    assert.notEqual(f.state.reviews.at(-1)?.commitId, f.pr.headSha);
+    await assert.rejects(f.publisher('stale-review').publish(), /revision-changed/u);
+    assert.equal(f.state.writes, 1);
+    f.state.ci.head = f.pr.headSha;
+    assert.equal((await f.publisher('fresh-review', f.pr.headSha).publish()).status, 'published');
+    assert.equal(f.state.reviews.at(-1)?.commitId, f.pr.headSha);
+    assert.equal(f.state.writes, 2);
+  });
+
+  it('requires evidence for a dismissal and rejects an unsupported waiver of a live request', async () => {
+    const f = fixture('APPROVE');
+    f.draft.comments = [];
+    const request = reviewFixture({ state: 'CHANGES_REQUESTED' });
+    f.state.reviews.push(request);
+    f.draft.resolutions = [
+      {
+        source: request.url,
+        disposition: 'not-required',
+        evidence: 'Timeline shows a stale approval.',
+      },
+    ];
+    await assert.rejects(f.publisher().publish(), /pullrequestreview-81/u);
+    request.state = 'DISMISSED';
+    delete f.draft.resolutions;
+    await assert.rejects(f.publisher().publish(), /pullrequestreview-81/u);
+    f.draft.resolutions = [
+      {
+        source: request.url,
+        disposition: 'not-required',
+        evidence: 'Timeline shows a stale approval.',
+      },
+    ];
+    assert.equal((await f.publisher().publish()).status, 'published');
+  });
+
   it('addresses a summary-only review to the author for feedback admission', async () => {
     for (const body of [
       'Add line five.',

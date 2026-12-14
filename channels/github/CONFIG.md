@@ -452,6 +452,20 @@ not treated as absent. Unchanged observations do not start reviewer turns.
 The first review may comment, request changes, or approve with grouped inline findings.
 The publisher checks the reviewed revision and current CI, then reads back the actual
 review. Failed CI prevents approval. A repair, base or description change, renewed request, or new CI result can bring the same reviewer back after checks finish. An authorized author can also explain a finding in its original thread without pushing a commit. Passing checks do not themselves approve the PR.
+
+A CI retry doesn't publish local fixes. Authors check accepted edits on the published
+PR or report what's still pending. An approval covers only the commit reviewed.
+
+Before approval, the publisher checks that the reviewer supplied evidence for every
+requested-changes summary and inline finding across all reviewers. The reviewer
+checks the fix on GitHub or verifies an authorized withdrawal. A later comment
+doesn't cancel a request. For dismissed reviews, the reviewer checks the history
+to distinguish a withdrawal from a stale approval.
+
+Open suggestions don't prevent approval. Reviewers report addressed, waived and
+open suggestions separately from repository merge rules. They resolve only their
+own settled conversations when authorized, never all threads on approval.
+
 Approval does not retire the chat; closure/merge and explicit retirement use the shared
 resource-cleanup rules.
 
