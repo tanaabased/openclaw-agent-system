@@ -18,7 +18,7 @@ Execute one declared-PATH command through native OpenClaw and OpenClaw-hosted Co
 ## Notes
 
 - One Ubuntu job installs one managed agent per runtime and registers one sandbox-only agent. Native exec uses an issued command capability; hosted Codex uses its configured per-agent home and native thread context.
-- Strict AIMock supplies all three authored execution turns with synthetic credentials and no live fallback. Hosted Codex uses direct tool loading; the Gateway and Codex app server are real.
+- Strict AIMock supplies all three authored execution turns with synthetic credentials and no live fallback. Hosted Codex uses direct tool loading; the Gateway and Codex app server are real. The hosted thread’s session metadata identifies the CLI that ran the probe, independent of the runner’s PATH.
 - A shared workspace probe and conflicting host executable make wrong PATH precedence fail. Turns run once; an active Codex command is polled through its session ID at most three times within the turn timeout. OpenClaw polls the same native process at most sixteen times under its three-minute execution deadline.
 - Bounded tool results and HTTP error bodies support diagnostics without exposing prompts or transport credentials. Memory search and background dreaming are disabled.
 
@@ -99,6 +99,8 @@ openclaw agent \
   --session-key agent:runtime-codex:runtime-boundary-exec \
   --message-file "$GITHUB_WORKSPACE/examples/openclaw-runtimes/exec-codex.md" \
   --timeout 600
+codex_cli=$(grep -Ex '[0-9]+\.[0-9]+\.[0-9]+' "$GITHUB_WORKSPACE/examples/openclaw-runtimes/codex/cli-version.txt")
+printf '%s hosted Codex CLI %s\n' "$(openclaw --version)" "$codex_cli" | tee -a "$GITHUB_STEP_SUMMARY"
 grep -F 'Runtime Codex <runtime-codex@example.invalid>' "$GITHUB_WORKSPACE/examples/openclaw-runtimes/codex/identity.txt"
 grep -Fx verified "$GITHUB_WORKSPACE/examples/openclaw-runtimes/codex/receipt.txt"
 

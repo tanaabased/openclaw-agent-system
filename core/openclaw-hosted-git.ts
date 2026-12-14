@@ -6,7 +6,10 @@ export default async function preserveHostedGitPrecedence(
   version: string,
   resolveStateDir: () => string,
 ): Promise<void> {
-  if (!['2026.11.12', '2026.12.8', '2026.12.9'].includes(version) || process.platform === 'win32')
+  if (
+    !['2026.11.12', '2026.12.8', '2026.12.9', '2026.12.10'].includes(version) ||
+    process.platform === 'win32'
+  )
     return;
 
   const path = join(resolveStateDir(), 'tmp', 'agent-git', 'git');

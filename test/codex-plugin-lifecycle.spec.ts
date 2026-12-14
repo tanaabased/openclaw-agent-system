@@ -102,7 +102,7 @@ function fixture(
 
 describe('agent/codex-plugin-lifecycle', () => {
   it('should select the release pin for the running host when installing a missing prerequisite', async () => {
-    for (const host of ['2026.11.12', '2026.12.1', '2026.12.8', '2026.12.9']) {
+    for (const host of ['2026.11.12', '2026.12.1', '2026.12.8', '2026.12.9', '2026.12.10']) {
       const selected = codexPluginRequirement(metadata, host)!;
       const f = fixture('missing', selected);
       const run = f.dependencies.runOpenClawCommand;
@@ -115,14 +115,14 @@ describe('agent/codex-plugin-lifecycle', () => {
   });
 
   it('should reuse the matching hosted codex package after the host updates both versions', async () => {
-    const host = '2026.12.9';
+    const host = '2026.12.10';
     const f = fixture('enabled', {
-      spec: '@openclaw/codex@2026.12.9',
+      spec: '@openclaw/codex@2026.12.10',
       version: host,
       minimumHostVersion: host,
     });
     f.dependencies.readRequirement = async (version) => codexPluginRequirement(metadata, version);
-    f.metadata.openclaw.compat.pluginApi = '>=2026.12.9';
+    f.metadata.openclaw.compat.pluginApi = '>=2026.12.10';
 
     const contribution = f.contribution();
     assert.equal((await contribution.inspect!(context))[0]?.code, 'codex-plugin-ready');
