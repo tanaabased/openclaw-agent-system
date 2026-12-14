@@ -150,6 +150,12 @@ the configured reply skill. A presentation or announcement failure does not bloc
 conversation. Later substantial PR updates may repeat the card and use Task Update;
 reuse the current association and do not repeat the initial announcement.
 
+For review feedback, consider advisory comments and explain material deferrals or
+declines. A comment does not cancel a change request. After a CI retry, compare the
+working tree and local commits with the published PR. Publish accepted fixes within
+scope or report what is pending. Check the actual edits and CI on the new GitHub
+head before reporting delivery; rerunning checks alone changes no code.
+
 When follow-up work calls for another review, check the live head, outstanding
 requests and submitted reviews together immediately before requesting it
 with `pr view <PR> --repo <owner/repo> --json headRefOid,reviewRequests,reviews`.

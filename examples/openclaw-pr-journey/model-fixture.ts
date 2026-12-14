@@ -435,6 +435,41 @@ function respond(
       path && patch.includes('+Close disposable test issues after capturing their evidence.'),
     );
     const fixed = patch.includes('+Keep feedback changes on the original PR.');
+    const resolutions = [];
+    if (fixed) {
+      const route = 'repos' + new URL(evidence.source).pathname.replace('/pull/', '/pulls/');
+      const requests = result('review-requests');
+      if (!requests)
+        return call('review-requests', 'agent_system_github', {
+          argv: [
+            'api',
+            route + '/reviews',
+            '--jq',
+            '[.[] | select(.state == "CHANGES_REQUESTED") | {id, html_url}]',
+          ],
+        });
+      const [request] = JSON.parse(String(requests.stdout));
+      const comments = result('review-comments');
+      if (!comments)
+        return call('review-comments', 'agent_system_github', {
+          argv: [
+            'api',
+            route + '/reviews/' + request.id + '/comments',
+            '--jq',
+            '[.[] | .html_url]',
+          ],
+        });
+      const findings = JSON.parse(String(comments.stdout));
+      assert.equal(findings.length, 2);
+      assert.ok(patch.includes('collaborator-' + route.split('/').at(-1) + '.txt'));
+      for (const source of [request.html_url, ...findings])
+        resolutions.push({
+          source,
+          disposition: 'addressed',
+          evidence:
+            'The published diff includes the continuity note and preserves the collaborator file.',
+        });
+    }
     const published = result('review-publish');
     if (!published)
       return dispatch('review-publish', {
@@ -443,6 +478,7 @@ function respond(
         draft: fixed
           ? {
               event: 'APPROVE',
+              resolutions,
               body: 'Verified the continuity note on the repaired PR.',
               comments: [],
             }
@@ -1218,6 +1254,8 @@ export function createPRExampleScenario(
     toolCalls: [
       ...(options.independentReview
         ? [
+            { id: prefix + 'review-requests', name: 'agent_system_github' },
+            { id: prefix + 'review-comments', name: 'agent_system_github' },
             { id: prefix + 'review-diff', name: 'agent_system_github' },
             { id: prefix + 'review-skill', name: 'read' },
           ]

@@ -929,7 +929,28 @@ describe('agent/tasks/review native first review', () => {
   it('should revisit settled evidence in the same chat without replaying a confirmed review', async () => {
     await start();
     const publish = (event: string, body: string) =>
-      call('publish', { draft: { event, body, comments: [] } }, 'issue-thread');
+      call(
+        'publish',
+        {
+          draft: {
+            event,
+            body,
+            comments: [],
+            ...(event === 'APPROVE'
+              ? {
+                  resolutions: [
+                    {
+                      source: reviews[0]!.url,
+                      disposition: 'addressed',
+                      evidence: 'The same-head retry passed the failing assertion.',
+                    },
+                  ],
+                }
+              : {}),
+          },
+        },
+        'issue-thread',
+      );
     assert.equal((await publish('REQUEST_CHANGES', 'The assertion fails.')).status, 'published');
     ci.passing = true;
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
@@ -941,6 +962,15 @@ describe('agent/tasks/review native first review', () => {
     );
     Object.assign(f.native!, { turnId: 'updated-turn', status: 'active', turnEnded: false });
     requestId = 'E_during_review';
+    await assert.rejects(
+      call(
+        'publish',
+        { draft: { event: 'APPROVE', body: 'Green CI.', comments: [] } },
+        'issue-thread',
+      ),
+      /review-draft-invalid|resolutions/u,
+    );
+    assert.equal(writes, 1);
     assert.equal(
       (await publish('APPROVE', 'The new result resolves the finding.')).status,
       'published',

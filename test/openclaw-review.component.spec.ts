@@ -1127,24 +1127,19 @@ describe('openclaw independent review', () => {
         assert.equal(f.sends().length, 1);
         assert.equal((await check()).changed, false);
         const owner = (await f.record()).threadId!;
-        const publish = (operation: 'context' | 'publish' | 'reconcile') =>
+        const publish = (
+          operation: 'context' | 'publish' | 'reconcile',
+          draft: Record<string, unknown> = {
+            event: 'REQUEST_CHANGES',
+            body: '@operator Repair the failing assertion.',
+            comments: [],
+          },
+        ) =>
           f.service.runModel(
             f.manifest,
             f.root,
             { ...f.child, sessionKey: owner, sessionId: String(f.session!.sessionId) },
-            {
-              action: 'review',
-              operation,
-              ...(operation === 'publish'
-                ? {
-                    draft: {
-                      event: 'REQUEST_CHANGES',
-                      body: '@operator Repair the failing assertion.',
-                      comments: [],
-                    },
-                  }
-                : {}),
-            },
+            { action: 'review', operation, ...(operation === 'publish' ? { draft } : {}) },
           );
         const connect = deps.connect;
         deps.connect = async () => {
@@ -1285,7 +1280,21 @@ describe('openclaw independent review', () => {
         requestId = 'E_before_lost_response';
         const retainedRun = f.child.runId;
         f.child.runId = 'later-review-turn';
-        await assert.rejects(publish('publish'));
+        const approval = { event: 'APPROVE', body: 'Verified the repair.', comments: [] };
+        await assert.rejects(publish('publish', approval), /review-draft-invalid|resolutions/u);
+        assert.equal(reviews.length, 1);
+        await assert.rejects(
+          publish('publish', {
+            ...approval,
+            resolutions: [
+              {
+                source: reviews[0]!.url,
+                disposition: 'addressed',
+                evidence: 'The published revision fixes the assertion.',
+              },
+            ],
+          }),
+        );
         const listed = provider.reviews.listReviews;
         provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
         assert.equal((await publish('reconcile')).status, 'publication-uncertain');

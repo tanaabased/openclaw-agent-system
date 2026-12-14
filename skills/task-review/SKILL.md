@@ -117,14 +117,29 @@ resume it with the same PR target after checks settle; do not activate a schedul
    nonblocking findings, or unresolved evidence. Choose `APPROVE` only after a
    full review with no unresolved substantive defects and acceptable current CI.
    First-pass approval needs no separate flag. Passing CI alone is not sufficient.
+   Check every review and its inline findings, not just the latest verdict per author.
+   A `COMMENTED` suggestion is advisory; it cannot withdraw `CHANGES_REQUESTED`.
+   Ignore pending drafts. Verify each required fix on the published head or confirm
+   who explicitly withdrew it and their authority. Check dismissal history rather
+   than inferring a waiver. Withhold approval if evidence is incomplete.
 6. Publish through `dispatch review publish`, supplying only
-   `draft: {event, body, comments: [{path, line, side, body, startLine?, startSide?}]}`.
+   `draft: {event, body, resolutions?, comments: [{path, line, side, body, startLine?, startSide?}]}`.
+   For approval, give one `resolutions` entry per nonempty summary and root inline
+   comment of every requested-changes or dismissed review. Use the review itself
+   for an empty review without findings. Set `source` to its GitHub permalink,
+   `disposition` to `addressed` or `withdrawn`, and `evidence` to the specific
+   proof for all requests at that source. Use `not-required` only for a dismissed
+   review verified never to have required changes.
    Use `LEFT` or `RIGHT` for diff sides. The runtime binds the chat, destination and
    reviewed revision, rechecks CI, and reads back GitHub's actual review. An uncertain
    result uses `dispatch review reconcile` without another draft. Do not repeat the
    write or bypass a denial through raw GitHub commands.
 7. Report the actual published review and its permalink. Approval ends this pass,
    not the reviewer chat. Authorized feedback uses the same model and conversation.
+   Report addressed, waived and open suggestions separately from merge restrictions.
+   Open suggestions alone do not prevent approval. When authorized, check root
+   authorship and current replies on GitHub, resolve only your own settled threads
+   individually and confirm each result. Never bulk-resolve on approval.
    Revisit prior findings when new evidence arrives. An authorized explanation can resolve a finding without a commit. Inspect the exact updated diff on GitHub if the checkout is older; never move an inline finding to another diff automatically. Do not install per-PR schedules or send idle-chat nudges. An explicit operator request to retire this
    review uses `dispatch review retire` with its PR URL and the returned native handoff.
 

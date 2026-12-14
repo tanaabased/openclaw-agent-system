@@ -11,6 +11,22 @@ export const reviewDraftSchema = Type.Object(
       Type.Literal('APPROVE'),
     ]),
     body,
+    resolutions: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            source: Type.String({ minLength: 1 }),
+            disposition: Type.Union([
+              Type.Literal('addressed'),
+              Type.Literal('withdrawn'),
+              Type.Literal('not-required'),
+            ]),
+            evidence: Type.String({ pattern: '\\S' }),
+          },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
     comments: Type.Array(
       Type.Object(
         {
@@ -43,7 +59,7 @@ export function assertReviewDraft(draft: unknown): asserts draft is ReviewDraft 
   if (!error) return;
   // Only schema-owned field names and numeric indices belong in the diagnostic.
   const match =
-    /^\/(event|body|comments(?:\/\d+(?:\/(?:path|body|line|side|startLine|startSide))?)?)$/u.exec(
+    /^\/(event|body|resolutions(?:\/\d+(?:\/(?:source|disposition|evidence))?)?|comments(?:\/\d+(?:\/(?:path|body|line|side|startLine|startSide))?)?)$/u.exec(
       error.instancePath,
     );
   const field = ['draft', ...(match?.[1]?.split('/') ?? [])].join('.');
