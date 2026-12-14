@@ -107,7 +107,9 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/agent-system-config
           GH_TOKEN_TANAABOT: ${{ secrets.GH_TOKEN_TANAABOT }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.TANAAB_OP_TESTVAULT }}
-        run: leia "examples/${{ matrix.example }}/README.md" --stdin --retry 0
+        run: |
+          leia "examples/${{ matrix.example }}/README.md" --stdin --retry 0
+          sed 's/^/Scenario summary: /' "$GITHUB_STEP_SUMMARY"
       - name: RUNNING A LEVEL THREE DIAGNOSTICS
         if: failure()
         shell: bash
