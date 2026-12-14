@@ -1,3 +1,4 @@
+import { pickupCard } from './intake-card-copy.ts';
 import automationModels, { coordinatorProfile } from './automation-models.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
@@ -42,7 +43,9 @@ export default function issuePickupJobs(
     runtime === 'codex'
       ? 'Use the shared command block below with runtimeRoute:"intake" and runtimeInput:{action:"pickup"}. For discovering, call pickup again. For selection-required, compare candidates using the returned guidance, priorities, impact and readiness, then call pickup with selection:{issueNodeId,rationale,shortlist}; use issueNodeId:null if none is actionable. Do not retry a denied or uncertain assignment. Each scan produces an outcome card, including no selection or an exhausted allowance.'
       : 'Call agent_system_intake with action:"pickup". For discovering, call pickup again. For selection-required, compare candidates using the returned guidance, priorities, impact and readiness, then call pickup with selection:{issueNodeId,rationale,shortlist}; use issueNodeId:null if none is actionable. Do not retry a denied or uncertain assignment.',
-    'Before selection, read all contextMaterials through their returned pickup requests, follow each material next request, and restore the complete candidates and guidance as instructed. Never choose from a partial page. Stop on every other outcome and reproduce its response unchanged as the whole final report. An empty response means no card. Preserve the native NOTIFY or DONT_NOTIFY envelope when supplied. Never reconstruct cards, add commentary or announce intermediate selection/discovery/material output. Existing assignment intake owns admission and issue chats; do not launch work, implement, publish replies, or create a replacement coordinator here. Retained uncertain assignments are reconciled by the same pickup operation, never by direct GitHub commands. Report preparation does not prove visible delivery.',
+    'Before selection, read all contextMaterials through their returned pickup requests, follow each material next request, and restore the complete candidates and guidance as instructed. Never choose from a partial page. Stop on every other outcome and reproduce its response unchanged as the whole final report. An empty response means no card. Preserve the native NOTIFY or DONT_NOTIFY envelope when supplied. ' +
+      pickupCard.current +
+      ' Existing assignment intake owns admission and issue chats; do not launch work, implement, publish replies, or create a replacement coordinator here. Retained uncertain assignments are reconciled by the same pickup operation, never by direct GitHub commands. Report preparation does not prove visible delivery.',
     transport,
   ]
     .filter(Boolean)

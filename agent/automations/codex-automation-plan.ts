@@ -19,6 +19,8 @@ import { CodexAutomationError } from './automation-errors.ts';
 import automationContent from '../../manifest/automation-content.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 
+import { previousCardPrompt } from './intake-card-copy.ts';
+
 const text = Type.String({ minLength: 1 });
 export const automationRecordSchema = Type.Object(
   {
@@ -94,6 +96,14 @@ export function codexAutomationDefinition(
     rrule: codexAutomationSchedule(job.schedule, previousRrule, now),
     status: job.enabled ? ('ACTIVE' as const) : ('PAUSED' as const),
   };
+}
+
+export function codexPromptMatches(job: ResolvedAutomation, scope: string, prompt: string) {
+  if (job.payload.kind !== 'prompt') return false;
+  const suffix = '\n\n' + codexAutomationMarker(scope, job.id);
+  if (prompt === job.payload.prompt + suffix) return true;
+  const previous = previousCardPrompt(job, 'codex');
+  return previous !== undefined && prompt === previous + suffix;
 }
 
 export function savedMatches(
@@ -256,6 +266,12 @@ export default async function planCodexAutomations(options: {
       if (!record && actual) continue;
       const common = {
         ...definition,
+        ...(record &&
+          actual &&
+          savedMatches(actual, record.definition, workspace) &&
+          codexPromptMatches(job, scope, record.definition.prompt) && {
+            prompt: record.definition.prompt,
+          }),
         notificationPolicy: actual?.definition.notificationPolicy ?? null,
       };
       let expected: NativeAutomation;

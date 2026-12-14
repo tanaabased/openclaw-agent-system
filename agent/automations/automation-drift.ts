@@ -3,6 +3,7 @@ import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 import type { NativeAutomation } from './automation-gateway.ts';
 import {
   effectiveAutomation,
+  automationHashMatches,
   nativeAutomationHash,
   projectAutomation,
   retainedOneShot,
@@ -117,7 +118,7 @@ export function automationReconciliationState(
 
   if (
     record.removed ||
-    record.hash !== effective.hash ||
+    !automationHashMatches(job, desiredContext, record.hash, effective.hash) ||
     observedHash !== nativeAutomationHash(desired)
   )
     return 'drift';

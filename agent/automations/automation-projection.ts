@@ -1,3 +1,4 @@
+import { previousCardPrompt } from './intake-card-copy.ts';
 import scheduleCondition from './automation-schedule-condition.ts';
 import { automationReportTimeoutMs } from './automation-report-timeout.ts';
 import { commandTerminationGraceMs } from '../../api/cli-budget.ts';
@@ -57,6 +58,21 @@ export function effectiveAutomation(job: ResolvedAutomation, context: Automation
       ...(job.internalOpenClaw ? { internal: job.internalOpenClaw } : {}),
     }),
   };
+}
+
+/** Rebuild the entire prior declaration rather than trusting stored prompt text. */
+export function automationHashMatches(
+  job: ResolvedAutomation,
+  context: AutomationProjectionContext,
+  hash: string,
+  current = effectiveAutomation(job, context).hash,
+) {
+  if (hash === current) return true;
+  const prompt = previousCardPrompt(job, 'openclaw');
+  return (
+    prompt !== undefined &&
+    effectiveAutomation({ ...job, payload: { kind: 'prompt', prompt } }, context).hash === hash
+  );
 }
 
 /** keep the quote on its own line even after the host trims and prefixes the request. */
