@@ -5,14 +5,8 @@ import createCodexPluginLifecycleContribution, {
   type CodexPluginLifecycleDependencies,
 } from '../agent/lifecycle/codex-plugin-lifecycle.ts';
 import AgentSystemLifecycleRegistry from '../core/lifecycle-registry.ts';
-import codexPluginRequirement from '../core/codex-plugin-metadata.ts';
-import metadata from '../package.json' with { type: 'json' };
 
-const requirement = {
-  spec: '@openclaw/codex@2026.9.8',
-  version: '2026.9.8',
-  minimumHostVersion: '2026.9.8',
-};
+const minimumHostVersion = '2026.9.8';
 const context = {
   manifest: { schemaVersion: 1 as const, agent: { id: 'first', runtime: 'codex' as const } },
   workspaceDir: '/workspace/first',
@@ -21,15 +15,14 @@ const context = {
 
 function fixture(
   initial: 'missing' | 'enabled' | 'disabled' = 'enabled',
-  selectedRequirement = requirement,
+  hostVersion = minimumHostVersion,
 ) {
-  const requirement = selectedRequirement;
   const calls: string[][] = [];
   let state = initial;
   let lockCalls = 0;
   const record = {
     id: 'codex',
-    version: requirement.version,
+    version: hostVersion,
     origin: 'global',
     rootDir: '/profile/extensions/codex',
     enabled: initial === 'enabled',
@@ -37,12 +30,12 @@ function fixture(
   };
   const report = {
     plugin: record,
-    install: { source: 'npm', version: requirement.version },
+    install: { source: 'npm', version: hostVersion },
     compatibility: [] as { severity: string; code: string }[],
   };
   const metadata = {
     name: '@openclaw/codex',
-    version: requirement.version,
+    version: hostVersion,
     openclaw: {
       compat: { pluginApi: '>=2026.9.8' },
       install: { minHostVersion: '>=2026.5.1-beta.1' },
@@ -50,8 +43,8 @@ function fixture(
   };
   const dependencies: CodexPluginLifecycleDependencies = {
     readConfig: () => ({}),
-    async readRequirement() {
-      return requirement;
+    async readMinimumHostVersion() {
+      return minimumHostVersion;
     },
     async readPluginPackage(root) {
       assert.equal(root, record.rootDir);
@@ -66,7 +59,7 @@ function fixture(
       if (args[0] === '--version')
         return {
           code: 0,
-          stdout: `OpenClaw ${requirement.minimumHostVersion} (release)`,
+          stdout: `OpenClaw ${hostVersion} (release)`,
           stderr: '',
         };
       if (args[1] === 'list')
@@ -101,83 +94,28 @@ function fixture(
 }
 
 describe('agent/codex-plugin-lifecycle', () => {
-  it('should select the release pin for the running host when installing a missing prerequisite', async () => {
-    for (const host of ['2026.11.12', '2026.12.1', '2026.12.8', '2026.12.9', '2026.12.10']) {
-      const selected = codexPluginRequirement(metadata, host)!;
-      const f = fixture('missing', selected);
-      const run = f.dependencies.runOpenClawCommand;
-      f.dependencies.runOpenClawCommand = async (args, cwd, signal) =>
-        args[0] === '--version' ? { code: 0, stdout: host, stderr: '' } : run(args, cwd, signal);
-      f.dependencies.readRequirement = async (version) => codexPluginRequirement(metadata, version);
-      await f.contribution().reconcile!(context);
-      assert.ok(f.mutations().some((args) => args.includes('npm:@openclaw/codex@' + host)));
-    }
-  });
-
-  it('should reuse the matching hosted codex package after the host updates both versions', async () => {
-    const host = '2026.12.10';
-    const f = fixture('enabled', {
-      spec: '@openclaw/codex@2026.12.10',
-      version: host,
-      minimumHostVersion: host,
-    });
-    f.dependencies.readRequirement = async (version) => codexPluginRequirement(metadata, version);
-    f.metadata.openclaw.compat.pluginApi = '>=2026.12.10';
-
+  it('should install and reuse the plugin matching a future host without a release pin', async () => {
+    const f = fixture('missing', '2099.4.3');
     const contribution = f.contribution();
+    await contribution.reconcile!(context);
     assert.equal((await contribution.inspect!(context))[0]?.code, 'codex-plugin-ready');
     assert.equal(
       (await contribution.reconcile!(context)).outcomes[0]?.code,
       'codex-plugin-unchanged',
     );
-    assert.deepEqual(f.mutations(), []);
+    assert.deepEqual(f.mutations(), [
+      ['plugins', 'install', 'npm:@openclaw/codex@2099.4.3', '--pin', '--accept-capabilities'],
+    ]);
   });
 
-  for (const olderVersion of ['2026.10.6', '2026.10.8', '2026.11.4']) {
-    it(`should require explicit reconciliation of a ${olderVersion} plugin for the release-owned matched pair`, async () => {
-      const selected = codexPluginRequirement(metadata)!;
-      const f = fixture('enabled', selected);
-      f.metadata.openclaw.compat.pluginApi = metadata.openclaw.compat.pluginApi;
-      f.record.version = olderVersion;
-      f.report.install.version = olderVersion;
-      f.metadata.version = olderVersion;
-
-      const finding = (await f.contribution().inspect!(context))[0]!;
-      assert.equal(finding.code, 'codex-plugin-conflict');
-      assert.ok(finding.message.includes(olderVersion));
-      assert.ok(finding.message.includes(selected.spec));
-      assert.ok(finding.remediation?.includes(selected.spec));
-      await assert.rejects(f.contribution().reconcile!(context), { code: 'codex-plugin-conflict' });
-      assert.equal(f.locks(), 0);
-      assert.deepEqual(f.mutations(), []);
-
-      f.record.version = selected.version;
-      f.report.install.version = selected.version;
-      f.metadata.version = selected.version;
-      assert.equal((await f.contribution().inspect!(context))[0]?.code, 'codex-plugin-ready');
-      assert.equal(
-        (await f.contribution().reconcile!(context)).outcomes[0]?.code,
-        'codex-plugin-unchanged',
-      );
-      assert.deepEqual(f.mutations(), []);
+  it('should stop before discovery when the minimum gateway version is invalid', async () => {
+    const f = fixture('missing');
+    f.dependencies.readMinimumHostVersion = async () => 'latest';
+    await assert.rejects(f.contribution().reconcile!(context), {
+      code: 'codex-plugin-declaration-invalid',
     });
-
-    it(`should reject a ${olderVersion} host before inspecting or installing the release-owned prerequisite`, async () => {
-      const f = fixture('missing', codexPluginRequirement(metadata)!);
-      f.dependencies.runOpenClawCommand = async (args) => {
-        f.calls.push(args);
-        return { code: 0, stdout: `OpenClaw ${olderVersion} (release)`, stderr: '' };
-      };
-      const finding = (await f.contribution().inspect!(context))[0]!;
-      assert.equal(finding.code, 'codex-plugin-host-incompatible');
-      assert.ok(finding.remediation?.includes(`>=${metadata.openclaw.compat.minGatewayVersion}`));
-      await assert.rejects(f.contribution().reconcile!(context), {
-        code: 'codex-plugin-host-incompatible',
-      });
-      assert.deepEqual(f.calls, [['--version'], ['--version']]);
-      assert.equal(f.locks(), 0);
-    });
-  }
+    assert.deepEqual(f.calls, [['--version']]);
+  });
 
   it('should reject parseable incomplete plugin discovery before reconciliation', async () => {
     for (const metadata of [
@@ -380,7 +318,8 @@ describe('agent/codex-plugin-lifecycle', () => {
       const finding = (await f.contribution().inspect!(context))[0]!;
       assert.equal(finding.code, 'codex-plugin-conflict');
       assert.ok(finding.message.includes(version));
-      assert.ok(finding.message.includes(requirement.spec));
+      assert.ok(finding.message.includes('@openclaw/codex@2026.9.8'));
+      assert.ok(finding.remediation?.includes('@openclaw/codex@2026.9.8'));
       await assert.rejects(f.contribution().reconcile!(context), { code: 'codex-plugin-conflict' });
       assert.deepEqual(f.mutations(), []);
     }
@@ -443,6 +382,21 @@ describe('agent/codex-plugin-lifecycle', () => {
     assert.deepEqual(f.mutations(), []);
   });
 
+  it('should identify an unavailable matching release without installing a fallback', async () => {
+    const f = fixture('missing', '2099.4.3');
+    const run = f.dependencies.runOpenClawCommand;
+    f.dependencies.runOpenClawCommand = async (args, cwd, signal) => {
+      if (args[1] !== 'install') return run(args, cwd, signal);
+      f.calls.push(args);
+      return { code: 1, stdout: '', stderr: 'npm error code ETARGET' };
+    };
+    await assert.rejects(
+      f.contribution().reconcile!(context),
+      /@openclaw\/codex@2099\.4\.3.*version-unavailable/,
+    );
+    assert.equal(f.mutations().length, 1);
+  });
+
   it('should retain bounded sanitized installer failure evidence without leaking upstream prose', async () => {
     const f = fixture('missing');
     const previous = f.dependencies.runOpenClawCommand;
@@ -474,7 +428,7 @@ describe('agent/codex-plugin-lifecycle', () => {
   });
 
   it('should exclude the openclaw prerequisite from standalone codex', async () => {
-    const f = fixture('missing', codexPluginRequirement(metadata)!);
+    const f = fixture('missing');
     const standalone = { ...context, runtime: 'codex' as const };
     assert.deepEqual(await f.contribution().inspect!(standalone), []);
     assert.deepEqual(await f.contribution().reconcile!(standalone), { outcomes: [] });
@@ -555,32 +509,5 @@ describe('agent/codex-plugin-lifecycle', () => {
     calls.length = 0;
     await registry.reconcile(configured, { skipSetup: true });
     assert.deepEqual(calls, ['codex-plugin', 'models', 'path', 'agent']);
-  });
-
-  it('should require a release-owned exact codex spec and reject tags, ranges, and other packages', () => {
-    for (const spec of [
-      '@openclaw/codex@latest',
-      '@openclaw/codex@^2026.9.7',
-      '@other/codex@2026.9.7',
-      '@openclaw/codex@v2026.9.7',
-    ])
-      assert.equal(
-        codexPluginRequirement({
-          openclaw: {
-            agentSystem: { codexPlugin: spec },
-            compat: { minGatewayVersion: '2026.9.7' },
-          },
-        }),
-        undefined,
-      );
-    assert.deepEqual(
-      codexPluginRequirement({
-        openclaw: {
-          agentSystem: { codexPlugin: requirement.spec },
-          compat: { minGatewayVersion: requirement.minimumHostVersion },
-        },
-      }),
-      requirement,
-    );
   });
 });

@@ -306,7 +306,8 @@ uses the [shared skills](#skills) through its native host interfaces.
 
 | Agent System release | Minimum OpenClaw | Development target |
 | -------------------- | ---------------- | ------------------ |
-| 0.10.0 (upcoming)    | 2026.11.12       | 2026.12.10         |
+| 0.11.0 (upcoming)    | 2026.11.12       | 2026.12.10         |
+| 0.10.0               | 2026.11.6        | 2026.11.6          |
 | 0.9.0–0.9.2          | 2026.10.6        | 2026.10.6          |
 | 0.8.0                | 2026.9.5         | 2026.9.6           |
 | 0.7.0                | 2026.9.5         | 2026.9.6           |
@@ -314,17 +315,8 @@ uses the [shared skills](#skills) through its native host interfaces.
 | 0.5.3                | 2026.7.1         | 2026.7.2           |
 
 The upcoming release supports macOS and Linux with Node.js `>=24.22.1 <25 || >=26.12.1`.
-The development target is the OpenClaw version tested for that release. For the
-upcoming release, OpenClaw-hosted Codex requires the following shared plugin versions.
-
-| OpenClaw host               | Required `@openclaw/codex` |
-| --------------------------- | -------------------------- |
-| 2026.12.10 or later         | 2026.12.10                 |
-| 2026.12.9                   | 2026.12.9                  |
-| 2026.12.8                   | 2026.12.8                  |
-| 2026.12.1 through 2026.12.7 | 2026.12.1                  |
-| Earlier supported hosts     | 2026.11.12                 |
-
+The development target is the OpenClaw version tested for that release. For OpenClaw-hosted
+Codex, Install uses the `@openclaw/codex` version that matches the running OpenClaw host.
 The tested harnesses are OpenClaw native and OpenClaw-hosted Codex. See
 [Upgrading](./UPGRADING.md) for the order of host and plugin updates.
 

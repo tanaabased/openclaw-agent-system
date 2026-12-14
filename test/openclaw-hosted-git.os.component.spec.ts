@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -27,16 +27,30 @@ describe('openclaw hosted git startup compatibility', () => {
         }).trim();
 
       assert.equal(resolveGit(), gatewayGit);
-      await preserveHostedGitPrecedence('2026.11.13', () => root);
-      assert.equal(resolveGit(), gatewayGit);
+      await preserveHostedGitPrecedence(() => root);
+      assert.equal(resolveGit(), managedGit);
+      assert.equal(await readFile(gatewayGit, 'utf8'), wrapper);
+      assert.equal((await stat(gatewayGit)).mode & 0o777, 0o640);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
-      for (const version of ['2026.11.12', '2026.12.8', '2026.12.9', '2026.12.10']) {
-        await chmod(gatewayGit, 0o751);
-        await preserveHostedGitPrecedence(version, () => root);
-        assert.equal(resolveGit(), managedGit);
-        assert.equal(await readFile(gatewayGit, 'utf8'), wrapper);
-        assert.equal((await stat(gatewayGit)).mode & 0o777, 0o640);
-      }
+  it('should leave unrelated executables and hard links untouched', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'hosted-git-'));
+    try {
+      const path = join(root, 'tmp', 'agent-git', 'git');
+      await preserveHostedGitPrecedence(() => root);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, '#!/bin/sh\nexit 0\n');
+      await chmod(path, 0o755);
+      await preserveHostedGitPrecedence(() => root);
+      assert.equal((await stat(path)).mode & 0o777, 0o755);
+
+      await writeFile(path, '#!/bin/sh\ngit=/usr/bin/git\n');
+      await link(path, join(root, 'other'));
+      await preserveHostedGitPrecedence(() => root);
+      assert.equal((await stat(path)).mode & 0o777, 0o755);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

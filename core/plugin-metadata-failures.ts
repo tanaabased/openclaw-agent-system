@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { agentSystemPluginIdentity } from './plugin-identity.ts';
-import codexPluginRequirement from './codex-plugin-metadata.ts';
 import { githubChannelMetadata, githubChannelSchema } from '../channels/github/channel-schema.ts';
 
 export interface PackageMetadata {
@@ -18,7 +17,6 @@ export interface PackageMetadata {
   files?: string[];
   name?: string;
   openclaw?: {
-    agentSystem?: { codexPlugin?: string };
     channel?: Record<string, unknown>;
     build?: {
       openclawVersion?: string;
@@ -78,7 +76,6 @@ export interface PluginManifest {
 }
 
 export type PluginMetadataFailureCode =
-  | 'codex-prerequisite-pin'
   | 'codex-prerequisite-ownership'
   | 'package-name'
   | 'supported-os'
@@ -193,11 +190,6 @@ export default function pluginMetadataFailures(
     ? `>=${minimumGatewayVersion}`
     : undefined;
 
-  check(
-    codexPluginRequirement(packageMetadata) !== undefined,
-    'codex-prerequisite-pin',
-    'Agent System must declare exact @openclaw/codex pins for the supported hosts',
-  );
   check(
     packageMetadata.dependencies?.['@openclaw/codex'] === undefined &&
       packageMetadata.optionalDependencies?.['@openclaw/codex'] === undefined,

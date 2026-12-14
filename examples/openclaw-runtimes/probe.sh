@@ -12,9 +12,6 @@ case "$runtime" in
     peer=openclaw
     : "${CODEX_HOME:?hosted Codex exec did not receive CODEX_HOME}"
     : "${CODEX_THREAD_ID:?hosted Codex exec did not receive CODEX_THREAD_ID}"
-    stage=record-hosted-codex-version
-    rollout=$(find "$CODEX_HOME/sessions" -name "rollout-*-$CODEX_THREAD_ID.jsonl" -type f)
-    head -n 1 "$rollout" | jq -er --arg thread "$CODEX_THREAD_ID" 'select(.type == "session_meta" and .payload.id == $thread) | .payload.cli_version' > "$root/$runtime/cli-version.txt"
     ;;
   openclaw)
     expected='Runtime OpenClaw <runtime-openclaw@example.invalid>'
