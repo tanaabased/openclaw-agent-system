@@ -1,3 +1,4 @@
+import { recurringSchedule } from './workflow-policy.ts';
 import duration from '../../manifest/duration.ts';
 import timeOfDay from '../../manifest/time-of-day.ts';
 import normalize, { type AutomationSchedule } from '../../manifest/automation-schedule.ts';
@@ -9,6 +10,7 @@ export interface PickupTimingInput {
   window?: string;
   duration?: string;
   end?: string;
+  schedule?: unknown;
   scans?: number;
 }
 
@@ -26,18 +28,40 @@ export default function pickupTiming(value: PickupTimingInput): {
     windows.push(((timeOfDay(value.end) - start + 1440) % 1440 || 1440) * 60);
   if (windows.some((v) => v !== windows[0])) throw new Error('issue-pickup-timing-conflict');
   const seconds = windows[0] ?? 7200;
-  const scans = value.scans ?? 8;
+  const windowMinutes = seconds / 60;
+  const explicit = value.schedule === undefined ? undefined : recurringSchedule(value.schedule);
+  const opening = `${start % 60} ${Math.floor(start / 60)} * * *`;
+  if (seconds > maximumPickupWindowMs / 1000) throw new Error('issue-pickup-schedule-precision');
+  if (explicit?.kind === 'cron') {
+    const { hours, minutes } = explicit.fields;
+    if (
+      !hours.some((hour) =>
+        minutes.some((minute) => (hour * 60 + minute - start + 1440) % 1440 < windowMinutes),
+      )
+    )
+      throw new Error('issue-pickup-schedule-unsupported');
+    return {
+      schedule: normalize({ cron: opening, timezone: explicit.timezone }),
+      windowMinutes,
+      scanSchedule: explicit,
+    };
+  }
+  // Restart the interval at each opening, without distributing leftover minutes.
+  const step = explicit?.kind === 'every' ? explicit.seconds / 60 : undefined;
+  if (step !== undefined && !Number.isInteger(step))
+    throw new Error('issue-pickup-schedule-precision');
+  const scans = step === undefined ? (value.scans ?? 8) : Math.ceil(windowMinutes / step);
   if (
-    seconds > maximumPickupWindowMs / 1000 ||
     !Number.isInteger(scans) ||
     scans < 1 ||
-    (scans > 1 && scans > seconds / 60)
+    (step === undefined && scans > 1 && scans > windowMinutes)
   )
     throw new Error('issue-pickup-schedule-precision');
-  const windowMinutes = seconds / 60;
   const times = Array.from(
     { length: scans },
-    (_, index) => (start + Math.floor((index * windowMinutes) / scans)) % 1440,
+    (_, index) =>
+      (start + (step === undefined ? Math.floor((index * windowMinutes) / scans) : index * step)) %
+      1440,
   ).sort((a, b) => a - b);
   const minutes = [...new Set(times.map((t) => t % 60))].sort((a, b) => a - b);
   const hours = [...new Set(times.map((t) => Math.floor(t / 60)))].sort((a, b) => a - b);
@@ -45,7 +69,7 @@ export default function pickupTiming(value: PickupTimingInput): {
   if (scanSchedule.kind !== 'cron') throw new Error('issue-pickup-schedule-unsupported');
   scanSchedule.times = times;
   return {
-    schedule: normalize(`${start % 60} ${Math.floor(start / 60)} * * *`),
+    schedule: normalize(opening),
     windowMinutes,
     scanSchedule,
   };

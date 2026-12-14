@@ -6,7 +6,7 @@ Verify that its ID, routing, channel readiness, and dispatch enrollment are pres
 ## What Belongs Here
 
 - Native scheduler enable/disable controls for the installed notification job.
-- Independent saved intervals for the assignment and review jobs.
+- Independent saved schedules for the assignment and review jobs.
 - A real due-time condition completing quietly without starting the prompt payload.
 - Manifest pause/resume through Install without another dispatch enrollment.
 - Unchanged job identities and routing, with the channel remaining enabled while scheduling is paused.
@@ -54,7 +54,7 @@ openclaw agent-system automations list --json > "$TMPDIR/intake-before-pause.jso
 native=$(jq -er '.jobs[] | select(.id == "github-issue-assignment") | .nativeId' "$TMPDIR/intake-before-pause.json")
 review_native=$(jq -er '.jobs[] | select(.id == "github-review-request") | .nativeId' "$TMPDIR/intake-before-pause.json")
 openclaw cron get "$native" --json | jq -e '.schedule.everyMs == 86400000'
-openclaw cron get "$review_native" --json | jq -e '.schedule.everyMs == 3600000'
+openclaw cron get "$review_native" --json | jq -e '.schedule.kind == "cron" and .schedule.tz == "UTC" and (.schedule.expr | startswith("0 9,12 "))'
 openclaw cron edit "$native" --disable --json | jq -e '.enabled == false'
 openclaw cron edit "$native" --enable --json | jq -e '.enabled == true'
 cp agent.yaml "$TMPDIR/intake-active-agent.yaml"
@@ -72,7 +72,7 @@ openclaw agent-system automations list --json | jq -S '[.jobs[] | {id, nativeId,
 ```bash
 # should complete a scheduled condition quietly without forcing its payload
 cd "$GITHUB_WORKSPACE/examples/openclaw-notifications-scheduling/tanaabot"
-sed 's/  issue-assignment:/  issue-assignment:\n    interval-minutes: 1/' "$TMPDIR/intake-active-agent.yaml" > agent.yaml
+sed 's/  issue-assignment:/  issue-assignment:\n    schedule: every 1 minute/' "$TMPDIR/intake-active-agent.yaml" > agent.yaml
 openclaw agent-system install --yes --json | jq -e 'all(.outcomes[]; .code != "session-dispatch-enrolled")'
 openclaw agent-system automations list --json > "$TMPDIR/scheduled-condition-job.json"
 native=$(jq -er '.jobs[] | select(.id == "github-issue-assignment") | .nativeId' "$TMPDIR/scheduled-condition-job.json")

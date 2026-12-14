@@ -828,7 +828,7 @@ describe('issue pickup selection through native journals', () => {
       });
       await f.configure((source) => {
         source.github['issue-pickup'].projects[0]!.filters = {
-          labels: ['priority:*', 'unknown required', '!block*'],
+          labels: { all: ['priority:*', 'unknown required'], none: ['block*'] },
         };
       });
       const empty = await f.pickup();
@@ -839,7 +839,7 @@ describe('issue pickup selection through native journals', () => {
       f.tick.id = 'edited-filters';
       await f.configure((source) => {
         source.github['issue-pickup'].projects[0]!.filters = {
-          labels: ['!unknown*', '!BLOCK*'],
+          labels: ['unknown', 'priority:*', '!BLOCK*'],
         };
       });
       const options = await f.pickup();
@@ -873,7 +873,7 @@ describe('issue pickup selection through native journals', () => {
         const f = await fixture(runtime);
         await f.configure((source) => {
           source.github['issue-pickup'].projects[0]!.filters = {
-            labels: ['priority:*', '!block*'],
+            labels: { any: ['priority:*', 'ready'], none: ['block*'] },
           };
         });
         const selection = await f.select();

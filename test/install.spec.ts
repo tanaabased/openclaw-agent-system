@@ -610,7 +610,13 @@ describe('cli/install', () => {
       const rows = text.split('\n').filter((row) => /^(agent|path|git|github)\s/.test(row));
       assert.deepEqual(
         rows.map((row) => row.trim().split(/\s/).filter(Boolean).slice(0, 2)),
-        outcomes.map(({ component, status }) => [component, status]),
+        [
+          ['agent', 'unchanged'],
+          ['path', 'updated'],
+          ['path', 'removed'],
+          ['git', 'created'],
+          ['github', 'unchanged'],
+        ],
       );
       const json = createHarness({
         install,
@@ -628,39 +634,56 @@ describe('cli/install', () => {
     }
   });
 
-  it('should expose deferred automation sync in both output modes without failing install', async () => {
-    const deferred = {
-      component: 'automations',
-      code: 'automation-sync-deferred',
-      message:
-        'Automation synchronization is deferred; scheduler state was not verified or changed.',
-    };
+  it('should distinguish deferred work from a failed or complete installation', async () => {
     for (const json of [false, true]) {
+      const styles = createCliStyles({ FORCE_COLOR: '3' });
       const harness = createHarness({
         json,
+        styles,
         install: {
           agentId: 'tanaabot',
           workspaceDir: '/workspace',
-          outcomes: [{ ...deferred, status: 'skipped' }],
-          warnings: [deferred],
+          outcomes: [
+            { component: 'agent', code: 'add-agent', status: 'created', message: 'agent' },
+            {
+              component: 'session-dispatch',
+              code: 'session-dispatch-enrollment-deferred',
+              status: 'deferred',
+              message: 'enrollment; device abcdef123456',
+            },
+            {
+              component: 'automations',
+              code: 'automation-sync-deferred',
+              status: 'deferred',
+              message: 'scheduler synchronization',
+            },
+          ],
+          warnings: [],
         },
       });
       await harness.run();
-      assert.deepEqual(harness.exitCodes, []);
-      assert.match(harness.diagnostics.join(''), /deferred/u);
+      assert.deepEqual(harness.exitCodes, [2]);
+      const output = harness.output.join('');
       if (json) {
-        const result = JSON.parse(harness.output.join(''));
-        assert.equal(result.outcomes[0].status, 'skipped');
-        assert.equal(result.warnings[0].code, 'automation-sync-deferred');
+        const result = JSON.parse(output);
+        assert.equal(result.status, 'partial');
+        assert.deepEqual(
+          result.outcomes.map((item: { status: string }) => item.status),
+          ['created', 'deferred', 'deferred'],
+        );
         assert.equal(result.blocked, undefined);
+        assert.equal(harness.diagnostics.join(''), '');
       } else {
-        assert.match(harness.output.join(''), /skipped/u);
+        for (const label of ['partial', '2 deferred', 'deferred'])
+          assert.ok(output.includes(styles.notice(label)));
+        assert.match(output, /\*\*\*3456/u);
+        assert.doesNotMatch(output, /abcdef/u);
+        assert.equal(harness.diagnostics.join('').match(/gateway unreachable/gu)?.length, 1);
         assert.ok(
-          harness.events.join('').indexOf('workspace  /workspace') <
+          harness.events.join('').indexOf('workspace') <
             harness.events.join('').indexOf('messages'),
         );
       }
-      assert.ok(!harness.output.join('').includes('automation-synchronized'));
     }
   });
 
@@ -886,8 +909,7 @@ describe('cli/install', () => {
     const rows = output.join('').trim().split('\n');
     assert.deepEqual(
       rows
-        .filter(Boolean)
-        .slice(0, 7)
+        .filter((row) => /^(agent|path|github)\s+(created|updated)\s/u.test(row))
         .map((row) => row.trim().split(/\s+/).slice(0, 2)),
       [
         ['agent', 'created'],
@@ -932,6 +954,37 @@ describe('cli/install', () => {
     assert.match(diagnostics.join(''), /⚠ warning\n {2}path: The existing/u);
   });
 
+  it('should show database names without markdown or repeated status on install', async () => {
+    const { run, output } = createHarness({
+      install: {
+        agentId: 'data',
+        workspaceDir: '/workspace',
+        warnings: [],
+        outcomes: [
+          {
+            component: 'agent-system-storage',
+            code: 'agent-system-storage-ready',
+            status: 'unchanged',
+            message: '`Shared.db` is ready',
+          },
+          {
+            component: 'agent-storage',
+            code: 'agent-storage-ready',
+            status: 'updated',
+            message: '`Agent.db` updated',
+          },
+        ],
+      },
+    });
+    await run();
+    const text = output.join('');
+    assert.match(text, /1 updated.*1 unchanged/u);
+    assert.match(
+      text,
+      /agent-storage +updated +database: Agent\.db\nagent-system-storage +unchanged +database: Shared\.db\n/u,
+    );
+  });
+
   it('should report explicit unchanged outcomes for every component', async () => {
     const { output, run } = createHarness({
       install: {
@@ -966,8 +1019,7 @@ describe('cli/install', () => {
     const rows = output.join('').trim().split('\n');
     assert.deepEqual(
       rows
-        .filter(Boolean)
-        .slice(0, 3)
+        .filter((row) => /^(agent|path|github)\s+unchanged\s/u.test(row))
         .map((row) => row.trim().split(/\s+/).slice(0, 2)),
       [
         ['agent', 'unchanged'],
@@ -978,7 +1030,7 @@ describe('cli/install', () => {
     assert.deepEqual(rows.slice(-2), ['', 'workspace  /workspace']);
   });
 
-  it('should retain operation order and keep warning codes in json diagnostics', async () => {
+  it('should group only the human report and keep operation order and warning codes in json', async () => {
     const installed: AgentInstallResult = {
       agentId: 'tanaabot',
       outcomes: structuredClone(installOutcomes),
@@ -1013,10 +1065,18 @@ describe('cli/install', () => {
           .filter((row) => /^(agent|path|git|github)\s/.test(row));
         assert.deepEqual(
           rows.map((row) => row.trim().split(/\s+/).slice(0, 2)),
-          installed.outcomes.map(({ component, status }) => [component, status]),
+          [
+            ['agent', 'unchanged'],
+            ['path', 'updated'],
+            ['path', 'removed'],
+            ['git', 'created'],
+            ['github', 'unchanged'],
+          ],
         );
         assert.ok(text.split('\n').some((row) => row.startsWith('  ')));
-        for (const { message } of installed.outcomes) {
+        assert.match(text, /registration\s+and\s+identity/u);
+        for (const { message, code } of installed.outcomes) {
+          if (code === 'agent-unchanged') continue;
           assert.ok(text.replace(/\s+/g, ' ').includes(message));
         }
         assert.match(

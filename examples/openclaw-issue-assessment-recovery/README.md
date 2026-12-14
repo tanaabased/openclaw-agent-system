@@ -21,6 +21,7 @@ public summary from its independent draft while keeping the same chat and checko
 ## Notes
 
 - Strict AIMock reuses the issue assessment protocol, including its returned schema and pure presentation request. GitHub, the Gateway, managed Git, native ownership, and summary receipts remain real; model judgment is not under test.
+- Gateway startup checks agent discovery. Before changing the thinking level, wait up to 90 seconds for the original chat key and session ID to appear together. Only an absent chat warrants another read; never repeat the patch or the refresh turn.
 - The first restart changes equivalent actor ordering, tunes thinking from medium to high, and refreshes hidden issue facts. The strict model remains unchanged; separate model-only and thinking-only permutations belong to component coverage. The second restart recovers the deliberately retained summary draft; these are distinct native conversation and reply-recovery assertions.
 - While the Gateway is stopped, the fixture adds a task with a malformed delivery title and an unrelated issue-key collision beside the healthy owner. The existing refresh turn must read context and save progress without altering either record or the pending push. The fixture removes only those synthetic records before later coordinator operations; this is test setup, not automatic product repair. No extra Gateway restart or model turn is added.
 - The refresh input includes 20,000 characters of inert padding. Native default history must mark it truncated; exact-message retrieval must recover it before the native assessment can advance.
@@ -123,20 +124,45 @@ openclaw agent-system tool gh -- api --method PATCH "repos/tanaabased/big-test-b
 openclaw-gateway stop --timeout 340
 node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs"; import {parse,stringify} from "yaml"; const path=process.env.GITHUB_WORKSPACE+"/examples/openclaw-issue-assessment-recovery/tanaabot/agent.yaml"; const value=parse(readFileSync(path,"utf8")); value.github["issue-assignment"].allowed.reverse(); writeFileSync(path,stringify(value));'
 node "$GITHUB_WORKSPACE/examples/openclaw-issue-assessment-recovery/damaged-journal.mjs" seed "$TMPDIR/notification-dispatch-before.json"
+step=gateway-start
+trap 'result=$?; if test "$result" -ne 0; then printf "assessment recovery failed: step=%s exit=%s\n" "$step" "$result" >&2; fi; exit "$result"' EXIT
 openclaw-gateway start
+step=read-saved-session
 conversation=$(jq -er .threadId "$TMPDIR/notification-dispatch-before.json")
 session_id=$(jq -er .sessionCreation.sessionId "$TMPDIR/notification-dispatch-before.json")
 receipt=$(jq -er .id "$TMPDIR/notification-dispatch-before.json")
-patch=$(openclaw-fixture-gateway sessions.patch --params "$(jq -nc --arg key "$conversation" '{key:$key,thinkingLevel:"high"}')" --json)
-if ! printf '%s\n' "$patch" | jq -e '.entry.thinkingLevel == "high"'; then
+step=sessions.list
+deadline=$((SECONDS + 90))
+while true; do
+  remaining=$((deadline - SECONDS))
+  if test "$remaining" -le 0; then
+    echo 'original issue session not visible within 90 seconds of gateway restart' >&2
+    exit 1
+  fi
+  sessions=$(timeout --kill-after=5 "$remaining" openclaw-fixture-gateway sessions.list --params '{"agentId":"assessment-recovery-tanaabot","includeDerivedTitles":false,"includeLastMessage":false,"limit":100}' --json)
+  state=$(printf '%s\n' "$sessions" | jq -er --arg key "$conversation" --arg id "$session_id" '
+    [.sessions[] | select(.key == $key)] as $matches |
+    if ($matches | length) == 0 and .hasMore != true then "missing"
+    elif ($matches | length) == 1 and $matches[0].sessionId == $id then "ready"
+    else error("incomplete session list or conflicting issue session identity") end')
+  if test "$state" = ready; then break; fi
+  sleep 1
+done
+step=sessions.patch
+patch=$(openclaw-fixture-gateway sessions.patch --params "$(jq -nc --arg key "$conversation" --arg id "$session_id" '{key:$key,expectedSessionId:$id,thinkingLevel:"high"}')" --json)
+if ! printf '%s\n' "$patch" | jq -e --arg id "$session_id" '.entry.sessionId == $id and .entry.thinkingLevel == "high"'; then
   printf '%s\n' "$patch" | jq -c --arg id "$session_id" '{step:"sessions.patch",ok,sameSession:(.entry.sessionId == $id),returned:.entry.thinkingLevel,effective:.resolved.thinkingLevel}' >&2
   openclaw-fixture-gateway sessions.list --params '{}' --json | jq -c --arg key "$conversation" --arg id "$session_id" '{step:"sessions.list",matches:[.sessions[] | select(.key == $key) | {sameSession:(.sessionId == $id),thinkingLevel}]}' >&2
   exit 1
 fi
+step=chat.history
 leaf=$(openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$conversation" '{sessionKey:$key,limit:1}')" --json | jq -er .sessionInfo.activeLeafEntryId)
 params="$(jq -nc --arg key "$conversation" --arg session "$session_id" --arg leaf "$leaf" --arg receipt "$receipt" '{sessionKey:$key,agentId:"assessment-recovery-tanaabot",sessionId:$session,message:("Refresh native assessment for managed issue " + $receipt + "; leave summary pending\n" + ("." * 20000)),queueMode:"followup",deliver:false,expectedLeafEntryId:$leaf,idempotencyKey:"notification-refresh-context"}')"
+step=chat.send
 node --input-type=module -e 'import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime"; const result = await callGatewayFromCli("chat.send", {json:true}, JSON.parse(process.argv[1]), {scopes:["operator.admin"],progress:false,sharedStateMode:"read-only"}); console.log(JSON.stringify(result));' "$params" | jq -e '.runId == "notification-refresh-context"'
+step=refresh-run
 node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "notification-refresh-context" 600000
+step=verify-refresh
 openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$conversation" '{sessionKey:$key}')" --json | jq -e 'any(.messages[]; .role == "user" and .__openclaw.idempotencyKey == "notification-refresh-context:user" and .__openclaw.truncated == true)'
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --arg conversation "$conversation" '[.[].records[] | select(.threadId == $conversation)] | if length == 1 then .[0] else error("one dispatch record required") end' > "$TMPDIR/notification-dispatch-before.json"
 jq -e --slurpfile before "$TMPDIR/notification-pre-refresh.json" '$before[0] as $before | .sessionCreation.sessionId == $before.sessionCreation.sessionId and .threadId == $before.threadId and .worktree == $before.worktree and .request == $before.request and .routing == $before.routing and .effective.status == "verified" and .effective == $before.effective and .request.thinkingLevel == "medium"' "$TMPDIR/notification-dispatch-before.json"

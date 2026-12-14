@@ -90,17 +90,48 @@ If the selected installation is offline, paused or full, work waits. Changing a 
 does not transfer a task already in progress. Use the original installation to
 [recover a stranded task](../../tools/dispatch/README.md#manual-issue-launch).
 
+### `schedule`
+
+| Type                                                         | Required | Default           |
+| ------------------------------------------------------------ | -------- | ----------------- |
+| Recurring [automation schedule](../../MANIFEST.md#schedules) | no       | `every 5 minutes` |
+
+Set `github.schedule` for issue assignments and review requests in both runtimes.
+Override it with `github.issue-assignment.schedule` or `github.review-request.schedule`.
+Pickup uses its own [window and schedule](#githubissue-pickup). Run Install after changing a schedule.
+
+Use an elapsed interval or a numeric five-field cron expression. One-shot schedules,
+`count` and `until` are not supported for these workflows. Use `paused` to suspend one.
+The same [runtime limits](../../MANIFEST.md#automations) apply as for custom automations.
+
+```yaml
+github:
+  username: receiver
+  routing: ['owner/*']
+  schedule: every 7 minutes
+  issue-assignment: {}
+  review-request:
+    schedule:
+      cron: '*/15 9-17 * * 1-5'
+      timezone: America/New_York
+  issue-pickup:
+    start: '03:00'
+    window: 2 hours
+    schedule: every 15 minutes
+    projects:
+      - repository: owner/repo
+```
+
 ### `interval-minutes`
 
 | Type                | Required | Default |
 | ------------------- | -------- | ------- |
 | integer, `1`–`1440` | no       | `5`     |
 
-Sets the default polling interval for issue assignments and review requests in standalone
-Codex and OpenClaw. Set `github.issue-assignment.interval-minutes` or
-`github.review-request.interval-minutes` to override that interval for either workflow.
-Both overrides accept integers from `1` to `1440`. Run Install after changing an interval
-to update the saved schedules.
+Prefer `schedule` for new configurations. The existing `interval-minutes` fields
+remain supported under `github`, `issue-assignment` and `review-request` (same range).
+Workflow settings take precedence over shared settings. At either level, `schedule`
+wins over `interval-minutes`.
 
 ### `max-concurrent-items`
 
@@ -163,6 +194,7 @@ Pickup uses the existing GitHub access and approved assignment and feedback auth
 | `start`                         | no       | Daily local start time; defaults to `"03:00"`. Accepts `"3 am"`, `"3 A.M."`, `"3:00am"` and 24-hour clocks.                                                                                                                                                                                                          |
 | `window`                        | no       | Duration, default `"2 hours"`; accepts seconds, minutes, hours, days, short units (`"2h"`) and compounds (`"1 hour 30 minutes"`). Maximum 24 hours. `duration` is an alias.                                                                                                                                          |
 | `end`                           | no       | Closing clock time instead of a duration. An earlier or equal time closes the following day. Supplied duration fields must agree.                                                                                                                                                                                    |
+| `schedule`                      | no       | Recurring [automation schedule](../../MANIFEST.md#schedules). Overrides `scans` with a warning if both are set. Never inherits `github.schedule`.                                                                                                                                                                    |
 | `scans`                         | no       | Defaults to `8`, evenly distributed from the start up to—but excluding—the closing time, rounded down to minute slots. Multiple scans need at least one minute each.                                                                                                                                                 |
 | `selection.guidance`            | no       | Inline text or `{file: relative/path.md}`, following [guidance rules](#workflow-customization). Selection guidance cannot override eligibility or authority.                                                                                                                                                         |
 | `thread`                        | no       | Persistent coordination chat: a name string or `{name, id}`, using the existing [automation thread convention](../../MANIFEST.md#automations). Defaults to `ISSUE PICKUP`. Run Install to reconcile a changed choice; missing conversations use the native automation recovery flow.                                 |
@@ -171,7 +203,7 @@ Pickup uses the existing GitHub access and approved assignment and feedback auth
 | `projects[].milestone.ids`      | no       | One milestone identifier or a nonempty list. Use `repo#number` relative to the selected owner, or `owner/repo#number`. A positive numeric identifier is also accepted for an exact repository. Every reference must remain inside the entry's scope.                                                                 |
 | `projects[].milestone.number`   | no       | Existing alternative for a positive repository-local number or nonempty list of distinct numbers; available for exact repository entries. At least `ids` or `number` is required when `milestone` is set. Both feed the same union.                                                                                  |
 | `projects[].milestone.policy`   | no       | `only` (default) restricts selection to the milestone union; `prefer` considers that union before fallback work in the same entry.                                                                                                                                                                                   |
-| `projects[].filters.labels`     | no       | Case-insensitive label patterns, such as `["bug*", "!blocked", "!needs-*"]`. Every positive pattern must match a label; any matching `!` exclusion wins. `*` matches zero or more characters; other metacharacters are literal. Negative-only lists allow other issues; omitted or empty means no label restriction. |
+| `projects[].filters.labels`     | no       | List of patterns or an object with optional `any`, `all`, and `none` lists. Shorthand matches any positive pattern; a matching `!` exclusion always wins. Negative-only lists allow other issues. Omitted or empty filters impose no label restriction. Patterns are case-insensitive; only `*` works as a wildcard. |
 | `projects[].filters.types`      | no       | List of native GitHub issue-type names, such as `["Bug", "Customer Request"]`. Any listed name matches case-insensitively, including organization-defined types. Omitted or empty means no type restriction. Type and label filters must both match; labels never imply a native type.                               |
 | `projects[].selection.guidance` | no       | Inline text or `{file: relative/path.md}`, using the same guidance rules. Applies only to repositories selected by that entry, after built-in and global selection guidance; cannot widen eligibility or limits.                                                                                                     |
 
@@ -206,6 +238,12 @@ preferred work in one entry does not outrank other entries. Failed preferred-wor
 reads prevent fallback for that entry. The scan card identifies the selected
 repository and preferred or fallback choice.
 
+A pickup interval starts at the window opening each day and repeats in whole-minute
+steps before closing. Cron uses the specified timezone for both scans and the daily
+window (otherwise local time). For example, `'0,30 3,4 * * 1-5'` checks four times
+on weekdays in the default window. At least one cron time must fall inside the window.
+An invocation outside it cannot claim work. Changing scan frequency does not reset limits.
+
 Install adds one `📥 ISSUE PICKUP` job alongside assignment intake. The default native
 schedule has eight daily starts: 03:00, 03:15, 03:30, 03:45, 04:00, 04:15, 04:30 and
 04:45 local time. Each scan can select and self-assign at most one actionable,
@@ -229,6 +267,26 @@ Explicit `effort` wins over inherited effort. These settings select the pickup
 coordinator, not the models that assess or implement individual issues. Existing
 [standalone Codex limitations](../../MANIFEST.md#automations) still apply.
 
+**Upgrade note:** Shorthand lists now match **any** positive pattern, not all.
+To keep the previous restriction for `labels: [frontend, ready, '!blocked']`,
+use `labels: { all: [frontend, ready], none: [blocked] }`. Otherwise an issue
+with just one of the two positive labels can qualify on the next scan.
+
+For example, this project filter accepts either frontend or design work, requires
+both ready and reviewed, and rejects blocked issues or anything labeled `needs-*`:
+
+```yaml
+filters:
+  labels:
+    any: [frontend, design]
+    all: [ready, reviewed]
+    none: [blocked, 'needs-*']
+```
+
+Every nonempty group must pass. The wildcard `*` matches zero or more characters.
+A leading `!` denotes an exclusion only in shorthand; use `none` for exclusions
+in grouped filters.
+
 Label and issue-type filters apply together in both runtimes. An issue needs a native
 GitHub type to match a type filter. If no issue qualifies, pickup skips the scan.
 The scan card shows read errors separately from empty results.
@@ -241,7 +299,7 @@ the schedule, chat, or model. Existing issue work stays with its original runtim
 
 Declares assignment intake and the workflow it starts. This object is optional;
 when present, even `{}` tells Install to set up the workflow. Add approved actors to
-`allowed` before assignments can start.
+`allowed` before assignments can start. Set [schedule](#schedule) to override the shared polling cadence.
 
 ### `allowed`
 
@@ -265,6 +323,20 @@ requires a currently approved author.
 Customize how the agent investigates an issue and produces its assessment or plan.
 All three modes use assessment. Guidance can set planning priorities; changing the
 skill does not change which mode may proceed to implementation.
+
+### `assignees`
+
+| Type                                         | Required | Default |
+| -------------------------------------------- | -------- | ------- |
+| [Identity list](#identity-lists), users only | no       | `[]`    |
+
+Set `assignees: ['@lead']` to assign the PR to `@lead` in addition to whoever
+assigned the issue to the agent. [Manual launches](../../tools/dispatch/README.md#manual-issue-launch)
+have no assignment actor, so only the configured users are added. Delivery counts
+each user once and supports up to ten distinct assignees, including the assignment actor.
+
+This list doesn't change issue assignments, request reviews or grant permission
+to assign work or direct the agent through feedback.
 
 ### `effort` and `model`
 
@@ -346,15 +418,13 @@ GitHub UI changes and CODEOWNERS requests do not grant that authority.
 
 <a id="pull-request-recipients"></a>
 
-Delivery assigns the original assignment actor to the PR and adds these reviewers
-without removing existing assignees or review requests. Completed reviews are not
-requested again. [Manual launch](../../tools/dispatch/README.md#manual-issue-launch) has no assignment
-actor and therefore no assigner-derived default assignee.
+Delivery adds [assignees](#assignees) and reviewers without removing existing
+assignees or review requests. Completed reviews are not requested again.
 
 ## `github.review-request`
 
 This object declares one independent review coordinator in each selected runtime.
-Install reconciles its chat and schedule using the shared interval and pause settings.
+Install reconciles the chat and applies the [schedule](#schedule) and pause settings.
 
 | Field      | Type                                              | Required | Default                                    | Description                                                  |
 | ---------- | ------------------------------------------------- | -------- | ------------------------------------------ | ------------------------------------------------------------ |
@@ -395,7 +465,7 @@ its native scheduled scan; it does not provide OpenClaw's pre-model condition gu
 
 ### Identity Lists
 
-Use a list of GitHub user identities for assignment actors and reviewers. Each
+Use a list of GitHub user identities for assignment actors, PR assignees and reviewers. Each
 entry can be a name, node ID, or pinned object:
 
 | Entry type | Format                    | Meaning                                                |
@@ -445,7 +515,7 @@ issue-assignment:
       node-id: U_kgDOExample
 ```
 
-Actors and reviewers must be users. Duplicate identities produce one effective
+Actors, assignees and reviewers must be users. Duplicate identities produce one effective
 grant or recipient. Bare names,
 numeric IDs, incomplete objects, and conflicting pins are rejected.
 

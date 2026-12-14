@@ -36,7 +36,7 @@ import issuePickupCapacity, {
   type PickupManagedRecord,
 } from './issue-pickup-capacity.ts';
 import discardSelection from './issue-pickup-discard-selection.ts';
-import issuePickupFilters from './issue-pickup-filters.ts';
+import issuePickupFilters, { hasIssuePickupFilters } from './issue-pickup-filters.ts';
 import issuePickupScope, {
   pickupCandidateScope,
   type PickupCandidateScope,
@@ -485,7 +485,7 @@ export default async function issuePickup<R extends ManagedRecord>(tx: {
       `${owner.login}/${name}`,
     )?.filters;
     const observation =
-      readContent || filters?.labels?.length || filters?.types?.length
+      readContent || hasIssuePickupFilters(filters)
         ? await client.projectCandidate(owner.login, name, number)
         : undefined;
     const item = observation ? observation.item : await client.getItem(owner.login, name, number);

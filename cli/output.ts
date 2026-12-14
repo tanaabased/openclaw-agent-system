@@ -10,7 +10,21 @@ export type CliOutput = Pick<OutputRuntimeEnv, 'writeStdout'> & {
   collectNotices?(notices: readonly CliNotice[]): void;
 };
 
+const sectionPalette = {
+  'system & agent': '#f58db6',
+  environment: '#bc9bff',
+  'tools & access': '#80b4ff',
+  storage: '#d8ad82',
+  notifications: '#65d2e4',
+  automations: '#ff9c66',
+};
+
+export type CliSection = keyof typeof sectionPalette;
+
 export interface CliStyles {
+  change(value: string): string;
+  healthy(value: string): string;
+  section(value: string): string;
   accent(value: string): string;
   action(value: string): string;
   bold(value: string): string;
@@ -59,6 +73,14 @@ export function createCliStyles(environment: NodeJS.ProcessEnv = process.env): C
 
   return {
     accent: (value) => color.brightPink(value),
+    change: (value) => color.bold(color.tp(value)),
+    healthy: (value) => color.green(value),
+    section: (value) =>
+      color.bold(
+        Object.hasOwn(sectionPalette, value)
+          ? color.hex(sectionPalette[value as CliSection])(value)
+          : value,
+      ),
     action: (value) => color.tp(value),
     bold: (value) => color.bold(value),
     error: (value) => color.bold(color.red(value)),
@@ -87,6 +109,7 @@ export interface CliTableRow {
 }
 
 interface CliRenderedTableRow {
+  section?: CliSection;
   cells: Array<{ value: string; style?: keyof CliStyles }>;
   value: string;
   quiet?: boolean;
@@ -94,7 +117,7 @@ interface CliRenderedTableRow {
 }
 
 /** share terminal-cell alignment and wrapping; padding separates rows, not wrapped lines. */
-function renderCliTable(
+export function renderCliTable(
   rows: readonly CliRenderedTableRow[],
   styles: CliStyles,
   { rowPadding = 0, terminalColumns = 80 }: CliTableOptions,
@@ -108,7 +131,7 @@ function renderCliTable(
   const prefixWidth = widths.reduce((sum, width) => sum + width + 2, 0);
   const stacked = columns - prefixWidth < 24;
   const indent = ' '.repeat(stacked ? Math.min(2, columns - 1) : prefixWidth);
-  return rows.flatMap(({ cells, value, quiet, valueStyle }, index) => {
+  return rows.flatMap(({ cells, value, quiet, valueStyle, section }, index) => {
     const header = cells
       .map(
         ({ value, style }, cellIndex) =>
@@ -118,7 +141,14 @@ function renderCliTable(
     const explanation = wrapAnsi(value, columns - indent.length, { hard: true })
       .split('\n')
       .map((line) => (valueStyle ? styles[valueStyle](line) : quiet ? styles.field(line) : line));
-    const padding = index ? Array<string>(rowPadding).fill('') : [];
+    const padding = index ? Array<string>(section ? 1 : rowPadding).fill('') : [];
+    if (section) {
+      const length = Math.min(80, columns) - stringWidth(section) - 2;
+      const rule = length > 0 ? '  ' + styles.field('─'.repeat(length)) : '';
+      padding.push(
+        ...wrapAnsi(styles.section(section) + rule, columns, { hard: true }).split('\n'),
+      );
+    }
     if (stacked) {
       const compactHeader = cells
         .map(({ value, style }) => (style ? styles[style](value) : value))
@@ -241,20 +271,6 @@ export function renderCliLifecycleTable(
     { rowPadding: 1, ...options, terminalColumns },
   );
   return ['', ...rows, ...(rows.length ? [''] : []), `workspace  ${styles.bold(workspaceDir)}`, ''];
-}
-
-export function writeCliLifecycleTable(
-  output: CliOutput,
-  lines: readonly CliLifecycleLine[],
-  workspaceDir: string,
-  styles?: CliStyles,
-  terminalColumns?: number,
-  options?: Pick<CliTableOptions, 'rowPadding'>,
-): void {
-  writeCliLines(
-    output,
-    renderCliLifecycleTable(lines, workspaceDir, styles, terminalColumns, options),
-  );
 }
 
 export interface CliNotice {

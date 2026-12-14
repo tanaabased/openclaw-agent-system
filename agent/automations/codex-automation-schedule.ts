@@ -74,13 +74,12 @@ function compile(schedule: AutomationSchedule): string {
     return `${rule};BYSETPOS=${positions.join(',')}`;
   }
 
-  if (f.months.length !== 12 || f.minutes.length !== 1 || (!f.dayWildcard && !f.weekdayWildcard)) {
+  if (f.months.length !== 12 || (!f.dayWildcard && !f.weekdayWildcard)) {
     throw new CodexAutomationError('automation-schedule-unsupported');
   }
   const dailyDays = f.days.length === 31 && f.weekdays.length === 7;
-  if (f.hours.length === 24 && dailyDays) return `FREQ=HOURLY;BYMINUTE=${f.minutes[0]}`;
-  if (f.hours.length !== 1) throw new CodexAutomationError('automation-schedule-unsupported');
-  const time = `BYHOUR=${f.hours[0]};BYMINUTE=${f.minutes[0]}`;
+  if (f.hours.length === 24 && dailyDays) return `FREQ=HOURLY;BYMINUTE=${f.minutes.join(',')}`;
+  const time = `BYHOUR=${f.hours.join(',')};BYMINUTE=${f.minutes.join(',')}`;
   if (dailyDays) return `FREQ=DAILY;${time}`;
   if (f.days.length === 31) {
     const days = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];

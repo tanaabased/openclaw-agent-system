@@ -1,5 +1,5 @@
 import { withDispatchTask } from '../dispatch/dispatch-task-scope.ts';
-import reviewContext from '../review/review-context.ts';
+import { codexReviewContext } from '../review/review-context.ts';
 import { omit } from 'lodash-es';
 import resolveGitProtocol from '../../../tools/git/protocol.ts';
 import {
@@ -281,7 +281,7 @@ export default async function readCodexTurnTask(
       return {
         currentTurn: owner.currentTurn,
         runtime: 'codex',
-        ...(await reviewContext({
+        ...(await codexReviewContext({
           record: { ...owner.record, worktree: owner.worktree },
           manifest: owner.manifest,
           workspace: owner.workspace,

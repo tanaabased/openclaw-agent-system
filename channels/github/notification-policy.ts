@@ -29,7 +29,7 @@ export function validateGitHubNotificationPolicy(
         message:
           policy.issuePickup.timingError === 'issue-pickup-timing-conflict'
             ? 'window, duration and end must describe the same pickup period.'
-            : 'Use a local start time, a positive window of at most 24 hours, and scans spaced at least one minute apart.',
+            : 'Use a daily start and a window of up to 24 hours. Choose spaced scans, a whole-minute interval or a recurring cron with a time inside the window. Omit count and until.',
         severity: 'error',
       });
     const repositories = new Set<string>();
@@ -78,13 +78,13 @@ export function validateGitHubNotificationPolicy(
     { path: 'issue-assignment/allowed', identities: policy.issueAssignment?.allowed ?? [] },
     { path: 'review-request/allowed', identities: policy.reviewRequest?.allowed ?? [] },
   ];
-  const reviewers =
+  const recipients =
     policy.issueAssignment?.pullRequest?.recipients?.flatMap((entry) =>
       'source' in entry ? [] : [entry],
     ) ?? [];
   try {
     githubIdentitySet(
-      [...lists.flatMap(({ identities }) => identities), ...reviewers].filter(
+      [...lists.flatMap(({ identities }) => identities), ...recipients].filter(
         (entry) => !entry.reference,
       ),
     );

@@ -23,7 +23,9 @@ github:
         selection:
           guidance: prefer bounded test coverage improvements
         filters:
-          labels: ['ready*', '!blocked', '!needs-*']
+          labels:
+            any: ['ready*']
+            none: [blocked, 'needs-*']
           types: ['Bug', 'Task']
         milestone:
           number: 10

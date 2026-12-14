@@ -76,7 +76,30 @@ resume it with the same PR target after checks settle; do not activate a schedul
    run, stay quiet: no review comments, code changes or reruns. Failed observations
    are unavailable evidence, not absent CI. Once checks finish, review failures as
    evidence even when they do not pass. Distinguish a demonstrated code defect from
-   infrastructure failure or a suspected flaky test. Request a targeted repair for a demonstrated defect. For a plausible transient failure, check the discussion and this chat before asking the author or operator for one rerun. Do not repeat that request or execute it yourself. Leave unexplained failures explicit.
+   infrastructure failure or a suspected flaky test. Request a targeted repair for
+   a demonstrated defect. For a plausible transient failure, check the discussion
+   and this chat before asking the author or operator for one rerun. Do not repeat
+   that request or execute it yourself. Leave unexplained failures explicit.
+
+   Treat cancelled checks as incomplete evidence, not defects:
+
+   - Check the current revision, latest workflow attempt and jobs. Ignore obsolete
+     attempts and follow any replacement instead. If a failing job cancelled its
+     siblings, diagnose that failure rather than requesting retries for each sibling.
+   - Inspect check annotations and workflow history for the cause. A generic
+     cancellation message or the identity of the person who started the run
+     does not establish who cancelled it. Report manual or unclear cancellations
+     without requesting a rerun.
+   - Only for a confirmed, recoverable automatic cancellation with no replacement,
+     check the PR discussion and this chat for a prior request. In the formal review
+     summary, mention the verified PR author and ask them to rerun the affected
+     test job. Link the job and identify the revision, run and attempt. Use
+     `COMMENT` if incomplete CI is the only concern.
+   - Ask once per cancelled attempt, not once per PR. A new automatically
+     cancelled attempt can warrant a new request after the same checks. If the
+     same infrastructure problem persists, flag the pattern to the operator
+     instead of continuing the retry cycle.
+
 3. Look for defects, regressions, missing useful coverage and unnecessary complexity
    within scope. Before rating severity, consider author rationale and constraints
    from the PR, linked requirements and discussion. Check whether they explain

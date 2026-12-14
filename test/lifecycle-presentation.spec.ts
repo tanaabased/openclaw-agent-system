@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
 
-import lifecyclePresentationLines, {
-  lifecycleTableLines,
-  orderDoctorFindings,
-} from '../core/lifecycle-presentation.ts';
+import lifecyclePresentationLines, { lifecycleTableLines } from '../core/lifecycle-presentation.ts';
 import { doctorFindings, installOutcomes } from './lifecycle-presentation-fixtures.ts';
 
 describe('core/lifecycle-presentation', () => {
@@ -25,8 +22,6 @@ describe('core/lifecycle-presentation', () => {
         value: skipped.message,
       },
     ]);
-    const ordered = orderDoctorFindings([skipped, ...doctorFindings]);
-    assert.ok(ordered.indexOf(skipped) > ordered.findIndex(({ status }) => status === 'drift'));
   });
 
   it('should assign attention and quiet roles without reordering lifecycle items', () => {
@@ -44,24 +39,6 @@ describe('core/lifecycle-presentation', () => {
       lines.filter(({ quiet }) => quiet).map(({ label }) => label),
       ['healthy', 'healthy', 'unchanged', 'unchanged'],
     );
-  });
-
-  it('should stably group a display copy while preserving the original findings', () => {
-    const original = structuredClone(doctorFindings);
-    const findings = Object.freeze(structuredClone(doctorFindings));
-    assert.deepEqual(
-      orderDoctorFindings(findings).map(({ code }) => code),
-      [
-        'git-blocked',
-        'github-blocked',
-        'security-warning',
-        'notifications-manual',
-        'path-drift',
-        'agent-ready',
-        'access-ready',
-      ],
-    );
-    assert.deepEqual(findings, original);
   });
 
   it('should map lifecycle statuses to semantic summary styles', () => {

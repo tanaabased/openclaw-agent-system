@@ -208,6 +208,7 @@ describe('cli/output', () => {
 
   it('should render error and warning summaries with semantic styles', () => {
     const markerStyles = {
+      ...plainStyles,
       accent: (value: string) => `<accent>${value}</accent>`,
       action: (value: string) => `<action>${value}</action>`,
       bold: (value: string) => `<bold>${value}</bold>`,

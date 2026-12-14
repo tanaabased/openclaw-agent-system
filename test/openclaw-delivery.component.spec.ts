@@ -15,6 +15,8 @@ import announcementFixture from './delivery-announcement-fixture.ts';
 import selectFeedbackStage from '../agent/tasks/feedback/feedback-stage.ts';
 import openClawSkill from '../agent/openclaw-skill.ts';
 
+import decodeGitHubV3 from '../channels/github/v3-config-schema.ts';
+import { issuePullRequestRecipients } from '../channels/github/pull-request-recipients.ts';
 import openClawDelivery from '../agent/tasks/delivery/openclaw-delivery.ts';
 import type { OpenClawDispatchRecord } from '../agent/tasks/dispatch/openclaw-dispatch-state.ts';
 import type { IntakeRecord } from '../channels/github/intake/record-store.ts';
@@ -470,6 +472,34 @@ describe('agent/openclaw-delivery', () => {
     assert.ok('publishRequest' in prepared && prepared.publishRequest);
     return openClawDelivery({ ...input, action: { ...prepared.publishRequest, id: record.id } });
   }
+
+  it('should add only missing pr assignees when the assignment actor is already assigned', async () => {
+    const policy = decodeGitHubV3({
+      routing: ['owner/*'],
+      'issue-assignment': { assignees: [{ login: 'lead', 'node-id': 'U_lead' }] },
+    });
+    input.recipients = issuePullRequestRecipients(policy, false);
+    const connect = input.connect;
+    const assignments: string[][] = [];
+    input.connect = async () => {
+      const connection = await connect();
+      const execute = connection.account.execute;
+      connection.account.execute = async (argv, stdin, ...rest) => {
+        const operator = { login: 'operator', nodeId: 'U_operator' };
+        if (argv.includes('users/operator')) return response([operator]);
+        if (argv.includes('users/lead')) return response([{ login: 'lead', nodeId: 'U_lead' }]);
+        if (argv.includes('repos/owner/repo/issues/7')) return response([operator]);
+        if (argv.includes('repos/owner/repo/issues/7/assignees')) {
+          assignments.push(JSON.parse(stdin!).assignees);
+          return response(['operator', 'lead']);
+        }
+        return execute(argv, stdin, ...rest);
+      };
+      return connection;
+    };
+    await publish();
+    assert.deepEqual(assignments, [['lead']]);
+  });
 
   it('should use a custom checkout branch and keep the selected base through pr recovery', async () => {
     branch = 'pirog/custom-branch';

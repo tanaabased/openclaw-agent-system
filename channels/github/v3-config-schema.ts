@@ -1,3 +1,4 @@
+import type { ManifestDiagnostic } from '../../manifest/types.ts';
 import { Type, type Static } from 'typebox';
 
 import decodeIssuePickup, { issuePickupSchema } from './issue-pickup-schema.ts';
@@ -8,7 +9,11 @@ import {
   assessmentConfigurationSchema,
   decodeAssessmentConfiguration,
 } from '../../manifest/assessment-schema.ts';
-import type { GitHubIdentityPin, GitHubNotificationPolicy } from './workflow-policy.ts';
+import {
+  recurringSchedule,
+  type GitHubIdentityPin,
+  type GitHubNotificationPolicy,
+} from './workflow-policy.ts';
 
 const login = Type.String({
   minLength: 1,
@@ -37,6 +42,7 @@ const intervalMinutes = Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 }
 const trigger = {
   paused: Type.Optional(Type.Boolean()),
   allowed: Type.Optional(identities()),
+  schedule: Type.Optional(Type.Unknown()),
   'interval-minutes': intervalMinutes,
 };
 
@@ -49,6 +55,7 @@ export const githubV3Properties = {
       uniqueItems: true,
     }),
   ),
+  schedule: Type.Optional(Type.Unknown()),
   'interval-minutes': intervalMinutes,
   'max-concurrent-items': Type.Optional(Type.Integer({ minimum: 1 })),
   'issue-assignment': Type.Optional(
@@ -59,6 +66,7 @@ export const githubV3Properties = {
         mode: Type.Optional(
           Type.Union([Type.Literal('plan'), Type.Literal('work'), Type.Literal('auto')]),
         ),
+        assignees: Type.Optional(identities()),
         reviewers: Type.Optional(identities()),
         assessment: customization,
         implementation: customization,
@@ -101,14 +109,42 @@ function identity(value: Static<typeof githubIdentityReferenceSchema>): GitHubId
 }
 
 /** normalize execution policy without resolving identities or activating runtime components. */
-export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificationPolicy {
+export default function decodeGitHubV3(
+  value: ExternalGitHubV3,
+  diagnostics?: ManifestDiagnostic[],
+): GitHubNotificationPolicy {
   const issue = value['issue-assignment'];
   const review = value['review-request'];
   const reviewers = (issue?.reviewers ?? []).map(identity);
   const pickup = value['issue-pickup'];
+  if (pickup?.schedule !== undefined && pickup.scans !== undefined)
+    diagnostics?.push({
+      code: 'github-issue-pickup-scans-ignored',
+      fieldPath: '/github/issue-pickup/scans',
+      message:
+        'schedule takes precedence. Remove scans or omit schedule to use evenly spaced scans.',
+      severity: 'warning',
+    });
+
+  function cadence(input: unknown, fieldPath: string) {
+    if (input === undefined) return {};
+    try {
+      return { schedule: recurringSchedule(input) };
+    } catch (error) {
+      if (!diagnostics) throw error;
+      diagnostics.push({
+        code: 'github-schedule-invalid',
+        fieldPath,
+        message: 'Use a recurring interval or five-field cron schedule without count or until.',
+        severity: 'error',
+      });
+      return {};
+    }
+  }
   return {
     schemaVersion: 3,
     runtimes: value.runtimes ?? ['openclaw', 'codex'],
+    ...cadence(value.schedule, '/github/schedule'),
     intervalMinutes: value['interval-minutes'] ?? 5,
     maxConcurrentItems: value['max-concurrent-items'] ?? 3,
     ...(pickup ? { issuePickup: decodeIssuePickup(pickup) } : {}),
@@ -117,6 +153,7 @@ export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificat
       ? {}
       : {
           issueAssignment: {
+            ...cadence(issue.schedule, '/github/issue-assignment/schedule'),
             ...(issue.model === undefined ? {} : { model: issue.model }),
             ...(issue.effort === undefined ? {} : { effort: issue.effort }),
             ...(issue['interval-minutes'] === undefined
@@ -140,6 +177,10 @@ export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificat
               defaultAssignmentActor: true,
               recipients: [
                 { source: 'assignment-actor' as const, roles: ['assignee' as const] },
+                ...(issue.assignees ?? []).map((entry) => ({
+                  ...identity(entry),
+                  roles: ['assignee' as const],
+                })),
                 ...reviewers.map((pin) => ({ ...pin, roles: ['reviewer' as const] })),
               ],
             },
@@ -149,6 +190,7 @@ export default function decodeGitHubV3(value: ExternalGitHubV3): GitHubNotificat
       ? {}
       : {
           reviewRequest: {
+            ...cadence(review.schedule, '/github/review-request/schedule'),
             paused: review.paused ?? false,
             ...(review.model ? { model: review.model } : {}),
             ...(review.effort ? { effort: review.effort } : {}),

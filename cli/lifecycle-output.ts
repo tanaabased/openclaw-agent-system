@@ -9,32 +9,44 @@ import {
   selectedSetupPhases,
   type InstallSetupOptions,
 } from '../agent/lifecycle/install-options.ts';
-import { lifecycleTableLines, orderDoctorFindings } from '../core/lifecycle-presentation.ts';
-import lifecycleDetails from './lifecycle-details.ts';
+import writeLifecycleReport from './lifecycle-report.ts';
 import {
   type CliDiagnosticOptions,
   type CliNotice,
   writeCliDiagnosticNotices,
   writeCliJson,
-  writeCliLifecycleTable,
   writeCliLines,
   renderCliSummary,
 } from './output.ts';
+
+function gatewayNotice(command: 'install' | 'doctor'): CliNotice {
+  return {
+    severity: 'notice',
+    message: `gateway unreachable; rerun openclaw agent-system ${command} with the same options when the gateway is available.`,
+  };
+}
 
 export function presentDoctor<T extends { workspaceDir: string }>(
   options: CliDiagnosticOptions,
   result: T,
   findings: AgentSystemLifecycleFinding[],
   agentId: string,
+  runtime: 'openclaw' | 'codex' = 'openclaw',
 ) {
   if (options.json) {
     writeCliJson(options.output, result);
     return;
   }
+  if (findings.some(({ status }) => status === 'unavailable'))
+    writeCliDiagnosticNotices(options, [gatewayNotice('doctor')]);
   const migrations = findings.flatMap(({ storageMigration }) =>
     storageMigration ? [storageMigration] : [],
   );
-  if (migrations.length && !findings.some(({ status }) => status === 'blocked')) {
+  if (
+    runtime === 'openclaw' &&
+    migrations.length &&
+    !findings.some(({ status }) => status === 'blocked')
+  ) {
     const lines = renderCliSummary(
       [
         { label: 'storage', style: 'field', value: 'update required', valueStyle: 'warning' },
@@ -61,30 +73,18 @@ export function presentDoctor<T extends { workspaceDir: string }>(
       { terminalColumns: options.terminalColumns },
     );
     writeCliLines(options.output, ['', ...lines, '']);
-  } else
-    writeCliLifecycleTable(
-      options.output,
-      lifecycleTableLines(
-        orderDoctorFindings(findings).map((item) => lifecycleDetails(item, agentId)),
-      ),
-      result.workspaceDir,
-      options.styles,
-      options.terminalColumns,
-    );
+  } else writeLifecycleReport(options, findings, result.workspaceDir, agentId, runtime);
 }
 
 export function presentInstall<
   T extends AgentSystemLifecycleReconcileResult & { workspaceDir: string },
 >(options: CliDiagnosticOptions & InstallSetupOptions, result: T, agentId: string) {
   if (options.json) writeCliJson(options.output, result);
-  else
-    writeCliLifecycleTable(
-      options.output,
-      lifecycleTableLines(result.outcomes.map((item) => lifecycleDetails(item, agentId))),
-      result.workspaceDir,
-      options.styles,
-      options.terminalColumns,
-    );
+  else {
+    writeLifecycleReport(options, result.outcomes, result.workspaceDir, agentId);
+    if (result.outcomes.some(({ status }) => status === 'deferred'))
+      writeCliDiagnosticNotices(options, [gatewayNotice('install')]);
+  }
   writeCliDiagnosticNotices(
     options,
     installNotices(
@@ -192,13 +192,7 @@ export function presentInstallFailure(
       ...(hint ? { hint } : {}),
     });
   } else if (outcomes.length > 0) {
-    writeCliLifecycleTable(
-      options.output,
-      lifecycleTableLines(outcomes.map((outcome) => lifecycleDetails(outcome, agentId))),
-      workspaceDir ?? '',
-      options.styles,
-      options.terminalColumns,
-    );
+    writeLifecycleReport(options, outcomes, workspaceDir ?? '', agentId);
   }
   const humanRecovery = earlierChangesRemainApplied
     ? 'earlier completed changes remain applied. the blocking component may also have partial effects; rerun install after fixing it.'
@@ -223,6 +217,9 @@ export function presentInstallFailure(
   ];
   writeCliDiagnosticNotices(options, [
     ...installNotices(warnings, options.json === true),
+    ...(!options.json && outcomes.some(({ status }) => status === 'deferred')
+      ? [gatewayNotice('install')]
+      : []),
     {
       severity: 'error',
       code: blocked.code,

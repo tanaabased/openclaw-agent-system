@@ -48,14 +48,14 @@ describe('agent/openclaw-intake-report', () => {
     const first = openclawIntakeReport(input);
     assert.equal(first.changed, true);
     assert.equal(first.delivered.length, 3);
-    assert.match(first.response, /3 FEEDBACK ITEMS DELIVERED/);
+    assert.match(first.response, /3 FEEDBACK ITEMS/);
     assert.match(
       first.response,
-      /Feedback delivered to chat:\*\* \[owner\/repo#3\]\(\/chat\/fixture\/dashboard\/chat-one\) · 2 items/,
+      /Feedback:\*\* \[owner\/repo#3\]\(\/chat\/fixture\/dashboard\/chat-one\) · 2 items/,
     );
     assert.match(
       first.response,
-      /Feedback delivered to chat:\*\* \[owner\/repo#4\]\(\/chat\/fixture\/dashboard\/chat-two\) · 1 item/,
+      /Feedback:\*\* \[owner\/repo#4\]\(\/chat\/fixture\/dashboard\/chat-two\) · 1 item/,
     );
     assert.deepEqual(records, before);
     for (const record of records)
@@ -66,7 +66,7 @@ describe('agent/openclaw-intake-report', () => {
     const repeated = openclawIntakeReport(input);
     assert.equal(repeated.changed, false);
     assert.deepEqual(repeated.delivered, []);
-    assert.doesNotMatch(repeated.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(repeated.response, /Feedback:/);
   });
   it('keeps retained closure debug-only without hiding actionable feedback failures', () => {
     const journal = state();
@@ -126,7 +126,7 @@ describe('agent/openclaw-intake-report', () => {
     });
     assert.deepEqual(report.problems, []);
     assert.match(report.response, /Awaiting reassignment:\*\* 1/);
-    assert.match(report.response, /Retirement pending:\*\* 0/);
+    assert.doesNotMatch(report.response, /Retirement pending:/);
     assert.match(report.response, /Slots:\*\* 0\/2/);
     assert.doesNotMatch(report.response, /retirement-worktree-dirty|Started|⚠️/);
     assert.deepEqual(record, before);
@@ -215,7 +215,7 @@ describe('agent/openclaw-intake-report', () => {
     journal.records.splice(journal.records.indexOf(record), 1);
     const complete = openclawIntakeReport(input);
     assert.equal(complete.changed, false);
-    assert.match(complete.response, /Retirement pending:\*\* 0/);
+    assert.doesNotMatch(complete.response, /Retirement pending:/);
     assert.doesNotMatch(complete.response, /INTAKE RESUMED/);
   });
 

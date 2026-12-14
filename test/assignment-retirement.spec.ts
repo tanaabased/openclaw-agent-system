@@ -716,7 +716,7 @@ describe('assignment retirement', () => {
       h.advance(1);
       await h.run();
       assert.equal(h.cleanups(), 1);
-      for (const report of reports(60)) assert.match(report, /Retirement pending:\*\* 0/);
+      for (const report of reports(60)) assert.doesNotMatch(report, /Retirement pending:/);
     });
   }
 

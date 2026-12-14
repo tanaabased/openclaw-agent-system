@@ -9,6 +9,7 @@ import { resolveAutomationPrompt } from '../agent/automations/automation-prompt.
 import issuePickupJobs from '../agent/automations/issue-pickup-jobs.ts';
 import selectionFixture from './issue-pickup-selection-fixture.ts';
 import assert from 'node:assert/strict';
+import normalizeSchedule from '../manifest/automation-schedule.ts';
 import lifecycleDetails from '../cli/lifecycle-details.ts';
 import { randomUUID } from 'node:crypto';
 
@@ -1082,11 +1083,34 @@ describe('agent/automation-service', () => {
     }
     assert.deepEqual(otherWork, ['before', 'after', 'before', 'after']);
     assert.deepEqual(offlineMethods, ['cron.list', 'cron.list', 'cron.list', 'cron.list']);
+    const gateway = { unreachable: false };
+    const cli = new AgentSystemLifecycleRegistry(
+      [service.contribution()],
+      undefined,
+      'openclaw-cli',
+    );
+    const findings = await cli.inspect(input);
+    assert.deepEqual(
+      findings.map(({ status }) => status),
+      ['unavailable'],
+    );
+    const deferred = await cli.reconcile(input);
+    assert.equal(deferred.outcomes[0]?.status, 'deferred');
+    assert.deepEqual(deferred.warnings, []);
+    gateway.unreachable = true;
+    const requests = offlineMethods.length;
+    const partial = await install.install({ ...input, gateway });
+    assert.equal(
+      partial.outcomes.find(({ component }) => component === 'automations')?.status,
+      'deferred',
+    );
+    assert.equal(offlineMethods.length, requests);
+    assert.deepEqual(await store.read(), before);
     await assert.rejects(service.reconcile(manifest, root), {
       code: 'automation-gateway-unavailable',
     });
     service.dependencies.request = online;
-    const synchronized = await install.install(input);
+    const synchronized = await cli.reconcile(input);
     assert.equal(synchronized.warnings.length, 0);
     assert.equal(
       synchronized.outcomes.find(({ component }) => component === 'automations')?.status,
@@ -1239,17 +1263,21 @@ describe('agent/automation-service', () => {
       service.dependencies.request = createAutomationGateway(async () => {
         throw failure;
       });
-      await assert.rejects(
-        service.contribution().reconcile!({ manifest, workspaceDir: root }),
-        (error: unknown) => {
-          assert.ok(error instanceof AgentSystemLifecycleError);
-          assert.equal(error.code, code);
-          assert.deepEqual(error.progress?.warnings, []);
-          assert.deepEqual(error.progress?.outcomes, []);
-          assert.ok(!JSON.stringify(error).includes('secret'));
-          return true;
-        },
+      const cli = new AgentSystemLifecycleRegistry(
+        [service.contribution()],
+        undefined,
+        'openclaw-cli',
       );
+      const input = { runtime: 'openclaw' as const, manifest, workspaceDir: root };
+      assert.equal((await cli.inspect(input))[0]?.status, 'blocked');
+      await assert.rejects(cli.reconcile(input), (error: unknown) => {
+        assert.ok(error instanceof AgentSystemLifecycleError);
+        assert.equal(error.code, code);
+        assert.deepEqual(error.progress?.warnings, []);
+        assert.deepEqual(error.progress?.outcomes, []);
+        assert.ok(!JSON.stringify(error).includes('secret'));
+        return true;
+      });
     }
     assert.equal(native.length, 0);
   });
@@ -1563,6 +1591,20 @@ describe('agent/automation-service', () => {
     await service.reconcile(manifest, root);
     assert.equal(native[0]!.schedule.everyMs, 600000);
     assert.ok(native[0]!.trigger);
+    policy.issueAssignment!.schedule = normalizeSchedule({
+      cron: '*/15 9-10 * * 1-5',
+      timezone: 'America/New_York',
+    });
+    await service.reconcile(manifest, root);
+    assert.equal(native[0]!.schedule.kind, 'cron');
+    assert.equal(native[0]!.schedule.tz, 'America/New_York');
+    assert.equal(
+      native[0]!.schedule.expr,
+      '0,15,30,45 9,10 * 1,2,3,4,5,6,7,8,9,10,11,12 1,2,3,4,5',
+    );
+    assert.ok(native[0]!.trigger);
+    assert.equal(native[0]!.id, identity);
+    assert.ok(!(await service.inspect(manifest, root)).some((f) => f.status === 'drift'));
     policy.issueAssignment!.paused = true;
     await service.reconcile(manifest, root);
     assert.equal(native[0]!.enabled, false);
@@ -1794,6 +1836,7 @@ describe('agent/automation-service', () => {
     assert.deepEqual((await enrollments.read()).records, [enrollment]);
 
     const pickupSchedule = structuredClone(pickup.schedule);
+    delete policy.issueAssignment!.schedule;
     policy.issueAssignment!.intervalMinutes = 5;
     policy.reviewRequest = { allowed: [], intervalMinutes: 60 };
     await service.reconcile(manifest, root);

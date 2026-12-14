@@ -118,7 +118,7 @@ describe('agent/wait-for-gateway-agent', () => {
         kind: 'closed',
       });
     });
-    await test.run();
+    assert.equal(await test.run(), 'unreachable');
     assert.deepEqual(test.calls, ['agents.list']);
   });
 

@@ -208,9 +208,7 @@ export default function openclawIntakeReport(input: {
   for (const record of active) {
     const count = delivered.filter((entry) => entry.record === record).length;
     if (count)
-      lines.push(
-        `- **Feedback delivered to chat:** ${chatLink(record)} · ${count} item${count === 1 ? '' : 's'}`,
-      );
+      lines.push(`- **Feedback:** ${chatLink(record)} · ${count} item${count === 1 ? '' : 's'}`);
   }
   if (delivered.length) lines.push('');
   for (const failure of visibleFailures.slice(0, 12)) {

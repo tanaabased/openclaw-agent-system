@@ -165,7 +165,13 @@ describe('openclaw independent review', () => {
     const reviewer = existing.threadId!;
     comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
     const { journal } = await f.service.scope(f.manifest, f.root);
-    assert.equal((await call('next')).status, 'unchanged');
+    const completed = await call('next');
+    assert.equal(completed.status, 'unchanged');
+    const card = String('presentation' in completed && completed.presentation);
+    assert.equal(card.match(/^> ## /gmu)?.length, 1);
+    assert.match(card, /admission.*review record changed/);
+    assert.match(card, /\*\*Review:\*\* .*\]\(\/chat\//u);
+    assert.match(card, /Active:\*\* 1 review chat/);
     assert.equal(f.sends().length, 1);
     searched = [ciPR];
     const search = provider.discoverReviewRequests;
@@ -279,7 +285,7 @@ describe('openclaw independent review', () => {
     assert.equal(pending.status, 'pending');
     assert.match(
       String('presentation' in pending && pending.presentation),
-      /⏳[\s\S]*Reviewer delivery awaiting confirmation/u,
+      /🔎[\s\S]*Reviewer delivery awaiting confirmation/u,
     );
     assert.doesNotMatch(String('presentation' in pending && pending.presentation), /⚠️|❌/u);
     // Leave PR 7's original receipt pending. A new head on PR 6 needs no new request.
@@ -517,7 +523,7 @@ describe('openclaw independent review', () => {
             'presentation' in empty &&
               String(empty.presentation).includes('REVIEW REQUESTS CHECKED'),
           );
-          assert.match(String(empty.presentation), /Active:\*\* 0 review chats/);
+          assert.doesNotMatch(String(empty.presentation), /Active:/);
           assert.match(String(empty.presentation), /Slots:\*\* 0\/\d+ occupied/);
         }
         const discover = provider.discoverReviewRequests;
@@ -1112,7 +1118,7 @@ describe('openclaw independent review', () => {
         assert.equal((await f.record()).sessionCreation?.sessionId, originalSession);
         assert.equal((await f.record()).sessionCreation?.resetFence, undefined);
         assert.ok(
-          'presentation' in started && String(started.presentation).includes('REVIEW CHAT STARTED'),
+          'presentation' in started && String(started.presentation).includes('1 REVIEW STARTED'),
         );
         assert.equal((await f.record()).request?.label, '#6: REVIEW CLOUD CANON SKILL EXCLUSIONS');
         assert.ok(JSON.stringify(f.sends()).includes('Cloud Canon skill exclusions'));
@@ -1147,7 +1153,12 @@ describe('openclaw independent review', () => {
         };
         await assert.rejects(publish('context'), /context-read-unlocked/);
         deps.connect = connect;
-        assert.deepEqual(Reflect.get(await publish('context'), 'reviewer'), {
+        const context = await publish('context');
+        assert.doesNotMatch(
+          Reflect.get(context, 'instructions'),
+          /create_attachment|attach_artifact/u,
+        );
+        assert.deepEqual(Reflect.get(context, 'reviewer'), {
           login: account.login,
           nodeId: account.nodeId,
         });

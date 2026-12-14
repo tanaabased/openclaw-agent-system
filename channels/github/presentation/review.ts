@@ -1,11 +1,13 @@
 import { githubFallbackCooldownMs } from '../../../core/github-request-cooldown.ts';
 import type { ProviderDiagnostic } from '../../../utils/provider-diagnostic.ts';
+import intakeFooter, { counted } from './intake-footer.ts';
 import debugCard from './debug.ts';
 import type { ReviewDeferral } from '../../../agent/tasks/review/discover-reviews.ts';
 import workflowNotice from '../../../agent/workflow-notice.ts';
 import { githubCommentCard } from './comment.ts';
 import incomingBody from './incoming-body.ts';
 import card, {
+  githubNotificationQuote as quote,
   githubNotificationMarkdownCode as code,
   githubNotificationMarkdownText as text,
 } from './card.ts';
@@ -96,6 +98,7 @@ export function reviewRequested(
 }
 
 export type ReviewNoticeItem = {
+  activity?: 'created' | 'resumed' | 'waiting' | 'obstacles';
   checkpoint?: string;
   readOperation?: string;
   target?: string;
@@ -103,6 +106,26 @@ export type ReviewNoticeItem = {
   code?: string;
   providerDiagnostic?: ProviderDiagnostic;
 };
+/** A verified start replaces an earlier wait, never an unrelated diagnostic. */
+export function mergeReviewActivity(previous: ReviewNoticeItem[], incoming: ReviewNoticeItem[]) {
+  const entries = new Map<string, ReviewNoticeItem>();
+  for (const item of [...previous, ...incoming]) {
+    const key = JSON.stringify(
+      item.activity === 'obstacles'
+        ? ['obstacle', item.target, item.code, item.checkpoint, item.readOperation]
+        : ['review', item.target],
+    );
+    const prior = entries.get(key);
+    if (
+      prior?.activity === 'created' ||
+      (prior?.activity === 'resumed' && item.activity === 'waiting')
+    )
+      continue;
+    entries.set(key, item);
+  }
+  return [...entries.values()];
+}
+
 type ReviewOutcome =
   'created' | 'resumed' | 'empty' | 'waiting' | 'obstacles' | 'failed' | 'partial';
 
@@ -140,16 +163,14 @@ export function reviewScanStatus(
       r.retirement &&
       r.retirement.retiredAt === undefined,
   ).length;
-  return [
-    { label: 'Active', value: active + (active === 1 ? ' review chat' : ' review chats') },
-    { label: 'Pending locally', value: String(tracked.length - active - elsewhere) },
-    { label: 'Owned elsewhere', value: String(elsewhere) },
-    { label: 'Retirement pending', value: String(retiring) },
-    {
-      label: 'Slots',
-      value: capacity.occupied + '/' + slots + ' occupied · ' + capacity.available + ' available',
-    },
-  ];
+  return {
+    active,
+    pending: tracked.length - active - elsewhere,
+    ownedElsewhere: elsewhere,
+    retirementPending: retiring,
+    slots,
+    capacity,
+  };
 }
 
 function cooldownDetail(item?: ReviewNoticeItem) {
@@ -198,39 +219,71 @@ export function reviewIntake(
       ...(cooldown && { facts: [{ label: 'Cooldown', value: cooldown }] }),
     }).message;
   }
-  const titles: Record<Exclude<ReviewOutcome, 'failed'>, string> = {
-    partial: 'Review requests checked — partial scan',
-    created: 'Review requests complete — 1 review chat started',
-    resumed: 'Review requests complete — 1 review chat resumed',
-    empty: 'Review requests checked',
-    waiting: 'Review requests checked — waiting',
-    obstacles: 'Review requests checked — some items need attention',
-  };
-  const facts = items.map((item) => {
+  const groups = { created: [], resumed: [], waiting: [], obstacles: [] } as Record<
+    NonNullable<ReviewNoticeItem['activity']>,
+    string[]
+  >;
+  for (const item of items) {
     const { target, chat, code: reason } = item;
+    const activity =
+      item.activity ??
+      (outcome === 'created' || outcome === 'resumed' || outcome === 'waiting'
+        ? outcome
+        : 'obstacles');
     const pr = target ? new URL(target) : undefined;
     const label = pr?.pathname.replace(/^\//u, '').replace(/\/pull\/(\d+)$/u, '#$1');
     const details = [
-      pr && `[${text(label!)}](${target})`,
-      chat && `[Reviewer chat](${chat})`,
+      label && `[${text(label)}](${chat ?? target})`,
       reason &&
         (reason === 'waiting-ci'
           ? 'Waiting for CI'
           : reason === 'at-capacity'
-            ? 'Waiting for a review slot'
+            ? 'Waiting for a slot'
             : reason === 'pending'
               ? 'Reviewer delivery awaiting confirmation'
-              : code(reason)),
+              : reason === 'busy'
+                ? 'Reviewer chat busy'
+                : code(reason)),
       item.checkpoint && text(item.checkpoint),
       cooldownDetail(item),
     ]
       .filter(Boolean)
       .join(' · ');
-    return { label: pr ? 'Review' : 'Scan', value: details };
-  });
-  if (observation?.deferred?.length)
-    facts.push({ label: 'Scan', value: 'Some review checks will continue on the next scan.' });
-  if (observation?.status) facts.push(...observation.status);
+    const kind = !pr
+      ? 'Scan'
+      : activity === 'resumed'
+        ? 'Review resumed'
+        : activity === 'waiting'
+          ? 'Review pending'
+          : 'Review';
+    groups[activity].push(`- **${kind}:** ${details}`);
+  }
+  const counts = [
+    [groups.created.length, 'started'],
+    [groups.resumed.length, 'resumed'],
+    [groups.waiting.length, 'waiting'],
+  ] as const;
+  const changes = counts.filter(([n]) => n);
+  const warning = outcome === 'obstacles' || groups.obstacles.length > 0;
+  const partial = outcome === 'partial' || observation?.deferred?.length;
+  const summary = warning
+    ? 'some items need attention'
+    : partial
+      ? 'partial scan'
+      : changes
+          .map(([n, label]) => (changes.length === 1 ? counted(n, 'review') : n) + ' ' + label)
+          .join(' · ');
+  const title = 'Review requests checked' + (summary ? ' — ' + summary : '');
+  const lines = [
+    `## ${warning ? '⚠️' : '🔎'} ${title.toUpperCase()}`,
+    ...Object.values(groups).map((rows) => rows.join('\n')),
+    observation?.status && intakeFooter(observation.status, 'review chat'),
+    partial
+      ? 'Some review checks will continue on the next scan.'
+      : !items.length
+        ? 'No review chat needs to start or resume.'
+        : undefined,
+  ];
   const diagnostic =
     observation?.deferred?.length &&
     debugCard({
@@ -247,14 +300,5 @@ export function reviewIntake(
           .join(' · '),
       })),
     });
-  return [
-    card({
-      emoji: outcome === 'obstacles' ? '⚠️' : '⏳',
-      title: titles[outcome],
-      ...(facts.length ? { facts } : { summary: 'No review chat needs to start or resume.' }),
-    }),
-    diagnostic,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  return [quote(lines.filter(Boolean).join('\n\n')), diagnostic].filter(Boolean).join('\n\n');
 }

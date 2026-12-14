@@ -4,7 +4,8 @@ import type {
   PickupSelectionGuidance,
 } from './issue-pickup.ts';
 import type { ProviderDiagnostic } from '../utils/provider-diagnostic.ts';
-import issuePickupLabels, { issuePickupLabelPatterns } from './issue-pickup-labels.ts';
+import { hasIssuePickupFilters } from './issue-pickup-filters.ts';
+import { contradictoryLabels, issuePickupLabelPatterns } from './issue-pickup-labels.ts';
 import type { PickupCandidateScope } from './issue-pickup-scope.ts';
 import card, {
   githubNotificationMarkdownCode as code,
@@ -126,18 +127,19 @@ export default function issuePickupReport(input: {
           : [];
       }),
       ...allowances.flatMap((entry) => {
-        const filters = entry.filters;
-        if (!filters?.labels?.length) return [];
-        const { required, excluded } = issuePickupLabelPatterns(filters);
+        const patterns = issuePickupLabelPatterns(entry.filters);
+        const { any, all, none } = patterns;
+        if (!any.length && !all.length && !none.length) return [];
         return [
           {
             label: 'Label filters',
             value: [
               text(entry.repository),
-              required.length ? `require all: ${required.map(code).join(', ')}` : '',
-              excluded.length ? `exclude any: ${excluded.map(code).join(', ')}` : '',
-              !issuePickupLabels(required, filters)
-                ? 'Contradictory criteria: a required pattern is excluded. No issue can match.'
+              any.length ? `match any: ${any.map(code).join(', ')}` : '',
+              all.length ? `require all: ${all.map(code).join(', ')}` : '',
+              none.length ? `exclude any: ${none.map(code).join(', ')}` : '',
+              contradictoryLabels(patterns)
+                ? 'Contradictory criteria: exclusions prevent any issue from matching.'
                 : '',
             ]
               .filter(Boolean)
@@ -147,7 +149,7 @@ export default function issuePickupReport(input: {
       }),
       ...(outcome.status === 'empty' &&
       summary?.eligible === 0 &&
-      allowances.some((entry) => entry.filters?.labels?.length || entry.filters?.types?.length)
+      allowances.some((entry) => hasIssuePickupFilters(entry.filters))
         ? [
             {
               label: 'Filters',

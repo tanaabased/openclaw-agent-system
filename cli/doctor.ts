@@ -30,7 +30,7 @@ async function doctorAgentSystem(options: DoctorAgentSystemOptions): Promise<voi
     true,
   );
   presentDoctor(options, result, result.findings, manifest.manifest.agent.id);
-  if (result.status !== 'healthy') options.setExitCode(1);
+  if (result.status !== 'healthy') options.setExitCode(result.status === 'partial' ? 2 : 1);
 }
 
 export default presentCliCommand(doctorAgentSystem);

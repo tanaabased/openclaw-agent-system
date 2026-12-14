@@ -866,10 +866,7 @@ describe('agent/openclaw dispatch', () => {
     const selected = await run('next');
     assert.equal('claim' in selected && selected.claim?.status, 'other-owner');
     const report = await run('report');
-    assert.match(
-      String('response' in report && report.response),
-      /Pending locally:\*\* 0\n> - \*\*Owned elsewhere:\*\* 1/,
-    );
+    assert.match(String('response' in report && report.response), /Owned elsewhere:\*\* 1/);
     fixtureState.service.dependencies.claimStore!.read = async () =>
       assert.fail('replaying the same report must not read claims again');
     const journal = (await fixtureState.service.scope(fixtureState.manifest, fixtureState.root))

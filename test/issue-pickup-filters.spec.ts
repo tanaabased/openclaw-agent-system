@@ -22,7 +22,10 @@ describe('agent/issue-pickup-filters', () => {
   });
 
   it('should require the type and all positive labels while preserving exclusion precedence', () => {
-    const filters = { types: ['Bug'], labels: ['ready*', 'priority:*', '!blocked'] };
+    const filters = {
+      types: ['Bug'],
+      labels: { all: ['ready*', 'priority:*'], none: ['blocked'] },
+    };
     const candidate = { issueType: { name: 'BUG' }, labels: ['ready now', 'priority: high'] };
     assert.equal(issuePickupFilters(candidate, filters), true);
     assert.equal(issuePickupFilters({ ...candidate, labels: ['ready now'] }, filters), false);

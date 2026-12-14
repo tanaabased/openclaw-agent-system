@@ -29,6 +29,7 @@ export function notificationAuthority(policy: GitHubNotificationPolicy) {
     if (!workflow) continue;
     delete workflow.paused;
     delete workflow.intervalMinutes;
+    delete workflow.schedule;
     workflow.allowed = ordered(workflow.allowed);
     if (workflow.feedback && typeof workflow.feedback === 'object')
       workflow.feedback.allowed = ordered(workflow.feedback.allowed);

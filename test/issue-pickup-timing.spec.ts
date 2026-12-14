@@ -33,8 +33,52 @@ describe('issue pickup timing', () => {
       'valid',
     );
     assert.equal(parse({ window: '2h', duration: '3h' }).status, 'invalid');
-    for (const retired of [{ schedule: '0 3 * * *' }, { 'window-minutes': 120 }])
-      assert.equal(parse(retired).status, 'invalid');
+    assert.equal(parse({ 'window-minutes': 120 }).status, 'invalid');
+    for (const schedule of [
+      '0 5 * * *',
+      'every 30 seconds',
+      'in 1 hour',
+      { every: '1 hour', count: 2 },
+    ]) {
+      assert.equal(parse({ schedule }).status, 'invalid');
+    }
+    const preferred = parse({ schedule: '0 3 * * *', scans: 20 });
+    assert.equal(preferred.status, 'valid');
+    assert.ok(
+      preferred.diagnostics.some(
+        (d) => d.code === 'github-issue-pickup-scans-ignored' && d.severity === 'warning',
+      ),
+    );
+  });
+
+  it('should anchor whole-minute intervals to the window across midnight without redistributing the remainder', () => {
+    const pickup = timing({ start: '23:50', window: '24 minutes', schedule: 'every 7 minutes' });
+    assert.equal(pickup.scanSchedule.kind, 'cron');
+    assert.deepEqual(pickup.scanSchedule.times, [4, 11, 1430, 1437]);
+    const short = timing({ window: '90 seconds', schedule: 'every 1 minute' }).scanSchedule;
+    assert.equal(short.kind, 'cron');
+    assert.deepEqual(short.times, [180, 181]);
+    assert.deepEqual(pickup.schedule, timing({ start: '23:50', window: '24 minutes' }).schedule);
+    assert.deepEqual(timing({ schedule: { every: '15 minutes' } }), timing({}));
+  });
+
+  it('should use the scan timezone for eligibility without opening a new allowance at every scan', () => {
+    const pickup = timing({ schedule: { cron: '0,30 3,4 * * 1-5', timezone: 'America/New_York' } });
+    assert.ok(
+      codexSchedule(pickup.scanSchedule).includes(
+        'FREQ=WEEKLY;BYHOUR=3,4;BYMINUTE=0,30;BYDAY=MO,TU,WE,TH,FR',
+      ),
+    );
+    const check = (hour: string) =>
+      window({
+        ...pickup,
+        anchor: 1,
+        timezone: 'UTC',
+        now: Date.parse('2026-11-03T' + hour + ':00Z'),
+      });
+    assert.equal(check('08:00')?.opensAt, Date.parse('2026-11-03T08:00:00Z'));
+    assert.equal(check('08:00')?.id, check('09:30')?.id);
+    assert.equal(check('10:00'), undefined);
   });
   it('should allow installation within the current window but never before activation or after closing', () => {
     const pickup = timing({});

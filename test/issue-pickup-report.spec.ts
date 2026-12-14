@@ -62,12 +62,30 @@ describe('agent/issue-pickup-report', () => {
           summary: { eligible: 0, shortlist: [], skipped: 1, remaining: 0 },
         },
       });
-      assert.match(result.response, /require all.*bug/);
+      assert.match(result.response, /match any.*bug/);
       assert.match(result.response, /exclude any/);
       assert.match(result.response, /No eligible issues matched/);
       assert.match(result.response, /1 issues could not be read/);
       assert.equal(result.response.includes('Contradictory'), contradictory);
       assert.doesNotMatch(result.response, /label does not exist/);
+    }
+  });
+
+  it('should flag excluded requirements or exhausted alternatives, not one excluded option', () => {
+    for (const none of [['bug'], ['bug', 'design'], ['ready']]) {
+      const labels = { any: ['bug', 'design'], all: ['ready'], none };
+      const result = report({
+        outcome: {
+          status: 'empty',
+          allowances: [{ ...allowances[0]!, filters: { labels } }],
+          summary: { eligible: 0, shortlist: [], skipped: 0, remaining: 0 },
+        },
+      });
+      assert.match(result.response, /match any.*bug.*design.*require all.*ready.*exclude any/);
+      assert.equal(
+        result.response.includes('Contradictory'),
+        none.length > 1 || none[0] === 'ready',
+      );
     }
   });
 

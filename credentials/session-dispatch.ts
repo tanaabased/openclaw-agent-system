@@ -39,6 +39,7 @@ const recordSchema = Type.Object(
 export type DispatchCredential = Static<typeof recordSchema>;
 export interface DispatchAuthority {
   waitForGateway?: boolean;
+  gateway?: { unreachable: boolean };
   signal?: AbortSignal;
   assertCurrent?(): Promise<void>;
   assertEnrollmentCurrent?(): void;
@@ -54,6 +55,7 @@ export interface DispatchCredentialDependencies {
   store: CredentialStore;
   key: CredentialKey;
   lock<T>(operation: (assertHeld: () => void) => Promise<T>): Promise<T>;
+  validateEndpoint?(): Promise<void>;
   pairing(deviceId: string): Promise<DispatchPairing>;
   issue(assertCurrent: () => void): Promise<{ token: string; expiresAtMs: number }>;
   revoke(token: string): Promise<unknown>;
@@ -94,7 +96,8 @@ export default class SessionDispatchCredential {
   async needsEnrollment() {
     const record = await this.read();
     if (!record?.token) return true;
-    return (await this.inspect()).code === 'session-dispatch-credential-revoked';
+    const pairing = await this.dependencies.pairing(record.device.deviceId);
+    return !pairing.paired || !pairing.usable;
   }
 
   async inspect(authority: DispatchAuthority = {}) {
@@ -108,6 +111,19 @@ export default class SessionDispatchCredential {
       };
     const pairing = await this.dependencies.pairing(record.device.deviceId);
     const suffix = ` Device ${record.device.deviceId}.`;
+    if (
+      authority.gateway &&
+      !record.token &&
+      !record.bootstrap &&
+      !pairing.requestId &&
+      !pairing.paired
+    )
+      return {
+        code: 'session-dispatch-enrollment-required',
+        status: 'drift' as const,
+        message: `enrollment required;${suffix}`,
+        remediation: 'rerun install with enrollment consent when the gateway is available',
+      };
     if (!record.token)
       return {
         code: 'session-dispatch-pairing-pending',
@@ -125,6 +141,17 @@ export default class SessionDispatchCredential {
         remediation:
           'Remove this device in Devices, then rerun Install with enrollment consent to replace the retained identity.',
       };
+    const unavailable = {
+      code: 'session-dispatch-gateway-unavailable',
+      status: 'unavailable' as const,
+      message: `device verification;${suffix}`,
+      remediation: undefined,
+      sessionDispatchDiagnostic: undefined,
+    };
+    if (authority.gateway?.unreachable) {
+      await this.dependencies.validateEndpoint?.();
+      return unavailable;
+    }
     try {
       const connected = await this.dependencies.connect(record, false, authority);
       this.verifyScopes(connected.scopes);
@@ -133,6 +160,10 @@ export default class SessionDispatchCredential {
       authority.assertEnrollmentCurrent?.();
       await authority.assertCurrent?.();
       const sessionDispatchDiagnostic = classifySessionDispatchFailure(error);
+      if (authority.gateway && sessionDispatchDiagnostic.reasonCode === 'connection-refused') {
+        authority.gateway.unreachable = true;
+        return unavailable;
+      }
       return {
         sessionDispatchDiagnostic,
         code: 'session-dispatch-verification-unavailable',
@@ -174,7 +205,8 @@ export default class SessionDispatchCredential {
         await guard();
         if (
           finding.code === 'session-dispatch-credential-revoked' &&
-          authority.sessionDispatchConsent
+          authority.sessionDispatchConsent &&
+          !authority.gateway?.unreachable
         ) {
           const pairing = await this.dependencies.pairing(record.device.deviceId);
           if (pairing.paired || pairing.requestId)
@@ -184,6 +216,8 @@ export default class SessionDispatchCredential {
             );
           await this.clearRetained(record, guard);
           record = undefined;
+        } else if (finding.status === 'unavailable') {
+          return { code: finding.code, message: finding.message, status: 'deferred' as const };
         } else if (finding.status !== 'healthy') {
           dispatchCredentialError(
             finding.code,
@@ -227,6 +261,21 @@ export default class SessionDispatchCredential {
         };
         await guard();
         await this.write(record);
+      }
+      if (authority.gateway?.unreachable) {
+        await this.dependencies.validateEndpoint?.();
+        const pairing = await this.dependencies.pairing(record.device.deviceId);
+        if (pairing.requestId)
+          dispatchCredentialError(
+            'session-dispatch-pairing-pending',
+            `Approve device ${record.device.deviceId}, request ${pairing.requestId}, in Devices before retrying Install.`,
+          );
+        await guard();
+        return {
+          code: 'session-dispatch-enrollment-deferred',
+          status: 'deferred' as const,
+          message: `enrollment; device ${record.device.deviceId}`,
+        };
       }
       if (
         record.bootstrap &&
@@ -279,7 +328,7 @@ export default class SessionDispatchCredential {
       delete record.bootstrap;
       await guard();
       await this.write(record);
-      const finding = await this.inspect(connectionAuthority);
+      const finding = await this.inspect({ ...connectionAuthority, gateway: undefined });
       await guard();
       if (finding.status !== 'healthy')
         dispatchCredentialError(finding.code, finding.message, finding.sessionDispatchDiagnostic);

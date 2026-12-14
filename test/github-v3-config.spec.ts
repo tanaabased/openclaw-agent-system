@@ -58,15 +58,22 @@ describe('channels/github/v3 configuration', () => {
     assert.equal(omitted.github!.notifications!.schemaVersion, 3);
   });
 
-  it('should normalize name aliases and derive reviewer feedback and original-actor delivery', () => {
+  it('should add distinct pr assignees without granting assignment or feedback authority', () => {
     const { manifest } = load({
       'issue-assignment': {
         allowed: [actor],
+        assignees: [
+          { login: 'ASSIGNER', 'node-id': 'U_assigner' },
+          { name: 'lead', 'node-id': 'U_lead' },
+          { login: 'LEAD', 'node-id': 'U_lead' },
+          reviewer,
+        ],
         reviewers: [reviewer],
         feedback: { guidance: 'Be concise.' },
       },
     });
     const workflow = manifest.github!.notifications!.issueAssignment!;
+    assert.deepEqual(workflow.allowed, [{ login: 'operator', nodeId: 'U_operator' }]);
     assert.deepEqual(feedbackIdentities(workflow.allowed, workflow.feedback), [
       { login: 'operator', nodeId: 'U_operator' },
       { login: 'reviewer', nodeId: 'U_reviewer' },
@@ -74,7 +81,11 @@ describe('channels/github/v3 configuration', () => {
     assert.deepEqual(
       recipients(workflow.pullRequest!.recipients, { login: 'assigner', nodeId: 'U_assigner' }),
       {
-        assignees: [{ login: 'assigner', nodeId: 'U_assigner' }],
+        assignees: [
+          { login: 'assigner', nodeId: 'U_assigner' },
+          { login: 'lead', nodeId: 'U_lead' },
+          { login: 'reviewer', nodeId: 'U_reviewer' },
+        ],
         reviewers: [{ login: 'reviewer', nodeId: 'U_reviewer' }],
       },
     );
@@ -97,6 +108,7 @@ describe('channels/github/v3 configuration', () => {
                   paused: false,
                   allowed: [{ [alias]: actor.login, 'node-id': actor['node-id'] }],
                   mode: 'auto',
+                  assignees: [],
                   reviewers: [],
                   feedback: {},
                 },

@@ -11,6 +11,19 @@ import {
 import type { AutomationSchedule } from '../../manifest/automation-schedule.ts';
 import pickupTiming from './issue-pickup-timing.ts';
 
+const labelPatterns = Type.Array(Type.String({ minLength: 1, pattern: '\\S' }));
+const labelFilters = Type.Union([
+  labelPatterns,
+  Type.Object(
+    {
+      any: Type.Optional(labelPatterns),
+      all: Type.Optional(labelPatterns),
+      none: Type.Optional(labelPatterns),
+    },
+    { additionalProperties: false },
+  ),
+]);
+
 const quantity = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const milestoneId = Type.Union([
   quantity,
@@ -29,6 +42,7 @@ export const issuePickupSchema = Type.Object(
     window: Type.Optional(Type.String()),
     duration: Type.Optional(Type.String()),
     end: Type.Optional(Type.String()),
+    schedule: Type.Optional(Type.Unknown()),
     scans: Type.Optional(Type.Integer({ minimum: 1, maximum: 1440 })),
     selection: Type.Optional(
       Type.Object(
@@ -67,7 +81,7 @@ export const issuePickupSchema = Type.Object(
           filters: Type.Optional(
             Type.Object(
               {
-                labels: Type.Optional(Type.Array(Type.String({ minLength: 1, pattern: '\\S' }))),
+                labels: Type.Optional(labelFilters),
                 types: Type.Optional(Type.Array(Type.String({ minLength: 1, pattern: '\\S' }))),
               },
               { additionalProperties: false },
@@ -103,10 +117,7 @@ export const issuePickupSchema = Type.Object(
 );
 
 type Declaration = Static<typeof issuePickupSchema>;
-export interface IssuePickupFilters {
-  labels?: string[];
-  types?: string[];
-}
+export type IssuePickupFilters = NonNullable<Declaration['projects'][number]['filters']>;
 export interface IssuePickupPolicy extends AutomationModelSettings {
   paused: boolean;
   thread?: { id?: string; name?: string };

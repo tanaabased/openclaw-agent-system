@@ -45,6 +45,7 @@ const manifest = {
     'issue-assignment': {
       mode: 'plan',
       allowed: [{ login: 'receiver', 'node-id': 'U_receiver' }],
+      assignees: [] as Array<{ login: string; 'node-id': string }>,
       reviewers: [] as Array<{ login: string; 'node-id': string }>,
     },
   },
@@ -1281,6 +1282,9 @@ describe('agent/codex-delivery', () => {
       };
       if (named) {
         const declaration = structuredClone(manifest);
+        declaration.github['issue-assignment'].assignees = [
+          { login: 'reviewer', 'node-id': 'U_reviewer' },
+        ];
         declaration.github['issue-assignment'].reviewers = [
           { login: account.login, 'node-id': account.nodeId },
         ];
@@ -1297,7 +1301,7 @@ describe('agent/codex-delivery', () => {
       const delivered = await publish();
       assert.equal(delivered.status, 'published');
       assert.equal(creates, 1);
-      assert.deepEqual(assignedRecipients, []);
+      assert.deepEqual(assignedRecipients, named ? ['reviewer'] : []);
       assert.deepEqual(requestedReviewers, named ? [account.login] : []);
       assert.deepEqual(fixture.item.assignees, []);
       assert.equal((await request('reconcile')).status, 'ready');

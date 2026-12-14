@@ -764,7 +764,7 @@ describe('agent/codex-feedback', () => {
     const ref = await prepare();
     const prepared = await feedbackReport();
     assert.ok('response' in prepared && typeof prepared.response === 'string');
-    assert.doesNotMatch(prepared.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(prepared.response, /Feedback:/);
     assert.equal((await store.read()).records[0]!.feedback!.events[0]!.intakeReportedAt, undefined);
     sent = true;
     turn = 'feedback';
@@ -776,17 +776,14 @@ describe('agent/codex-feedback', () => {
     occurrence++;
     const report = await feedbackReport();
     assert.ok('response' in report && typeof report.response === 'string');
-    assert.match(
-      report.response,
-      /Feedback delivered to chat:.*owner\/repo#3.*codex:\/\/threads\/child.*1 item/,
-    );
+    assert.match(report.response, /Feedback:.*owner\/repo#3.*codex:\/\/threads\/child.*1 item/);
     assert.doesNotMatch(report.response, /DONT_NOTIFY|nothing new to report/);
     assert.deepEqual(await feedbackReport(false), report);
     const current = await selectCodexTaskContext(pluginData, deps);
     store = current.journal;
     const repeated = await feedbackReport();
     assert.ok('response' in repeated && typeof repeated.response === 'string');
-    assert.doesNotMatch(repeated.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(repeated.response, /Feedback:/);
     assert.equal((await call('next')).status, 'idle');
   });
   async function prepare(author = commenter, body = '@receiver explain this') {
@@ -919,7 +916,7 @@ describe('agent/codex-feedback', () => {
       if (outcome !== 'denied') assert.equal((await call('reconcile', ref)).status, 'uncertain');
       const report = await feedbackReport();
       assert.ok('response' in report && typeof report.response === 'string');
-      assert.doesNotMatch(report.response, /Feedback delivered to chat/);
+      assert.doesNotMatch(report.response, /Feedback:/);
       assert.equal(
         (await store.read()).records[0]!.feedback!.events[0]!.intakeReportedAt,
         undefined,
@@ -1123,7 +1120,7 @@ describe('agent/codex-feedback', () => {
     assert.ok('response' in report && typeof report.response === 'string');
     assert.match(report.response, /Queued feedback:\*\* 1 item/);
     assert.equal(report.response.match(/feedback-send-unresolved/g)?.length, 1);
-    assert.doesNotMatch(report.response, /Feedback delivered to chat/);
+    assert.doesNotMatch(report.response, /Feedback:/);
     assert.equal(creates, 0);
   });
 

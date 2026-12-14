@@ -7,8 +7,69 @@ type LifecycleItem = AgentSystemLifecyclePresentationItem &
   AgentSystemLifecycleAutomationFacts & {
     stepId?: string;
     remediation?: string;
+    storageMigration?: { database: string; pending: string[] };
     code?: string;
   };
+
+const labels = new Map([
+  ['add-agent', 'registration'],
+  ['set-identity', 'identity'],
+  ['agent-memory-index-ready', 'memory index'],
+  ['agent-memory-keyword-ready', 'keyword search'],
+  ['set-agent-memory', 'memory search'],
+  ['set-agent-models', 'model defaults'],
+  ['agent-ready', 'registration and identity'],
+  ['agent-unchanged', 'registration and identity'],
+  ['agent-models-ready', 'model defaults'],
+  ['agent-models-unchanged', 'model defaults'],
+  ['agent-memory-unchanged', 'memory search'],
+  ['agent-tool-access-ready', 'tool grants'],
+  ['agent-tool-access-unchanged', 'tool grants'],
+  ['set-agent-tool-access', 'tool grants'],
+  ['github-config-ready', 'private CLI configuration'],
+  ['create-github-config', 'private CLI configuration'],
+  ['update-github-config', 'private CLI configuration'],
+  ['github-config-unchanged', 'private CLI configuration'],
+  ['git-signing-allowed-signers-ready', 'SSH allowed signers'],
+  ['git-worktrees-unchanged', 'managed worktree roots'],
+  ['openclaw-exec-path-ready', 'OpenClaw exec path'],
+  ['issue-pickup-ready', 'enrollment and schedule'],
+]);
+
+const pathCodes = new Set([
+  'launcher-ready',
+  'terminal-launcher-ready',
+  'declared-shims-ready',
+  'declared-shims-drift',
+  'environment-export-ready',
+  'environment-export-unchanged',
+  'environment-export-created',
+  'environment-export-updated',
+  'environment-export-drift',
+  'environment-export-missing',
+]);
+
+function displayMessage(item: LifecycleItem) {
+  const { component, message, code, stepId, storageMigration } = item;
+  if (component === 'agent-storage' || component === 'agent-system-storage') {
+    if (storageMigration)
+      return `database: ${storageMigration.database}; pending: ${storageMigration.pending.join(', ')}`;
+    const database = /^\x60(.+)\x60 (is ready|updated|is missing)$/u.exec(message);
+    if (database)
+      return `database: ${database[1]}${database[2] === 'is missing' ? '; missing' : ''}`;
+    return message.replace(
+      /^cannot inspect \x60([^\x60]+)\x60: /u,
+      'database: $1; cannot inspect: ',
+    );
+  }
+  if (component === 'setup' && stepId) {
+    const prefix = `Setup step ${stepId}`;
+    if (message === prefix || message === `${prefix} is ${item.status}.`) return '';
+    if (message.startsWith(prefix + ' does not apply')) return message.slice(prefix.length + 1);
+  }
+  if (code && pathCodes.has(code)) return `path: ${message}`;
+  return labels.get(code ?? '') ?? message;
+}
 
 function maskedId(value: string): string {
   return `***${value.slice(-4)}`;
@@ -18,6 +79,7 @@ function maskedId(value: string): string {
 export default function lifecycleDetails(
   item: LifecycleItem,
   agentId?: string,
+  runtime: 'openclaw' | 'codex' = 'openclaw',
 ): AgentSystemLifecyclePresentationItem {
   const component =
     item.component === 'automations'
@@ -27,10 +89,15 @@ export default function lifecycleDetails(
         : item.component === 'github-intake'
           ? 'github-channel-intake'
           : item.component;
-  let message = item.message;
+  let message = displayMessage(item);
   let status = item.status;
-  if (item.stepId && item.component !== 'automations') message = `id: ${item.stepId}; ${message}`;
-  else if (agentId && ['agent', 'tool-access'].includes(item.component))
+  if (item.stepId && item.component !== 'automations')
+    message = `id: ${item.stepId}${message ? '; ' + message : ''}`;
+  else if (
+    agentId &&
+    (['agent', 'tool-access'].includes(item.component) ||
+      (['models', 'memory'].includes(item.component) && labels.has(item.code ?? '')))
+  )
     message = `id: ${agentId}; ${message}`;
   else if (item.code === 'tool-executables-unavailable')
     message = `tool: ${item.component}; ${message}`;
@@ -114,7 +181,19 @@ export default function lifecycleDetails(
       .replace(/^V2 intake/u, 'intake')
       .replace(/^Intake /u, 'intake ');
   }
-  const text = `${message}${item.remediation ? ` ${item.remediation}` : ''}`;
+  const remediation =
+    item.remediation === 'run Agent System install'
+      ? runtime === 'codex'
+        ? 'run agent-system install'
+        : 'run openclaw agent-system install'
+      : item.component === 'setup'
+        ? item.remediation
+            ?.replace(/^Run install/u, 'run install')
+            .replace(/^Check setup/u, 'check setup')
+        : item.remediation;
+  const text = remediation
+    ? `${message}${message.endsWith('.') ? ' ' : '; '}${remediation}`
+    : message;
   const identifiers = [...text.matchAll(/\b(?:Device|request) ([A-Za-z0-9_-]{8,})/giu)].map(
     (match) => match[1]!,
   );

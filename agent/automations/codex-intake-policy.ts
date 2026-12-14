@@ -9,7 +9,7 @@ import { codexQuietHeartbeatInstructions } from '../codex-heartbeat.ts';
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import { IntakeError } from '../../channels/github/intake/record-store.ts';
-import { githubWorkflowIntervalMinutes } from '../../channels/github/workflow-policy.ts';
+import { githubWorkflowSchedule } from '../../channels/github/workflow-policy.ts';
 
 export const intakeAutomationId = 'github-issue-assignment';
 
@@ -46,11 +46,7 @@ export function codexIntakeJobs(
           displayName: '📥 ISSUE ASSIGNMENTS',
           enabled: !selected.policy.issueAssignment!.paused,
           runtimes: ['codex'],
-          schedule: {
-            kind: 'every',
-            missedRun: 'native',
-            seconds: githubWorkflowIntervalMinutes(selected.policy, 'issueAssignment') * 60,
-          },
+          schedule: githubWorkflowSchedule(selected.policy, 'issueAssignment'),
           thread: { name: 'ISSUE ASSIGNMENTS' },
           model: settings.model ?? coordinatorProfile(manifest.models),
           ...(settings.effort === undefined ? {} : { effort: settings.effort }),

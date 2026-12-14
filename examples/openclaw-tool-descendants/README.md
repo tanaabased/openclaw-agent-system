@@ -23,7 +23,9 @@ Install agent-bound setup, run one native command automation, and verify that bo
 # should install agent-bound setup through the packed plugin
 openclaw-setup --workspace "$TMPDIR/main" --agent-system "$AGENT_SYSTEM_PACKAGE"
 cd "$GITHUB_WORKSPACE/examples/openclaw-tool-descendants"
-if ! openclaw agent-system install --yes --json | jq -e '.outcomes | any(.stepId == "tool-identity" and .status == "updated")'; then
+install_status=0
+openclaw agent-system install --yes --json > "$TMPDIR/descendant-install.json" || install_status=$?
+if test "$install_status" -ne 2 || ! jq -e '.status == "partial" and any(.outcomes[]; .stepId == "tool-identity" and .status == "updated")' "$TMPDIR/descendant-install.json"; then
   grep -Ex 'authority|isolation|launchers|stdin|author|github' setup.stage >&2 || true
   exit 1
 fi
@@ -38,7 +40,10 @@ grep -F 'Descendants Tanaabot <tanaabot@tanaab.dev>' setup.git
 grep -Fx tanaabot setup.github
 test -f setup.complete
 test "$(wc -l < setup.runs | tr -d ' ')" = 1
-openclaw agent-system install --yes --json | jq -e '.outcomes | any(.stepId == "tool-identity" and .status == "unchanged")'
+install_status=0
+openclaw agent-system install --yes --json > "$TMPDIR/descendant-repeat.json" || install_status=$?
+test "$install_status" -eq 2
+jq -e '.status == "partial" and any(.outcomes[]; .stepId == "tool-identity" and .status == "unchanged")' "$TMPDIR/descendant-repeat.json"
 test "$(wc -l < setup.runs | tr -d ' ')" = 1
 
 # should complete a native automation through strict bound launchers exactly once

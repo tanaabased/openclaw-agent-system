@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { cliDiagnosticContext } from '../core/cli-diagnostic-context.ts';
 import { presentDoctor } from '../cli/lifecycle-output.ts';
 import doctorAgentSystem from '../cli/doctor.ts';
-import type { AgentDoctorResult } from '../agent/lifecycle/doctor-service.ts';
+import AgentDoctorService, { type AgentDoctorResult } from '../agent/lifecycle/doctor-service.ts';
 import type { AgentManifestLoadResult } from '../manifest/service.ts';
 import { createCliStyles } from '../cli/output.ts';
 import { doctorFindings } from './lifecycle-presentation-fixtures.ts';
@@ -19,6 +19,57 @@ const manifest: AgentManifestLoadResult = {
 };
 
 describe('cli/doctor', () => {
+  it('should report partial inspection without hiding local drift or blockers', async () => {
+    for (const status of ['healthy', 'drift', 'blocked'] as const) {
+      for (const json of [false, true]) {
+        const output: string[] = [];
+        const errors: string[] = [];
+        const exits: number[] = [];
+        await doctorAgentSystem({
+          doctorService: new AgentDoctorService({
+            lifecycleRegistry: {
+              inspect: async () => [
+                { component: 'agent', code: 'local', message: 'registration', status },
+                {
+                  component: 'automations',
+                  code: 'automation-gateway-unavailable',
+                  message: 'scheduler inspection',
+                  status: 'unavailable',
+                },
+              ],
+            },
+          }),
+          json,
+          manifestService: {
+            loadForAgentId: async () => manifest,
+            loadForCommandDirectory: async () => manifest,
+          },
+          output: {
+            writeStderr: (value) => errors.push(value),
+            writeStdout: (value) => output.push(value),
+          },
+          setExitCode: (code) => exits.push(code),
+          styles: createCliStyles({ NO_COLOR: '1' }),
+          workspaceDir: '/workspace',
+        });
+        assert.deepEqual(exits, [status === 'healthy' ? 2 : 1]);
+        if (json) {
+          const result = JSON.parse(output.join(''));
+          assert.equal(result.status, status === 'healthy' ? 'partial' : status);
+          assert.equal(result.findings[1].status, 'unavailable');
+          assert.equal(errors.join(''), '');
+        } else {
+          assert.match(output.join(''), /partial.*1 unavailable/u);
+          assert.match(output.join(''), /automation\s+unavailable\s+scheduler inspection/u);
+          assert.match(
+            errors.join(''),
+            /gateway unreachable.*rerun openclaw agent-system doctor/su,
+          );
+        }
+      }
+    }
+  });
+
   it('should report required storage updates as blocked in terminal and json', async () => {
     const result: AgentDoctorResult = {
       agentId: 'data',
@@ -65,6 +116,48 @@ describe('cli/doctor', () => {
         assert.match(rendered, /openclaw agent-system install/u);
       }
     }
+  });
+
+  it('should retain independent codex checks alongside standalone migration guidance', () => {
+    const stdout: string[] = [];
+    presentDoctor(
+      {
+        output: { writeStdout: (value) => stdout.push(value), writeStderr() {} },
+        styles: createCliStyles({ NO_COLOR: '1' }),
+        terminalColumns: 160,
+      },
+      { workspaceDir: '/Workspace' },
+      [
+        {
+          component: 'agent-storage',
+          status: 'drift',
+          code: 'agent-storage-migrations-pending',
+          storageMigration: { database: 'Agent.db', pending: ['v1'] },
+          message: '`Agent.db` has pending migrations',
+          remediation: 'run Agent System install',
+        },
+        {
+          component: 'setup',
+          stepId: 'Build',
+          status: 'healthy',
+          code: 'setup-healthy',
+          message: 'Setup step Build is healthy.',
+        },
+        {
+          component: 'shell-launcher',
+          status: 'healthy',
+          code: 'launcher-ready',
+          message: '/Work/Bin/agent-system',
+        },
+      ],
+      'sample',
+      'codex',
+    );
+    const text = stdout.join('');
+    assert.match(text, /database: Agent\.db; pending: v1; run agent-system install/u);
+    assert.match(text, /path: \/Work\/Bin\/agent-system/u);
+    assert.match(text, /setup +healthy +id: Build\n/u);
+    assert.doesNotMatch(text, /openclaw|remaining checks not run|\x60/u);
   });
 
   it('should show recovery alongside a pending database migration', () => {
@@ -265,20 +358,30 @@ describe('cli/doctor', () => {
         const rows = text
           .split('\n')
           .map((row) => row.trim())
-          .filter((row) => /^\S+\s+(blocked|warning|drift|manual|healthy)\s/.test(row));
+          .filter((row) => /^[a-z-]+\s+(blocked|warning|drift|manual|healthy)\s/.test(row));
         assert.deepEqual(
           rows.map((row) => row.split(/\s+/).slice(0, 2)),
           [
+            ['agent', 'healthy'],
+            ['security', 'warning'],
+            ['path', 'drift'],
             ['git', 'blocked'],
             ['github', 'blocked'],
-            ['security', 'warning'],
-            ['github-notifications', 'manual'],
-            ['path', 'drift'],
-            ['agent', 'healthy'],
             ['tool-access', 'healthy'],
+            ['github-notifications', 'manual'],
           ],
         );
-        for (const { message, remediation } of result.findings) {
+        assert.match(
+          text.replace(/\s+/gu, ' '),
+          /2 blocked.*1 drift.*1 warning.*1 manual.*2 healthy/u,
+        );
+        assert.ok(
+          text
+            .replace(/\s+/gu, ' ')
+            .includes('id: ' + result.agentId + '; registration and identity'),
+        );
+        for (const { message, remediation, code } of result.findings) {
+          if (code === 'agent-ready') continue;
           const normalized = text.replace(/\s+/g, ' ');
           assert.ok(normalized.includes(message));
           if (remediation) assert.ok(normalized.includes(remediation));

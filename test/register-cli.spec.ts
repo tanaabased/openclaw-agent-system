@@ -1597,8 +1597,10 @@ describe('cli/register', () => {
       });
       await program.parseAsync(['node', 'openclaw', 'agent-system', command]);
       const rows = output.join('').trim().split('\n');
-      assert.match(rows[0]!, /^agent\s+(healthy|unchanged)$/);
-      assert.ok(rows[1]!.startsWith('  '));
+      const agent = rows.findIndex((row) => /^agent\s+(healthy|unchanged)$/u.test(row));
+      assert.ok(agent > 0);
+      assert.ok(rows[agent + 1]!.startsWith('  '));
+      assert.ok(rows.every((row) => !row.startsWith('·') && !row.endsWith('·')));
       assert.ok(rows.slice(0, -3).every((row) => row.length <= 32));
     }
   });
