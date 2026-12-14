@@ -277,6 +277,14 @@ export function dispatchOwner(record: SharedDispatchRecord) {
     ].map((key) => Reflect.get(record, key)),
   ];
 }
+
+const codexRun = {
+  id: text,
+  automationId: text,
+  currentTimeIso: text,
+  actions: Type.Integer({ minimum: 0, maximum: 12 }),
+};
+
 export function dispatchStateSchema<R extends SharedDispatchRecord>(recordSchema: TSchema) {
   return Type.Object(
     {
@@ -303,13 +311,11 @@ export function dispatchStateSchema<R extends SharedDispatchRecord>(recordSchema
           { additionalProperties: false },
         ),
       ),
+      reviewRun: Type.Optional(Type.Object(codexRun, { additionalProperties: false })),
       run: Type.Optional(
         Type.Object(
           {
-            id: text,
-            automationId: text,
-            currentTimeIso: text,
-            actions: Type.Integer({ minimum: 0, maximum: 12 }),
+            ...codexRun,
             stopped: Type.Optional(Type.Literal('blocked')),
             response: Type.Optional(Type.String({ maxLength: 128000 })),
           },
@@ -370,6 +376,12 @@ export type DispatchState<R extends SharedDispatchRecord> = Static<
   // Read-time reservations only; saves retain the original records, never this projection.
   isolatedRecords?: Array<{ id: string; issueKey: string; intakeId?: string; code: string }>;
 };
+
+type IntakeObservation<R extends SharedDispatchRecord> = Pick<
+  DispatchState<R>,
+  'run' | 'checked' | 'reviewRun'
+>;
+
 /** Both legacy files and early SQLite rows used the original pickup field name. */
 export function normalizeDispatchPickup(state: unknown): unknown {
   if (!state || typeof state !== 'object' || !('projectPickup' in state)) return state;
@@ -982,22 +994,25 @@ export default class DispatchStore<R extends SharedDispatchRecord> {
   }
   async observeIntake<T>(
     run: (
-      state: Pick<DispatchState<R>, 'run' | 'checked'>,
+      state: IntakeObservation<R>,
       save: () => Promise<void>,
       readOwners: () => Pick<DispatchState<R>, 'records' | 'resetGeneration'>,
     ) => Promise<T>,
-    includeOwners = false,
+    workflow: 'assignment' | 'review' = 'assignment',
   ): Promise<T> {
     await this.assertManagement();
-    const snapshot = includeOwners ? await this.readEnvelope() : await this.readHeader();
-    const fields = (state: DispatchState<R>) => ({ run: state.run, checked: state.checked });
+    const snapshot = workflow === 'review' ? await this.readEnvelope() : await this.readHeader();
+    const fields = (state: IntakeObservation<R>) =>
+      workflow === 'review'
+        ? { reviewRun: state.reviewRun }
+        : { run: state.run, checked: state.checked };
     let expected = fields(snapshot);
     const observation = structuredClone(expected);
     return run(
       observation,
       async () => {
         await this.assertManagement();
-        const next = structuredClone({ run: observation.run, checked: observation.checked });
+        const next = structuredClone(fields(observation));
         const { agentStorage, storageScope } = this.contract.persistence;
         await agentStorage.changeObservation(storageScope, this.scope, (stored) => {
           const current = normalizeDispatchPickup(stored);

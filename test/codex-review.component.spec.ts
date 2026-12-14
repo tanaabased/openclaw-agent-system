@@ -248,26 +248,100 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(writes, 0);
   });
 
-  it('should preserve a newer assignment occurrence while review activation is being checked', async () => {
+  for (const first of ['assignment', 'review']) {
+    it(`should finish both scans when ${first} registers first`, async () => {
+      const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+      const assignment = await f.deps.native!.occurrence('intake-thread');
+      const review = { ...assignment, id: 'review-turn', automationId: 'native-review' };
+      deps.native = { ...f.deps.native!, occurrence: async () => review };
+      const checked = { at: f.now, digest: 'a'.repeat(64) };
+      const scanReview = async () => {
+        const result = await call('scan');
+        assert.equal(result.status, 'observed');
+        assert.equal('admitted' in result && result.admitted, 1);
+      };
+      const registerAssignment = () =>
+        journal.observeIntake(async (state, save) => {
+          await acceptCodexIntakeOccurrence(
+            state,
+            assignment,
+            async () => {
+              if (first === 'review') await scanReview();
+            },
+            save,
+          );
+          state.checked = checked;
+          await save();
+        });
+      const activation = deps.activation!;
+      deps.activation = async (pluginData, dependencies, accepted) => {
+        if (first === 'assignment' && !accepted) await registerAssignment();
+        return {
+          ...(await activation(pluginData, dependencies, accepted)),
+          nativeId: review.automationId,
+        };
+      };
+      if (first === 'assignment') await scanReview();
+      else await registerAssignment();
+
+      const connect = f.deps.connect!;
+      f.deps.connect = async (...args) => ({
+        ...(await connect(...args)),
+        getItem: async () => assignedIssue,
+      });
+      assert.equal((await f.next()).status, 'routing-required');
+      const idle = await call('next');
+      assert.equal(idle.status, 'unchanged');
+      assert.ok('quietResponse' in idle && String(idle.quietResponse).includes('native-review'));
+      const state = await journal.read();
+      assert.deepEqual(state.run, { ...assignment, actions: 1 });
+      assert.deepEqual(state.reviewRun, { ...review, actions: 0 });
+      assert.deepEqual(state.checked, checked);
+      assert.equal(state.records.filter((record) => record.reviewAdmission).length, 1);
+      assert.equal(state.records.filter((record) => record.intakeId).length, 1);
+    });
+  }
+
+  it('should stop a stale assignment registration without disturbing the review', async () => {
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    await call('scan');
+    const { reviewRun } = await journal.read();
+    const assignment = await f.deps.native!.occurrence('intake-thread');
+    const newer = { ...assignment, id: 'newer' };
+    await journal.observeIntake(async (state, save) => {
+      await journal.observeIntake((winner, commit) =>
+        acceptCodexIntakeOccurrence(winner, newer, async () => {}, commit),
+      );
+      await assert.rejects(
+        acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
+        {
+          code: 'private-state-snapshot-conflict',
+          conflictReason: 'intake-observation-changed',
+        },
+      );
+    });
+    const state = await journal.read();
+    assert.equal(state.run?.id, newer.id);
+    assert.deepEqual(state.reviewRun, reviewRun);
+  });
+
+  it('should stop a stale scan when a competing review turn registers first', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
     const activation = deps.activation!;
-    const assignment = {
-      id: 'intervening-assignment',
-      automationId: 'issue-assignments',
-      currentTimeIso: new Date(f.now).toISOString(),
-    };
     deps.activation = async (...args) => {
-      await journal.exclusive(
-        (state, save) => acceptCodexIntakeOccurrence(state, assignment, async () => {}, save),
-        false,
-        'occurrence-registration',
-      );
+      deps.activation = activation;
+      const occurrence = await f.deps.native!.occurrence('review-coordinator');
+      deps.native = { ...f.deps.native!, occurrence: async () => ({ ...occurrence, id: 'newer' }) };
+      assert.equal((await call('scan')).status, 'observed');
       return activation(...args);
     };
-    await assert.rejects(call('scan'), /state-snapshot-conflict/);
+    await assert.rejects(call('scan'), {
+      code: 'private-state-snapshot-conflict',
+      conflictReason: 'intake-observation-changed',
+    });
     const state = await journal.read();
-    assert.equal(state.run?.id, assignment.id);
-    assert.equal(state.records.length, 0);
+    assert.equal(state.reviewRun?.id, 'newer');
+    assert.equal(state.records.length, 1);
   });
 
   it('should register issue assignments while a review request lookup is in flight', async () => {
@@ -517,7 +591,10 @@ describe('agent/tasks/review native first review', () => {
     });
     assert.equal(prepared.status, 'prepared');
     const { journal } = await selectCodexTaskContext(f.pluginData, deps);
-    const request = (await journal.read()).records[0]!.request!;
+    const state = await journal.read();
+    assert.equal(state.reviewRun?.actions, 1);
+    assert.equal(state.run, undefined);
+    const request = state.records[0]!.request!;
     assert.equal(request.title, '#3: REVIEW CLOUD CANON SKILL EXCLUSIONS');
     assert.ok(request.prompt.includes('[@receiver](https://github.com/receiver)'));
     assert.ok(request.prompt.includes('owner/repo#3 · Cloud Canon skill exclusions'));

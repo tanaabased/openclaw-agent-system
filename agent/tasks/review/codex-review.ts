@@ -123,11 +123,15 @@ export default async function codexReview(
     : await connectCodexThreads(current.workspace, current.codexHome);
   const native = deps.native ?? codexDispatchNative(connection!.request);
   const registerOccurrence = async (
-    state: Pick<DispatchState, 'run' | 'checked'>,
+    state: Pick<DispatchState, 'reviewRun'>,
     save: () => Promise<void>,
   ) => {
     const inspect = (turnId: string) =>
-      (deps.activation ?? inspectCodexReviewActivation)(pluginData, deps, state.run?.id === turnId);
+      (deps.activation ?? inspectCodexReviewActivation)(
+        pluginData,
+        deps,
+        state.reviewRun?.id === turnId,
+      );
     let scanActivation: Awaited<ReturnType<typeof inspect>> | undefined;
     const occurrence = await native.occurrence(
       caller,
@@ -141,7 +145,7 @@ export default async function codexReview(
     const activation = scanActivation ?? (await inspect(occurrence.id));
     if (activation.threadId !== caller || activation.nativeId !== occurrence.automationId)
       throw new Error('review-native-occurrence-mismatch');
-    await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save);
+    await acceptCodexIntakeOccurrence(state, occurrence, async () => activation, save, 'reviewRun');
     return { occurrence, activation };
   };
   const connect = async (signal: AbortSignal) => {
@@ -250,7 +254,7 @@ export default async function codexReview(
             ),
           };
         },
-        true,
+        'review',
       );
       const signal = new AbortController().signal;
       const client = await connect(signal);
@@ -738,7 +742,7 @@ export default async function codexReview(
             }
           }
           if (input.operation === 'prepare') {
-            if (!operator && state.run && state.run.actions >= 12)
+            if (!operator && state.reviewRun && state.reviewRun.actions >= 12)
               return { status: 'occurrence-budget-exhausted' };
             const context = reviewPreparationContext(
               pending,
@@ -807,7 +811,7 @@ export default async function codexReview(
                 : { type: 'projectless' },
             };
             await fresh(signal);
-            if (!operator && state.run) state.run.actions++;
+            if (!operator && state.reviewRun) state.reviewRun.actions++;
             await save();
             return {
               status: 'prepared',
@@ -885,8 +889,14 @@ export default async function codexReview(
       return {
         status: obstacles.length ? 'obstacles' : 'unchanged',
         presentation,
-        ...(baseline && state.run?.automationId && !obstacles.length
-          ? { quietResponse: codexHeartbeatEnvelope(state.run.automationId, presentation, false) }
+        ...(baseline && state.reviewRun?.automationId && !obstacles.length
+          ? {
+              quietResponse: codexHeartbeatEnvelope(
+                state.reviewRun.automationId,
+                presentation,
+                false,
+              ),
+            }
           : {}),
         ...(obstacles.length ? { obstacles } : {}),
       };

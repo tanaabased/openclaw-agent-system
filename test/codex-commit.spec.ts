@@ -83,21 +83,30 @@ describe('agent/codex-commit', () => {
       }
     });
 
-  it('should reject stale occurrence counters instead of collapsing equal increments', () => {
-    const before = state();
-    before.continuationRun = { id: 'occurrence', actions: 0 };
-    const proposed = structuredClone(before);
-    const current = structuredClone(before);
-    proposed.continuationRun!.actions++;
-    current.continuationRun!.actions++;
-    assert.throws(() => codexCommit().reconcile(before, proposed, current), {
-      code: 'private-state-snapshot-conflict',
+  for (const [key, operation] of [
+    ['run', 'dispatch'],
+    ['reviewRun', 'review'],
+    ['continuationRun', 'continuation'],
+  ] as const) {
+    it(`should reject equal competing increments and stale ${operation} turns`, () => {
+      const before = state();
+      const run = {
+        id: 'occurrence',
+        automationId: 'job',
+        currentTimeIso: '2026-12-01T00:00:00Z',
+        actions: 0,
+      };
+      before[key] = run;
+      const proposed = structuredClone(before);
+      proposed[key]!.actions++;
+      const current = structuredClone(proposed);
+      const commit = codexCommit(1, undefined, operation);
+      const conflict = { code: 'private-state-snapshot-conflict', snapshotConflict: 'occurrence' };
+      assert.throws(() => commit.reconcile(before, proposed, current), conflict);
+      current[key] = { ...run, id: 'successor' };
+      assert.throws(() => commit.reconcile(before, proposed, current), conflict);
     });
-    current.continuationRun = { id: 'successor', actions: 0 };
-    assert.throws(() => codexCommit().reconcile(before, proposed, current), {
-      code: 'private-state-snapshot-conflict',
-    });
-  });
+  }
 
   it('should merge task-local continuation with unrelated counters but retain owner conflicts', () => {
     const before = state();

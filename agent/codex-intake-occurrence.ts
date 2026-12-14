@@ -1,7 +1,7 @@
 import type { codexDispatchNative } from './tasks/dispatch/codex-dispatch-native.ts';
-import type CodexDispatchStore from './tasks/dispatch/codex-dispatch-state.ts';
+import type { DispatchState } from './tasks/dispatch/codex-dispatch-state.ts';
 
-type State = Pick<Awaited<ReturnType<CodexDispatchStore['read']>>, 'run' | 'checked'>;
+type State = Pick<DispatchState, 'run' | 'checked' | 'reviewRun'>;
 type Occurrence = Awaited<ReturnType<ReturnType<typeof codexDispatchNative>['occurrence']>>;
 
 /** check scheduling once per native occurrence; pause never revokes an accepted run. */
@@ -10,14 +10,15 @@ export default async function acceptCodexIntakeOccurrence(
   occurrence: Occurrence,
   assertActive: () => Promise<unknown>,
   save: () => Promise<void>,
+  key: 'run' | 'reviewRun' = 'run',
 ) {
-  if (state.run?.id === occurrence.id) {
-    if (state.run.automationId !== occurrence.automationId)
+  if (state[key]?.id === occurrence.id) {
+    if (state[key].automationId !== occurrence.automationId)
       throw new Error('dispatch-occurrence-mismatch');
     return;
   }
   await assertActive();
-  state.run = { ...occurrence, actions: 0 };
-  delete state.checked;
+  state[key] = { ...occurrence, actions: 0 };
+  if (key === 'run') delete state.checked;
   await save();
 }

@@ -44,7 +44,7 @@ export default function codexCommit(
           },
         );
       };
-      for (const key of ['run', 'continuationRun'] as const) {
+      for (const key of ['run', 'reviewRun', 'continuationRun'] as const) {
         if (
           (operation === undefined || !isDeepStrictEqual(before[key], proposed[key])) &&
           !isDeepStrictEqual(before[key], current[key])

@@ -38,6 +38,7 @@ const passFields = [
   'discoveryProgress',
   'intakeReport',
   'run',
+  'reviewRun',
   'continuationRun',
   'issuePickup',
 ] as const;
