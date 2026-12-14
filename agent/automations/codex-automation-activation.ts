@@ -8,6 +8,7 @@ import { automationHash } from '../automation-hash.ts';
 import {
   codexAutomationDefinition,
   codexAutomationMarker,
+  codexPromptMatches,
   savedMatches,
 } from './codex-automation-plan.ts';
 import { readCodexAutomationSelection } from './codex-automation-state.ts';
@@ -72,7 +73,10 @@ export async function inspectSelectedCodexPickupActivation(
     selected.loaded.manifest.agent.id,
     record.definition.rrule,
   );
-  if (record.definition.prompt !== desired.prompt || record.definition.rrule !== desired.rrule)
+  if (
+    !codexPromptMatches(job, selected.scope, record.definition.prompt) ||
+    record.definition.rrule !== desired.rrule
+  )
     throw new CodexAutomationError(prefix + '-automation-drift');
   if (!acceptedOccurrence && (!job.enabled || record.definition.status !== 'ACTIVE'))
     throw new CodexAutomationError(prefix + '-paused');
@@ -186,10 +190,6 @@ export async function inspectCodexDispatchActivation(
   const actual = saved.find((entry) => entry.id === record?.nativeId);
   if (!retainedWork && !pausedRecovery && actual?.definition.status === 'PAUSED')
     throw new CodexAutomationError('intake-automation-paused');
-  const matchesPrompt = (prompt: string) => {
-    const marker = '\n\n' + codexAutomationMarker(selected.scope, jobId);
-    return job?.payload.kind === 'prompt' && prompt === job.payload.prompt + marker;
-  };
   if (
     (selected.cleanupOnly && (!retainedWork || !selected.policyBlocker)) ||
     (!retainedWork && selected.ledger.pending?.action.manifestId === jobId) ||
@@ -221,7 +221,7 @@ export async function inspectCodexDispatchActivation(
       record.definition.rrule,
     );
     if (
-      record.definition.prompt !== desired.prompt ||
+      !codexPromptMatches(job, selected.scope, record.definition.prompt) ||
       (capability === 'intake' &&
         (record.definition.rrule !== desired.rrule || record.definition.name !== desired.name))
     )
@@ -248,8 +248,7 @@ export async function inspectCodexDispatchActivation(
         !job ||
         job.payload.kind !== 'prompt' ||
         record.removed ||
-        record.definition.status !== 'ACTIVE' ||
-        !matchesPrompt(record.definition.prompt)))
+        record.definition.status !== 'ACTIVE'))
   )
     throw new Error('workflow-schedule-reconciliation-required');
   const authority = {

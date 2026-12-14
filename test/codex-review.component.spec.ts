@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { stringify } from 'smol-toml';
+import { readCodexAutomationSnapshot } from '../agent/automations/codex-automation-snapshot.ts';
+import { codexAutomationDefinition } from '../agent/automations/codex-automation-plan.ts';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -149,6 +152,75 @@ describe('agent/tasks/review native first review', () => {
   });
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
+
+  it('should discover and prepare a review with the previous heartbeat card instructions', async () => {
+    delete deps.activation;
+    const snapshot = await readCodexAutomationSnapshot(f.pluginData, { codexHome: f.codexHome });
+    const job = snapshot.jobs.find(({ id }) => id === 'github-review-request')!;
+    assert.ok(job.payload.kind === 'prompt');
+    const current = codexAutomationDefinition(
+      { ...job, payload: job.payload },
+      snapshot.scope,
+      snapshot.loaded.manifest.agent.id,
+    );
+    const prompt = current.prompt.replace(
+      /Return one quoted intake card.*?after activity\./u,
+      'Use the returned intake cards in the final heartbeat. Keep scan obstacles and verified starts or resumes from this run; omit an empty card after other outcomes.',
+    );
+    assert.notEqual(prompt, current.prompt);
+    const nativeId = 'native-intake';
+    const definition = {
+      ...current,
+      prompt,
+      kind: 'heartbeat' as const,
+      destination: 'thread' as const,
+      targetThreadId: 'review-coordinator',
+      notificationPolicy: null,
+    };
+    await snapshot.writeLedger({
+      ...snapshot.ledger,
+      records: [
+        {
+          id: job.id,
+          nativeId,
+          definition,
+          removed: false,
+          reviewBaseline: { login: account.login.toLowerCase(), at: 0, source: 'activation' },
+        },
+      ],
+    });
+    const dir = join(f.codexHome, 'automations', nativeId);
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, 'automation.toml');
+    const native = {
+      version: 1,
+      id: nativeId,
+      kind: definition.kind,
+      name: current.name,
+      prompt,
+      rrule: current.rrule,
+      status: current.status,
+      target_thread_id: definition.targetThreadId,
+      created_at: 1,
+      updated_at: 1,
+    };
+    await writeFile(file, stringify(native));
+    ci.state = 'settled';
+    const scan = await call('scan');
+    assert.equal('admitted' in scan && scan.admitted, 1);
+    assert.equal((await call('next')).status, 'routing-required');
+    assert.equal(
+      (
+        await call('prepare', {
+          target,
+          assessment: { complexity: 'low', reason: 'Review a single change.' },
+        })
+      ).status,
+      'prepared',
+    );
+    await writeFile(file, stringify({ ...native, prompt: current.prompt }));
+    await assert.rejects(call('scan'), /review-request-automation-drift/);
+  });
 
   it('allows assignment to settle a retirement receipt during Codex provider readback', async () => {
     const { journal } = await selectCodexTaskContext(f.pluginData, f.deps);

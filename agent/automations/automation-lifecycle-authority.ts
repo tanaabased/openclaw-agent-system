@@ -5,7 +5,7 @@ import type { NotificationScheduler } from './automation-readiness.ts';
 import { listNativeAutomations, type AutomationGateway } from './automation-gateway.ts';
 import { AutomationError, AutomationVerificationError } from './automation-errors.ts';
 import { automationReconciliationState } from './automation-drift.ts';
-import { effectiveAutomation, nativeAutomationHash } from './automation-projection.ts';
+import { automationHashMatches, nativeAutomationHash } from './automation-projection.ts';
 import openclawIntakeJobs from './openclaw-intake-policy.ts';
 import type { AgentManifest } from '../../manifest/types.ts';
 import type { AgentManifestLoadResult } from '../../manifest/service.ts';
@@ -45,7 +45,9 @@ export async function verifyAutomationLifecycleRun(
   const record = records[0];
   const declared = openclawIntakeJobs(manifest).find(({ id }) => id === record?.id);
   const installedPrompt =
-    useInstalledPrompt && record?.installedPrompt?.hash === record?.hash
+    useInstalledPrompt &&
+    declared?.origin !== 'builtin' &&
+    record?.installedPrompt?.hash === record?.hash
       ? record?.installedPrompt?.text
       : undefined;
   if (installedPrompt !== undefined && !declared)
@@ -70,8 +72,8 @@ export async function verifyAutomationLifecycleRun(
     if (!acceptedOccurrence && !declared.enabled)
       throw new AutomationVerificationError('declaration-disabled');
     if (
-      !(acceptedOccurrence ? [true, false] : [declared.enabled]).some(
-        (enabled) => record.hash === effectiveAutomation({ ...declared, enabled }, context).hash,
+      !(acceptedOccurrence ? [true, false] : [declared.enabled]).some((enabled) =>
+        automationHashMatches({ ...declared, enabled }, context, record.hash),
       )
     )
       throw Object.assign(new AutomationVerificationError('declaration-hash-mismatch'), {

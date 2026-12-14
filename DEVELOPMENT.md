@@ -7,7 +7,7 @@ references for product behavior.
 
 ## Requirements
 
-- Bun from [.bun-version](./.bun-version) for installs, scripts, and builds
+- Bun 1.4.0 or newer for local installs, scripts, and builds. Use the version in [.bun-version](./.bun-version) to reproduce CI.
 - Node.js from [.node-version](./.node-version) for tests and OpenClaw
 - Homebrew dependencies from [Brewfile](./Brewfile)
 - OpenClaw 2026.12.9 for development (minimum Gateway version: 2026.11.12)

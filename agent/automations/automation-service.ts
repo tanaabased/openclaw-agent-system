@@ -37,6 +37,7 @@ import { AutomationError } from './automation-errors.ts';
 import { automationReconciliationState, commandConfigurationMatches } from './automation-drift.ts';
 import {
   automationPatch,
+  automationHashMatches,
   effectiveAutomation,
   nativeAutomationHash,
   projectAutomation,
@@ -493,7 +494,11 @@ export default class AutomationService {
         delivery: 'unavailable',
       } as const;
     }
-    if (installed?.installedPrompt?.hash === installed?.hash && installed?.installedPrompt) {
+    if (
+      job?.origin !== 'builtin' &&
+      installed?.installedPrompt?.hash === installed?.hash &&
+      installed?.installedPrompt
+    ) {
       const { record, native } = await this.resolveOwned(manifest, workspaceDir, id);
       if (
         record.removed ||
@@ -544,7 +549,7 @@ export default class AutomationService {
     if (desired.payload.outputMaxBytes !== undefined)
       desired.payload.outputMaxBytes = native.payload.outputMaxBytes;
     if (
-      record.hash !== effective.hash ||
+      !automationHashMatches(job, context, record.hash, effective.hash) ||
       nativeAutomationHash(native) !== record.nativeHash ||
       nativeAutomationHash(native) !== nativeAutomationHash(desired)
     )
