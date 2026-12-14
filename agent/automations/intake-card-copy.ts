@@ -1,6 +1,6 @@
 import type { ResolvedAutomation } from '../../manifest/automation-schema.ts';
 
-// Only substitute reviewed card copy in a freshly generated declaration. Never
+// only substitute reviewed card copy in a freshly generated declaration. never
 // strip arbitrary text from a native prompt or relax native-to-ledger equality.
 export const codexReviewCard = {
   current:
@@ -36,7 +36,7 @@ export const pickupCard = {
 };
 
 export function previousCardPrompt(job: ResolvedAutomation, runtime: 'codex' | 'openclaw') {
-  // Both declaration builders reserve these IDs before expanding manifest jobs.
+  // both declaration builders reserve these IDs before expanding manifest jobs.
   if (job.payload.kind !== 'prompt' || !job.runtimes.includes(runtime)) return;
   if (job.origin !== 'builtin' && !(runtime === 'codex' && job.id === 'github-issue-assignment'))
     return;

@@ -16,7 +16,7 @@ import { codexIntakeJobs } from '../agent/automations/codex-intake-policy.ts';
 import type { AgentManifest } from '../manifest/types.ts';
 import { pickupFixture } from './issue-pickup-fixture.ts';
 
-// Reconstruct the shipped copy independently of the compatibility matcher.
+// reconstruct the shipped copy independently of the compatibility matcher.
 function installedPrompt(id: string, runtime: 'codex' | 'openclaw', current: string) {
   if (id === 'github-issue-pickup')
     return current.replace('Never recreate cards,', 'Never reconstruct cards,');
@@ -115,7 +115,7 @@ describe('agent/automation-prompt', () => {
     }
   });
 
-  it('keeps prior card layouts ready and injects current instructions in openclaw', async () => {
+  it('should keep prior card layouts ready and inject current instructions in openclaw', async () => {
     const { policy } = pickupFixture('openclaw');
     policy.reviewRequest = { allowed: policy.issueAssignment!.allowed };
     const manifest: AgentManifest = {
@@ -210,7 +210,7 @@ describe('agent/automation-prompt', () => {
     }
   });
 
-  it('keeps verified codex heartbeats aligned across card edits only', async () => {
+  it('should keep verified codex heartbeats aligned across card edits only', async () => {
     const { policy } = pickupFixture('codex');
     policy.reviewRequest = { allowed: policy.issueAssignment!.allowed };
     const jobs = codexIntakeJobs({

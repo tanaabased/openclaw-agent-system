@@ -60,7 +60,7 @@ export function effectiveAutomation(job: ResolvedAutomation, context: Automation
   };
 }
 
-/** Rebuild the entire prior declaration rather than trusting stored prompt text. */
+/** rebuild the entire prior declaration rather than trusting stored prompt text. */
 export function automationHashMatches(
   job: ResolvedAutomation,
   context: AutomationProjectionContext,

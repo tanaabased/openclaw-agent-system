@@ -153,7 +153,7 @@ describe('agent/tasks/review native first review', () => {
   const call = (operation: string, input: Record<string, unknown> = {}, threadId = deps.threadId) =>
     codexReview(f.pluginData, { action: 'review', operation, ...input }, { ...deps, threadId });
 
-  it('discovers and prepares a review with the previous heartbeat card instructions', async () => {
+  it('should discover and prepare a review with the previous heartbeat card instructions', async () => {
     delete deps.activation;
     const snapshot = await readCodexAutomationSnapshot(f.pluginData, { codexHome: f.codexHome });
     const job = snapshot.jobs.find(({ id }) => id === 'github-review-request')!;
