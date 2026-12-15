@@ -32,9 +32,11 @@ describe('agent/tasks/review native first review', () => {
   let requestAt: number;
   let requestId: string;
   let assignedIssue: typeof f.fixture.item;
+  let linkedIssueNumber: number | undefined;
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
     assignedIssue = structuredClone(f.fixture.item);
+    linkedIssueNumber = undefined;
     const pr = fixturePullRequest(f.fixture);
     f.fixture.item.title = 'Cloud Canon skill exclusions';
     pr.draft = false;
@@ -129,7 +131,10 @@ describe('agent/tasks/review native first review', () => {
               : undefined,
         },
         getReviewCI: async () => ci,
-        getReviewRoutingContext: async () => ({ source: target, linkedIssueStatus: 'missing' }),
+        getReviewRoutingContext: async () =>
+          linkedIssueNumber === undefined
+            ? { source: target, linkedIssueStatus: 'missing' }
+            : { source: target, linkedIssueStatus: 'unique', linkedIssueNumber },
         reviews: {
           listReviews: async () => ({ values: reviews, nextPage: 1 }),
           getReviewComments: async () => [],
@@ -603,6 +608,7 @@ describe('agent/tasks/review native first review', () => {
 
   for (const matching of [true, false]) {
     it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
+      linkedIssueNumber = 82;
       const unrelated = join(f.workspace, 'unrelated');
       await mkdir(unrelated);
       await chmod(unrelated, 0o775);
@@ -639,6 +645,7 @@ describe('agent/tasks/review native first review', () => {
           ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
           : { type: 'projectless' },
       );
+      assert.equal(record.request?.title, '#3: REVIEW #82');
       assert.equal(record.project, undefined);
       assert.equal(record.worktree, undefined);
       f.created();
