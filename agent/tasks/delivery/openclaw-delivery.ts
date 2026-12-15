@@ -18,6 +18,7 @@ import {
   checkpointDeliverySuccessor,
   prepareDeliverySuccessor,
   selectDeliveryDestination,
+  selectCreationDraft,
   deliveryContentUpdate,
   isCommitOnlyDelivery,
 } from './delivery-preparation.ts';
@@ -102,7 +103,10 @@ export default async function openClawDelivery(input: {
   };
   const assertCurrent = () => timed('validate', () => input.assertCurrent());
   const reauthorize = () => timed('reauthorize', () => input.reauthorize());
-  if (action.base !== undefined && !['prepare', 'publish'].includes(action.operation))
+  if (
+    (action.base !== undefined || action.draft !== undefined) &&
+    !['prepare', 'publish'].includes(action.operation)
+  )
     throw invalidDeliveryRequest(action.operation, 'openclaw');
   const save = async () => {
     await timed('receipt-save', () => input.save());
@@ -462,6 +466,7 @@ export default async function openClawDelivery(input: {
     (title !== previous.title || body !== previous.body)
   )
     throw new Error('delivery-content-changed');
+  const creationDraft = selectCreationDraft(previous, action.draft);
   const delivery: NonNullable<OpenClawDispatchRecord['delivery']> = previous ?? {
     id: automationHash({
       admission: intake.id,
@@ -499,13 +504,14 @@ export default async function openClawDelivery(input: {
   if (action.operation === 'prepare')
     return {
       status: 'prepared',
-      operation: { ...delivery, binding, title, body, contentUpdate },
+      operation: { ...delivery, binding, title, body, creationDraft, contentUpdate },
       publishRequest: {
         action: 'delivery' as const,
         operation: 'publish' as const,
         title,
         body,
         ...(action.base !== undefined ? { base } : {}),
+        ...(creationDraft !== undefined ? { draft: creationDraft } : {}),
       },
       instructions:
         'Publish with the authored title and body through native approval when authorized. The runtime resolves the current task, checkout and destination and revalidates them inside publication. Preparation is optional and grants no authority. Honor explicit restrictions and native denials; reconcile uncertain publication through its retained owner.',
@@ -574,6 +580,7 @@ export default async function openClawDelivery(input: {
     delivery.binding = binding;
     delivery.title = title;
     delivery.body = body;
+    delivery.creationDraft = creationDraft;
     if (Object.keys(contentUpdate).length) {
       if (!delivery.contentUpdate) delivery.contentUpdateAttempted = false;
       delivery.contentUpdate = contentUpdate;

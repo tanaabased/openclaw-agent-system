@@ -1,5 +1,6 @@
 import type { FeedbackProvider } from '../agent/tasks/feedback/feedback-provider.ts';
 import assert from 'node:assert/strict';
+import { assertDispatchModelRequest } from '../tools/dispatch/tool-schema.ts';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,11 +48,13 @@ describe('agent/openclaw-delivery', () => {
   let pr: Record<string, unknown> | undefined;
   let input: Omit<Parameters<typeof openClawDelivery>[0], 'action'>;
   let rejectCreation = false;
+  let forceReady = false;
   let prNumber: number, issueOpen: boolean;
   let priorPullRequests: Map<number, Record<string, unknown>>;
   let adopted = false;
   beforeEach(async () => {
     rejectCreation = false;
+    forceReady = false;
     adopted = false;
     root = await realpath(await mkdtemp(join(tmpdir(), 'openclaw-delivery-')));
     prNumber = 7;
@@ -252,6 +255,7 @@ describe('agent/openclaw-delivery', () => {
                     headRef: created.head,
                     headRepository: 'owner/repo',
                     ...created,
+                    ...(forceReady ? { draft: false } : {}),
                   };
                 if (lost || missing) throw new Error('response lost');
                 return response(pr);
@@ -1006,6 +1010,73 @@ describe('agent/openclaw-delivery', () => {
     assert.equal(creates, 1);
     assert.equal(announcement.posts, 1);
     assert.equal(record.delivery!.pushedHead, head);
+  });
+
+  for (const draft of [false, true]) {
+    it(`should create and update one ${draft ? 'draft' : 'ready'} pr without toggling its state`, async () => {
+      const content = { title: 'Fix', body: 'Details', draft };
+      const preview = await request('prepare', content);
+      assert.ok('publishRequest' in preview && preview.publishRequest);
+      assert.equal(preview.publishRequest.draft, draft);
+      assertDispatchModelRequest(preview.publishRequest);
+      assert.equal((await request('publish', content)).status, 'published');
+      assert.equal(pr?.draft, draft);
+      await request('publish', { ...content, title: 'Updated', draft: !draft });
+      assert.equal(pr?.title, 'Updated');
+      assert.equal(pr?.draft, draft);
+      assert.equal(creates, 1);
+    });
+  }
+
+  it('should reject unlinked ready prs on first draft publication', async () => {
+    remote = head;
+    pr = {
+      itemNodeId: 'PR_7',
+      number: 7,
+      state: 'open',
+      baseRef: 'main',
+      headRef: branch,
+      headRepository: 'owner/repo',
+      title: 'Existing',
+      body: 'Preserved',
+      draft: false,
+    };
+    await assert.rejects(
+      request('publish', { title: 'Fix', body: 'Details', draft: true }),
+      /delivery-draft-conflict/,
+    );
+    assert.equal(record.delivery?.pullRequest, undefined);
+    assert.equal(creates, 0);
+    assert.equal(linkWrites, 0);
+    assert.equal(pr.draft, false);
+    assert.equal(pr.title, 'Existing');
+  });
+
+  it('should not accept ready status when github ignored draft creation', async () => {
+    forceReady = true;
+    await assert.rejects(
+      request('publish', { title: 'Fix', body: 'Details', draft: true }),
+      /delivery-draft-unverified/,
+    );
+    assert.equal(creates, 1);
+    assert.equal(linkWrites, 0);
+  });
+
+  it('should retain draft intent after response loss and refuse ready substitutes', async () => {
+    const content = { title: 'Fix', body: 'Details' };
+    lost = true;
+    await assert.rejects(request('publish', { ...content, draft: true }), /response lost/);
+    lost = false;
+    assert.equal(pr?.draft, true);
+    await assert.rejects(
+      request('publish', { ...content, draft: false }),
+      /delivery-content-changed/,
+    );
+    pr!.draft = false;
+    await assert.rejects(request('reconcile'), /delivery-draft-unverified/);
+    pr!.draft = true;
+    assert.equal((await request('publish', content)).status, 'published');
+    assert.equal(creates, 1);
   });
 
   it('should retry pr creation after a definite provider rejection', async () => {

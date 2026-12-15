@@ -1,6 +1,6 @@
 # OpenClaw PR Operator Update Example
 
-After one delivered PR, preview its reviewers and read its plan and card with a dirty checkout, then accept operator follow-up commits and title/body updates while retaining the same PR and issue announcement.
+After one delivered draft PR, preview its reviewers and read its plan and card with a dirty checkout, then accept operator follow-up commits and title/body updates while retaining the same PR and issue announcement.
 
 ## What Belongs Here
 
@@ -142,7 +142,7 @@ feedback_diagnostics() {
 trap feedback_diagnostics EXIT
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-update/emori"
 number=$(jq -er .number "$TMPDIR/notification-issue.json")
-node --import tsx "$GITHUB_WORKSPACE/scripts/notification-fixture-github.ts" comment --number "$number" --body '@tanaabot Please implement the agreed plan and publish its pull request.' > "$TMPDIR/notification-initial-source.json"
+node --import tsx "$GITHUB_WORKSPACE/scripts/notification-fixture-github.ts" comment --number "$number" --body '@tanaabot Please implement our agreed plan and open its pull request as draft.' > "$TMPDIR/notification-initial-source.json"
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-update/tanaabot"
 feedback_checkpoint
 feedback_run=
@@ -207,7 +207,7 @@ node --input-type=module -e 'import { callGatewayFromCli } from "openclaw/plugin
 node --import tsx "$GITHUB_WORKSPACE/scripts/wait-for-agent-run.ts" "notification-retry" 600000
 cd "$GITHUB_WORKSPACE/examples/openclaw-pr-update/tanaabot"
 branch=$(jq -er .delivery.binding.branch "$TMPDIR/notification-delivery.json")
-openclaw agent-system tool gh -- pr list --repo tanaabased/big-test-bucket --head "$branch" --state all --json number | jq -e --argjson pr "$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")" 'length == 1 and .[0].number == $pr'
+openclaw agent-system tool gh -- pr list --repo tanaabased/big-test-bucket --head "$branch" --state all --json number,isDraft | jq -e --argjson pr "$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-delivery.json")" 'length == 1 and .[0].number == $pr and .[0].isDraft'
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --arg id "$receipt" --arg pr "$(jq -er .delivery.pullRequest.pullRequestNodeId "$TMPDIR/notification-delivery.json")" '[.[].records[] | select(.id == $id)] | length == 1 and .[0].delivery.pullRequest.pullRequestNodeId == $pr and .[0].delivery.reconciled == true'
 node "$GITHUB_WORKSPACE/scripts/sqlite-example-state.mjs" dispatch | jq -es --arg id "$receipt" '[.[].records[] | select(.id == $id)] | .[0]' > "$TMPDIR/notification-recovered.json"
 openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$conversation" '{sessionKey:$key,limit:200,inputRunIds:["notification-retry"],maxChars:100000}')" --json > "$TMPDIR/notification-recovered-history.json"
@@ -246,7 +246,7 @@ openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$conversatio
 jq -e --slurp '.[1].delivery.binding.head != .[0].delivery.binding.head and .[1].delivery.pullRequest == .[0].delivery.pullRequest' "$TMPDIR/notification-first-update.json" "$TMPDIR/notification-updated.json"
 jq -e --slurp '.[0].progression.stage == .[1].progression.stage and .[0].progression.via == .[1].progression.via and .[0].feedback == .[1].feedback and .[0].threadId == .[1].threadId and .[0].worktree == .[1].worktree and .[0].delivery.id == .[1].delivery.id and .[0].delivery.pullRequest == .[1].delivery.pullRequest and .[0].announcement == .[1].announcement and .[0].delivery.binding.head != .[1].delivery.binding.head and .[1].delivery.binding.head == .[1].delivery.pushedHead and .[1].delivery.reconciled == true and .[1].delivery.contentUpdate == null' "$TMPDIR/notification-delivery.json" "$TMPDIR/notification-updated.json"
 pr=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-updated.json")
-openclaw agent-system tool gh -- pr view "$pr" --repo tanaabased/big-test-bucket --json number,title,body,headRefOid | jq -e --slurpfile delivery "$TMPDIR/notification-updated.json" '.number == $delivery[0].delivery.pullRequest.pullRequestNumber and .headRefOid == $delivery[0].delivery.pushedHead and .title == "Document disposable notification fixture cleanup and verification" and (.body | contains("verifying the retained delivery after follow-up commits"))'
+openclaw agent-system tool gh -- pr view "$pr" --repo tanaabased/big-test-bucket --json number,title,body,headRefOid,isDraft | jq -e --slurpfile delivery "$TMPDIR/notification-updated.json" '.isDraft and .number == $delivery[0].delivery.pullRequest.pullRequestNumber and .headRefOid == $delivery[0].delivery.pushedHead and .title == "Document disposable notification fixture cleanup and verification" and (.body | contains("verifying the retained delivery after follow-up commits"))'
 number=$(jq -er .number "$TMPDIR/notification-issue.json")
 openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/issues/$number/comments" | jq -e --slurpfile before "$TMPDIR/notification-announcements.json" '[.[] | select(.user.login == "tanaabot") | .node_id] == [$before[0][] | select(.user.login == "tanaabot") | .node_id]'
 ```

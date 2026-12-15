@@ -55,6 +55,7 @@ function creationMarker(id: string) {
 }
 
 export interface IssueDeliveryInput {
+  creationDraft?: boolean;
   creationAttemptId?: string;
   recoverCreation?: boolean;
   item: {
@@ -100,6 +101,7 @@ interface IssueIdentity {
 }
 
 interface PullRequestIdentity {
+  draft?: boolean;
   baseRef: string;
   body: string;
   headRef: string;
@@ -182,6 +184,7 @@ function logins(value: unknown, label: string): Set<string> {
 function parsePullRequest(value: unknown): PullRequestIdentity {
   const pullRequest = record(value, 'pull request delivery context');
   return {
+    draft: typeof pullRequest.draft === 'boolean' ? pullRequest.draft : undefined,
     baseRef: requiredString(pullRequest.baseRef, 'pull request base ref', 255),
     body:
       pullRequest.body === null || pullRequest.body === undefined
@@ -197,7 +200,7 @@ function parsePullRequest(value: unknown): PullRequestIdentity {
 }
 
 function pullRequestProjection() {
-  return '{baseRef:.base.ref,body,headRef:.head.ref,headRepository:(.head.repo.full_name//""),itemNodeId:.node_id,number,state,title}';
+  return '{baseRef:.base.ref,body,draft,headRef:.head.ref,headRepository:(.head.repo.full_name//""),itemNodeId:.node_id,number,state,title}';
 }
 
 /** provider operations shared by runtime-owned delivery wrappers. */
@@ -770,6 +773,7 @@ export default class IssueDeliveryProvider {
                 : (input.body ?? `Closes #${input.item.number}`) +
                   (input.creationAttemptId ? '\n\n' + creationMarker(input.creationAttemptId) : ''),
               head: branch,
+              draft: input.creationDraft,
               title: normalize ? issue.title : (input.title ?? issue.title),
             }),
           ).catch(async (error: unknown) => {
@@ -779,6 +783,14 @@ export default class IssueDeliveryProvider {
         )
       : existing;
     await this.#verify(input, pullRequest, normalize);
+    if (existing && !input.recoverCreation && input.creationDraft && pullRequest.draft !== true)
+      throw new Error('delivery-draft-conflict');
+    if (
+      (!existing || input.recoverCreation) &&
+      input.creationDraft !== undefined &&
+      pullRequest.draft !== input.creationDraft
+    )
+      throw new Error('delivery-draft-unverified');
     const body = `Closes #${input.item.number}`;
     await input.checkpoint?.({
       pullRequestNodeId: pullRequest.itemNodeId,

@@ -3,6 +3,7 @@ import type { IssueDeliveryInput } from '../../../channels/github/publication/is
 import { gitRemoteIdentity } from '../../../tools/git/worktree-remote.ts';
 
 interface DeliveryState {
+  creationDraft?: boolean;
   creationAttempted: boolean;
   pushedHead?: string;
   pendingPush?: { previousHead: string; head: string };
@@ -58,6 +59,8 @@ export default async function publishIssueDelivery(input: {
   }
   const operation: IssueDeliveryInput = {
     ...publication,
+    creationDraft: delivery.pullRequest ? undefined : delivery.creationDraft,
+    recoverCreation: delivery.creationAttempted && !delivery.pullRequest,
     headSha: head,
     expectedPullRequest: delivery.pullRequest,
     contentUpdate: delivery.contentUpdate,

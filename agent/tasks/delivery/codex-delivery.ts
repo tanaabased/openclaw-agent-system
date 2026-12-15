@@ -59,6 +59,7 @@ import {
   checkpointDeliverySuccessor,
   prepareDeliverySuccessor,
   selectDeliveryDestination,
+  selectCreationDraft,
   deliveryContentUpdate,
   isCommitOnlyDelivery,
 } from './delivery-preparation.ts';
@@ -102,6 +103,7 @@ const requestSchema = Type.Object(
     material: Type.Optional(implementationMaterialSchema),
     publicText: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
     base: Type.Optional(deliveryBaseSchema),
+    draft: Type.Optional(Type.Boolean()),
     title: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: '\\S' })),
     body: Type.Optional(Type.String({ maxLength: 65536 })),
   },
@@ -219,7 +221,10 @@ async function runCodexDeliveryScoped(
       input.pullRequest !== undefined)
   )
     throw invalidDeliveryRequest(input.action, 'codex');
-  if (input.base !== undefined && !['prepare', 'publish'].includes(input.action))
+  if (
+    (input.base !== undefined || input.draft !== undefined) &&
+    !['prepare', 'publish'].includes(input.action)
+  )
     throw invalidDeliveryRequest(input.action, 'codex');
   if (input.pullRequest !== undefined && !['bind', 'link'].includes(input.action))
     throw invalidDeliveryRequest(input.action, 'codex');
@@ -847,7 +852,9 @@ async function runCodexDeliveryScoped(
               signal,
             })
           : undefined;
+      const creationDraft = selectCreationDraft(previous, input.draft);
       const delivery: IssueDeliveryState = {
+        creationDraft,
         id:
           previous?.id ??
           automationHash({
@@ -917,6 +924,7 @@ async function runCodexDeliveryScoped(
             title: delivery.title,
             body: delivery.body,
             ...(input.base !== undefined ? { base } : {}),
+            ...(creationDraft !== undefined ? { draft: creationDraft } : {}),
           },
           currentPullRequest: taskPullRequest(record),
           instruction:
