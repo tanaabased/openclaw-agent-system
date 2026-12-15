@@ -783,6 +783,8 @@ export default class IssueDeliveryProvider {
         )
       : existing;
     await this.#verify(input, pullRequest, normalize);
+    if (existing && !input.recoverCreation && input.creationDraft && pullRequest.draft !== true)
+      throw new Error('delivery-draft-conflict');
     if (
       (!existing || input.recoverCreation) &&
       input.creationDraft !== undefined &&

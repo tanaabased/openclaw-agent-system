@@ -59,7 +59,7 @@ export default async function publishIssueDelivery(input: {
   }
   const operation: IssueDeliveryInput = {
     ...publication,
-    creationDraft: delivery.creationDraft,
+    creationDraft: delivery.pullRequest ? undefined : delivery.creationDraft,
     recoverCreation: delivery.creationAttempted && !delivery.pullRequest,
     headSha: head,
     expectedPullRequest: delivery.pullRequest,

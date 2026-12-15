@@ -1028,6 +1028,30 @@ describe('agent/openclaw-delivery', () => {
     });
   }
 
+  it('should reject unlinked ready prs on first draft publication', async () => {
+    remote = head;
+    pr = {
+      itemNodeId: 'PR_7',
+      number: 7,
+      state: 'open',
+      baseRef: 'main',
+      headRef: branch,
+      headRepository: 'owner/repo',
+      title: 'Existing',
+      body: 'Preserved',
+      draft: false,
+    };
+    await assert.rejects(
+      request('publish', { title: 'Fix', body: 'Details', draft: true }),
+      /delivery-draft-conflict/,
+    );
+    assert.equal(record.delivery?.pullRequest, undefined);
+    assert.equal(creates, 0);
+    assert.equal(linkWrites, 0);
+    assert.equal(pr.draft, false);
+    assert.equal(pr.title, 'Existing');
+  });
+
   it('should not accept ready status when github ignored draft creation', async () => {
     forceReady = true;
     await assert.rejects(

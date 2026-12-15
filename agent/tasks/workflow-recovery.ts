@@ -99,6 +99,10 @@ export default function workflowRecovery(code: string, diagnostic?: ProviderDiag
       'Replacement could not verify an idle predecessor with an ended completed native turn.',
       'Let the exact predecessor finish and restore native activity readback before previewing again. Idle, missing or interrupted history alone is insufficient; no successor was reserved.',
     ],
+    'delivery-draft-conflict': [
+      'This branch already has one unlinked PR. GitHub did not confirm draft status.',
+      'Check whether this PR is ready for review. Ask before using it. Do not change its status or open another PR.',
+    ],
     'delivery-draft-unverified': [
       'GitHub did not confirm requested draft or ready status.',
       'Check PR status on GitHub and reconcile original creation. Never open another PR or change review status automatically.',
