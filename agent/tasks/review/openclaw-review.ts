@@ -891,11 +891,12 @@ export default async function openClawReview(
             const context = reviewPreparationContext(record, observed.ci.head, manifestDigest);
             assertRoutingInstructions(instructions, record.routingInstructions);
             if (input.overrides && !manual) throw new Error('review-operator-selection-required');
+            const routingContext = JSON.parse(context);
             const routing = reviewModelRouting({
               models: manifest.models,
               manifestDigest,
               runtime: 'openclaw',
-              context: JSON.parse(context),
+              context: routingContext,
               assessment: input.assessment,
               overrides: input.overrides ?? admission.selections,
             });
@@ -905,7 +906,14 @@ export default async function openClawReview(
               key: 'agent:' + manifest.agent.id + ':dashboard:agent-system-review-' + record.id,
               idempotencyKey: record.id,
               agentId: manifest.agent.id,
-              label: reviewOpening(admission, url, observed.item.title, input.title).title,
+              label: reviewOpening(
+                admission,
+                url,
+                observed.item.title,
+                input.title,
+                undefined,
+                routingContext.linkedIssueNumber,
+              ).title,
               category: managedGroupName(admission.repository.name, 512),
               cwd: current.workspace,
               model: routing.candidate.model,
