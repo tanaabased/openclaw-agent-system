@@ -60,6 +60,7 @@ import {
   prepareDeliverySuccessor,
   selectDeliveryDestination,
   selectCreationDraft,
+  selectIssueClosure,
   deliveryContentUpdate,
   isCommitOnlyDelivery,
 } from './delivery-preparation.ts';
@@ -104,6 +105,7 @@ const requestSchema = Type.Object(
     publicText: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
     base: Type.Optional(deliveryBaseSchema),
     draft: Type.Optional(Type.Boolean()),
+    closeIssue: Type.Optional(Type.Boolean()),
     title: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: '\\S' })),
     body: Type.Optional(Type.String({ maxLength: 65536 })),
   },
@@ -222,7 +224,7 @@ async function runCodexDeliveryScoped(
   )
     throw invalidDeliveryRequest(input.action, 'codex');
   if (
-    (input.base !== undefined || input.draft !== undefined) &&
+    (input.base !== undefined || input.draft !== undefined || input.closeIssue !== undefined) &&
     !['prepare', 'publish'].includes(input.action)
   )
     throw invalidDeliveryRequest(input.action, 'codex');
@@ -900,6 +902,13 @@ async function runCodexDeliveryScoped(
         (delivery.title !== previous.title || delivery.body !== previous.body)
       )
         throw new Error('delivery-content-changed');
+      const closeIssue = selectIssueClosure(
+        previous,
+        input.closeIssue,
+        Boolean(adoptedPullRequest || adopted),
+        delivery.body,
+      );
+      delivery.closeIssue = closeIssue;
       const contentUpdate = deliveryContentUpdate(previous, delivery);
       if (Object.keys(contentUpdate).length) {
         delivery.contentUpdate = contentUpdate;
@@ -924,6 +933,7 @@ async function runCodexDeliveryScoped(
             title: delivery.title,
             body: delivery.body,
             ...(input.base !== undefined ? { base } : {}),
+            ...(closeIssue === false ? { closeIssue } : {}),
             ...(creationDraft !== undefined ? { draft: creationDraft } : {}),
           },
           currentPullRequest: taskPullRequest(record),
@@ -968,7 +978,7 @@ async function runCodexDeliveryScoped(
             adopted,
             headSha: head,
             repositoryNodeId: intake.repository.nodeId,
-            linkIssue: !adoptedPullRequest && !adopted,
+            linkIssue: closeIssue,
             adoptedPullRequest,
             contentUpdate: delivery.contentUpdate,
           };

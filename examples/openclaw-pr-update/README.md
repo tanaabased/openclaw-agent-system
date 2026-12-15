@@ -4,6 +4,7 @@ After one delivered draft PR, preview its reviewers and read its plan and card w
 
 ## What Belongs Here
 
+- Non-closing draft publication and subsequent revisions retain task tracking without GitHub closing references.
 - Reviewer preview from current configuration without requesting a review, and plan/card readback with uncommitted edits without another announcement.
 - Native operator binding to the exact retained PR without changing earlier publication receipts, then operator-driven changes to committed content and PR title/body.
 - An advanced pushed head with unchanged issue, chat, checkout, PR identity, feedback receipts, and announcement.
@@ -246,10 +247,17 @@ openclaw-fixture-gateway chat.history --params "$(jq -nc --arg key "$conversatio
 jq -e --slurp '.[1].delivery.binding.head != .[0].delivery.binding.head and .[1].delivery.pullRequest == .[0].delivery.pullRequest' "$TMPDIR/notification-first-update.json" "$TMPDIR/notification-updated.json"
 jq -e --slurp '.[0].progression.stage == .[1].progression.stage and .[0].progression.via == .[1].progression.via and .[0].feedback == .[1].feedback and .[0].threadId == .[1].threadId and .[0].worktree == .[1].worktree and .[0].delivery.id == .[1].delivery.id and .[0].delivery.pullRequest == .[1].delivery.pullRequest and .[0].announcement == .[1].announcement and .[0].delivery.binding.head != .[1].delivery.binding.head and .[1].delivery.binding.head == .[1].delivery.pushedHead and .[1].delivery.reconciled == true and .[1].delivery.contentUpdate == null' "$TMPDIR/notification-delivery.json" "$TMPDIR/notification-updated.json"
 pr=$(jq -er .delivery.pullRequest.pullRequestNumber "$TMPDIR/notification-updated.json")
-openclaw agent-system tool gh -- pr view "$pr" --repo tanaabased/big-test-bucket --json number,title,body,headRefOid,isDraft | jq -e --slurpfile delivery "$TMPDIR/notification-updated.json" '.isDraft and .number == $delivery[0].delivery.pullRequest.pullRequestNumber and .headRefOid == $delivery[0].delivery.pushedHead and .title == "Document disposable notification fixture cleanup and verification" and (.body | contains("verifying the retained delivery after follow-up commits"))'
+openclaw agent-system tool gh -- pr view "$pr" --repo tanaabased/big-test-bucket --json number,title,body,headRefOid,isDraft,closingIssuesReferences | jq -e --slurpfile delivery "$TMPDIR/notification-updated.json" '.closingIssuesReferences == [] and .isDraft and .number == $delivery[0].delivery.pullRequest.pullRequestNumber and .headRefOid == $delivery[0].delivery.pushedHead and .title == "Document disposable notification fixture cleanup and verification" and (.body | contains("verifying the retained delivery after follow-up commits"))'
 number=$(jq -er .number "$TMPDIR/notification-issue.json")
 openclaw agent-system tool gh -- api "repos/tanaabased/big-test-bucket/issues/$number/comments" | jq -e --slurpfile before "$TMPDIR/notification-announcements.json" '[.[] | select(.user.login == "tanaabot") | .node_id] == [$before[0][] | select(.user.login == "tanaabot") | .node_id]'
 ```
+
+## Manual merge acceptance
+
+Only with explicit merge permission in disposable repositories, publish with
+`closeIssue: false` against its default branch. Confirm task association and empty
+`closingIssuesReferences`, merge that exact PR, then verify GitHub reports
+`MERGED` for that PR and `OPEN` for its tracked issue. CI never merges shared fixtures.
 
 ## Native skill acceptance still required
 
