@@ -62,10 +62,7 @@ PATH="$GITHUB_WORKSPACE/examples/openclaw-runtimes/host-bin:$PATH" openclaw-gate
 
 ```bash
 # should rebuild readable sandbox git input after restarting from the old rename
-if [[ "$GITHUB_ACTIONS" != true || "$OPENCLAW_STATE_DIR" != "$RUNNER_TEMP"/* ]]; then
-  echo 'Expected disposable GitHub Actions Gateway state' >&2
-  exit 1
-fi
+node "$GITHUB_WORKSPACE/scripts/check-fixture-state.mjs" || exit 1
 openclaw-gateway stop --timeout 340
 wrapper="$OPENCLAW_STATE_DIR/tmp/agent-git/git"
 fail_wrapper_check() {
