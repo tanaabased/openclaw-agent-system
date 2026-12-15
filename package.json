@@ -79,8 +79,8 @@
       "minGatewayVersion": "2026.11.12"
     },
     "build": {
-      "openclawVersion": "2026.12.10",
-      "pluginSdkVersion": "2026.12.10"
+      "openclawVersion": "2026.12.11",
+      "pluginSdkVersion": "2026.12.11"
     },
     "channel": {
       "id": "agent-system-github",
@@ -193,7 +193,7 @@
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.7.0",
     "mocha": "^11.7.6",
-    "openclaw": "2026.12.10",
+    "openclaw": "2026.12.11",
     "prettier": "^3.9.6",
     "shellcheck": "^4.1.0",
     "tsx": "^4.22.4",
