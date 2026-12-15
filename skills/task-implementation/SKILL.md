@@ -135,7 +135,9 @@ When the requested work is complete and appropriately verified, create or update
 PR suitable for review and merge; a pilot or partial PR requires explicit direction.
 Use the existing delivery owner for publication. For managed delivery, call `publish`
 with authored `title` and `body`; the runtime resolves task, source, checkout and
-destination. Do not supply task IDs or digests. `prepare` is an optional read-only
+destination. For new PRs, pass `draft: true` to `publish` and any `prepare` preview
+when requested explicitly or by operator default. Never substitute ready status.
+Updates preserve existing PR status. Do not supply task IDs or digests. `prepare` is an optional read-only
 preview. Initial linkage and supported native
 attachment are one independent operation. The current PR association is editable
 metadata: operator-directed `delivery link` (`action: delivery`, `operation: link`
@@ -149,6 +151,12 @@ update to the originating issue through the delivery announcement operation, usi
 the configured reply skill. A presentation or announcement failure does not block
 conversation. Later substantial PR updates may repeat the card and use Task Update;
 reuse the current association and do not repeat the initial announcement.
+
+For review feedback, consider advisory comments and explain material deferrals or
+declines. A comment does not cancel a change request. After a CI retry, compare the
+working tree and local commits with the published PR. Publish accepted fixes within
+scope or report what is pending. Check the actual edits and CI on the new GitHub
+head before reporting delivery; rerunning checks alone changes no code.
 
 When follow-up work calls for another review, check the live head, outstanding
 requests and submitted reviews together immediately before requesting it

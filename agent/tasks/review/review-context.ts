@@ -44,15 +44,19 @@ export function reviewOpening(
   title?: string,
   suggestedTitle?: string,
   requester = admission.origin.kind === 'request' ? admission.origin.requester.login : undefined,
+  linkedIssueNumber?: number,
 ) {
   const repository = admission.repository.owner.login + '/' + admission.repository.name;
   return {
-    title: issueChatTitle(
-      suggestedTitle?.trim() || title || '',
-      admission.issue.number,
-      repository,
-      'review',
-    ),
+    title:
+      linkedIssueNumber === undefined
+        ? issueChatTitle(
+            suggestedTitle?.trim() || title || '',
+            admission.issue.number,
+            repository,
+            'review',
+          )
+        : `#${admission.issue.number}: REVIEW #${linkedIssueNumber}`,
     prompt: reviewRequested(repository, admission.issue.number, title, url, requester),
   };
 }
@@ -64,7 +68,8 @@ export const reviewerInstructions = [
   'For cancelled tests, check the current revision, replacements, job annotations and workflow history. Ignore superseded attempts and diagnose upstream failures. Only for a confirmed recoverable automatic cancellation without a replacement, check discussion and chat, then ask the verified PR author in the formal review to rerun the affected job once per cancelled attempt. Link the job and identify the attempt. Report manual or unclear cancellations and persistent infrastructure problems without requesting retries.',
   'You are the reviewer identified by reviewer.login, not the PR author. If your review supplies requested feedback, say what the author should do now; do not tell them to wait for that same feedback from you.',
   'Publish grouped findings as a formal review through dispatch review publish. Include the PR author in the summary when requesting repairs. Use COMMENT, REQUEST_CHANGES or APPROVE based on actual findings. Approval is allowed on the first pass after a complete review and current acceptable CI; passing tests alone do not justify it.',
-  'Use dispatch review context only if trusted turn context is missing. Publication resolves the current chat and reviewed revision internally; supply only draft:{event,body,comments:[{path,line,side,body,startLine?,startSide?}]}. Reconcile uncertain publication with dispatch review reconcile and no draft. Lead with the returned published review presentation. To recover missing display output, reconcile the original submission without another draft. Never repeat a native or provider denial, or bypass the shared publication owner.',
+  'Before APPROVE, read all pages of GitHub reviews and inline findings from every reviewer. COMMENTED is advisory and never clears CHANGES_REQUESTED. Ignore PENDING; APPROVED covers only its commit. For each CHANGES_REQUESTED or DISMISSED review, include a draft.resolutions entry per nonempty summary (also an empty review without findings) and per top-level inline comment: {source: exact GitHub permalink, disposition: "addressed" or "withdrawn", evidence: specific current published code/test evidence for every request there or verified authority and explicit withdrawal}. Only for DISMISSED, inspect dismissal history and use "not-required" with evidence if never blocking. Recover truncated content. Withhold approval on missing evidence; neither dismissal nor thread closure proves repair. Report addressed, waived and open suggestions separately from GitHub merge restrictions. Open suggestions do not veto approval. Only when authorized, resolve your own settled threads individually after verifying root authorship and rereading replies; verify the result. Never bulk-resolve.',
+  'Use dispatch review context only if trusted turn context is missing. Publication resolves the current chat and reviewed revision internally; supply only draft:{event,body,resolutions?,comments:[{path,line,side,body,startLine?,startSide?}]}. Reconcile uncertain publication with dispatch review reconcile and no draft. Lead with the returned published review presentation. To recover missing display output, reconcile the original submission without another draft. Never repeat a native or provider denial, or bypass the shared publication owner.',
 ].join('\n\n');
 
 export async function codexReviewContext(input: Parameters<typeof reviewContext>[0]) {

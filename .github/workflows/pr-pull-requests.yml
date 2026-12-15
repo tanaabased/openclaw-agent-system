@@ -43,6 +43,10 @@ jobs:
         run: HOMEBREW_NO_AUTO_UPDATE= brew update-if-needed
       - name: Install OpenClaw
         uses: tanaabased/actions/setup-openclaw@v1
+        with:
+          export-env: |
+            OPENCLAW_STATE_DIR
+            OPENCLAW_CONFIG_PATH
       - name: Install Node
         uses: tanaabased/actions/setup-node@v1
       - name: Install Bun

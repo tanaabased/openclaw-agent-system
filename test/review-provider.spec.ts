@@ -264,7 +264,37 @@ describe('channels/github/provider/review routing context', () => {
       );
       assert.equal(result.linkedIssueStatus, nodes.length ? 'ambiguous' : 'missing');
       assert.equal(result.linkedIssue, undefined);
+      assert.equal(result.linkedIssueNumber, undefined);
     }
+  });
+
+  it('keeps a verified issue number when optional routing metadata is unavailable', async () => {
+    const result = await reviewRoutingContext(
+      {
+        request: async ([endpoint]) => {
+          assert.equal(endpoint, 'graphql');
+          return page({
+            data: {
+              repository: {
+                pullRequest: {
+                  closingIssuesReferences: {
+                    nodes: [
+                      { number: 82, repository: { name: 'repo', owner: { login: 'owner' } } },
+                    ],
+                    pageInfo: { hasNextPage: false },
+                  },
+                },
+              },
+            },
+          });
+        },
+      },
+      'owner',
+      'repo',
+      83,
+    );
+    assert.equal(result.linkedIssueNumber, 82);
+    assert.equal(result.linkedIssueStatus, 'unavailable');
   });
 
   it('should preserve unavailable linkage as uncertainty', async () => {

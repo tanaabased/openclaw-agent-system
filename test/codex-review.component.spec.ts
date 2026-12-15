@@ -32,9 +32,11 @@ describe('agent/tasks/review native first review', () => {
   let requestAt: number;
   let requestId: string;
   let assignedIssue: typeof f.fixture.item;
+  let linkedIssueNumber: number | undefined;
   const target = 'https://github.com/owner/repo/pull/3';
   beforeEach(async () => {
     assignedIssue = structuredClone(f.fixture.item);
+    linkedIssueNumber = undefined;
     const pr = fixturePullRequest(f.fixture);
     f.fixture.item.title = 'Cloud Canon skill exclusions';
     pr.draft = false;
@@ -129,7 +131,10 @@ describe('agent/tasks/review native first review', () => {
               : undefined,
         },
         getReviewCI: async () => ci,
-        getReviewRoutingContext: async () => ({ source: target, linkedIssueStatus: 'missing' }),
+        getReviewRoutingContext: async () =>
+          linkedIssueNumber === undefined
+            ? { source: target, linkedIssueStatus: 'missing' }
+            : { source: target, linkedIssueStatus: 'unique', linkedIssueNumber },
         reviews: {
           listReviews: async () => ({ values: reviews, nextPage: 1 }),
           getReviewComments: async () => [],
@@ -603,6 +608,7 @@ describe('agent/tasks/review native first review', () => {
 
   for (const matching of [true, false]) {
     it(`should prepare ${matching ? 'only the matching local project' : 'a projectless review when no project matches'}`, async () => {
+      linkedIssueNumber = 82;
       const unrelated = join(f.workspace, 'unrelated');
       await mkdir(unrelated);
       await chmod(unrelated, 0o775);
@@ -639,6 +645,7 @@ describe('agent/tasks/review native first review', () => {
           ? { type: 'project', projectId: saved.projectId, environment: { type: 'local' } }
           : { type: 'projectless' },
       );
+      assert.equal(record.request?.title, '#3: REVIEW #82');
       assert.equal(record.project, undefined);
       assert.equal(record.worktree, undefined);
       f.created();
@@ -929,7 +936,28 @@ describe('agent/tasks/review native first review', () => {
   it('should revisit settled evidence in the same chat without replaying a confirmed review', async () => {
     await start();
     const publish = (event: string, body: string) =>
-      call('publish', { draft: { event, body, comments: [] } }, 'issue-thread');
+      call(
+        'publish',
+        {
+          draft: {
+            event,
+            body,
+            comments: [],
+            ...(event === 'APPROVE'
+              ? {
+                  resolutions: [
+                    {
+                      source: reviews[0]!.url,
+                      disposition: 'addressed',
+                      evidence: 'The same-head retry passed the failing assertion.',
+                    },
+                  ],
+                }
+              : {}),
+          },
+        },
+        'issue-thread',
+      );
     assert.equal((await publish('REQUEST_CHANGES', 'The assertion fails.')).status, 'published');
     ci.passing = true;
     assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
@@ -941,6 +969,15 @@ describe('agent/tasks/review native first review', () => {
     );
     Object.assign(f.native!, { turnId: 'updated-turn', status: 'active', turnEnded: false });
     requestId = 'E_during_review';
+    await assert.rejects(
+      call(
+        'publish',
+        { draft: { event: 'APPROVE', body: 'Green CI.', comments: [] } },
+        'issue-thread',
+      ),
+      /review-draft-invalid|resolutions/u,
+    );
+    assert.equal(writes, 1);
     assert.equal(
       (await publish('APPROVE', 'The new result resolves the finding.')).status,
       'published',

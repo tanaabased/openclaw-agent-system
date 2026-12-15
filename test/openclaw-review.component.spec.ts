@@ -67,7 +67,9 @@ describe('openclaw independent review', () => {
       number === feedbackPR.number ? feedbackPR : ciPR;
     provider.getReviewRoutingContext = async (_owner, _name, number) => ({
       source: `https://github.com/owner/repo/pull/${number}`,
-      linkedIssueStatus: 'missing',
+      ...(number === feedbackPR.number
+        ? { linkedIssueStatus: 'unique' as const, linkedIssueNumber: 82 }
+        : { linkedIssueStatus: 'ambiguous' as const }),
     });
     let searched = [feedbackPR];
     provider.discoverReviewRequests = async () => ({
@@ -162,6 +164,7 @@ describe('openclaw independent review', () => {
     assert.equal(f.sends().length, 0);
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();
+    assert.equal(existing.request?.label, '#6: REVIEW #82');
     const reviewer = existing.threadId!;
     comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
     const { journal } = await f.service.scope(f.manifest, f.root);
@@ -496,7 +499,7 @@ describe('openclaw independent review', () => {
         const target = 'https://github.com/owner/repo/pull/6';
         provider.getReviewRoutingContext = async () => ({
           source: target,
-          linkedIssueStatus: 'missing',
+          linkedIssueStatus: 'ambiguous',
         });
         deps.connect = async () => provider;
         deps.reviewBaseline = async () => at;
@@ -1127,24 +1130,19 @@ describe('openclaw independent review', () => {
         assert.equal(f.sends().length, 1);
         assert.equal((await check()).changed, false);
         const owner = (await f.record()).threadId!;
-        const publish = (operation: 'context' | 'publish' | 'reconcile') =>
+        const publish = (
+          operation: 'context' | 'publish' | 'reconcile',
+          draft: Record<string, unknown> = {
+            event: 'REQUEST_CHANGES',
+            body: '@operator Repair the failing assertion.',
+            comments: [],
+          },
+        ) =>
           f.service.runModel(
             f.manifest,
             f.root,
             { ...f.child, sessionKey: owner, sessionId: String(f.session!.sessionId) },
-            {
-              action: 'review',
-              operation,
-              ...(operation === 'publish'
-                ? {
-                    draft: {
-                      event: 'REQUEST_CHANGES',
-                      body: '@operator Repair the failing assertion.',
-                      comments: [],
-                    },
-                  }
-                : {}),
-            },
+            { action: 'review', operation, ...(operation === 'publish' ? { draft } : {}) },
           );
         const connect = deps.connect;
         deps.connect = async () => {
@@ -1285,7 +1283,21 @@ describe('openclaw independent review', () => {
         requestId = 'E_before_lost_response';
         const retainedRun = f.child.runId;
         f.child.runId = 'later-review-turn';
-        await assert.rejects(publish('publish'));
+        const approval = { event: 'APPROVE', body: 'Verified the repair.', comments: [] };
+        await assert.rejects(publish('publish', approval), /review-draft-invalid|resolutions/u);
+        assert.equal(reviews.length, 1);
+        await assert.rejects(
+          publish('publish', {
+            ...approval,
+            resolutions: [
+              {
+                source: reviews[0]!.url,
+                disposition: 'addressed',
+                evidence: 'The published revision fixes the assertion.',
+              },
+            ],
+          }),
+        );
         const listed = provider.reviews.listReviews;
         provider.reviews.listReviews = async () => ({ values: [], nextPage: 1 });
         assert.equal((await publish('reconcile')).status, 'publication-uncertain');

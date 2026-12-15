@@ -25,6 +25,40 @@ export type ReviewPublicationProvider = {
   reviews: Pick<GitHubWorkEventClient['reviews'], 'getReviewComments' | 'listReviews' | 'submit'>;
 };
 
+// use the complete pre-submit review scan, not latest-per-author or thread counts.
+// the reviewer judges the evidence; the publisher checks coverage before reserving a write.
+async function checkResolutions(
+  draft: ReviewDraft,
+  requests: GitHubPullRequestReview[],
+  commentsFor: (
+    id: number,
+  ) => ReturnType<ReviewPublicationProvider['reviews']['getReviewComments']>,
+) {
+  const remaining = new Map(draft.resolutions?.map((entry) => [entry.source, entry]));
+  if (remaining.size !== (draft.resolutions?.length ?? 0))
+    throw new ReviewDraftValidationError('Supply only one resolution per source.');
+  for (const review of requests) {
+    const comments = (await commentsFor(review.databaseId)).filter((comment) => !comment.replyToId);
+    const sources =
+      review.body.trim() || !comments.length || review.bodyTruncated
+        ? [review, ...comments]
+        : comments;
+    for (const source of sources) {
+      const entry = remaining.get(source.url);
+      if (!entry || (entry.disposition === 'not-required' && review.state !== 'DISMISSED'))
+        throw new ReviewDraftValidationError(
+          'Before approval, verify the published fix or authorized withdrawal and include draft.resolutions evidence for ' +
+            source.url,
+        );
+      remaining.delete(source.url);
+    }
+  }
+  if (remaining.size)
+    throw new ReviewDraftValidationError(
+      'Recheck the PR: draft.resolutions contains an unexpected source.',
+    );
+}
+
 /** formal reviews share authorization, sanitization, serialization and uncertain-write reconciliation. */
 export default function reviewPublisher(
   input: {
@@ -62,6 +96,10 @@ export default function reviewPublisher(
     }
   };
   const draft = structuredClone(input.draft);
+  if (draft.resolutions?.length && draft.event !== 'APPROVE')
+    throw new ReviewDraftValidationError('Use draft.resolutions only for APPROVE.');
+  for (const [index, entry] of (draft.resolutions ?? []).entries())
+    reviewText(entry.evidence, 'draft.resolutions.' + index + '.evidence');
   draft.body = reviewText(draft.body, 'draft.body');
   if (input.authorLogin !== undefined) {
     if (
@@ -89,6 +127,7 @@ export default function reviewPublisher(
   }
   const { repositoryOwner: owner, repositoryName: name, number } = input.item;
   let connected: Awaited<ReturnType<typeof dependencies.connect>> | undefined;
+  const requests: GitHubPullRequestReview[] = [];
   const publisher = new GitHubNotificationCommentPublisher({
     ...dependencies,
     beforeCreate: async (body) => {
@@ -97,6 +136,10 @@ export default function reviewPublisher(
         { ...draft, body },
         client.maximumCommentCharacters ?? defaultMaximumCommentCharacters,
       );
+      if (draft.event === 'APPROVE')
+        await checkResolutions(draft, requests, (id) =>
+          client.reviews.getReviewComments(owner, name, number, id),
+        );
       const item = await client.getItem(owner, name, number);
       if (
         item.itemType !== 'pull-request' ||
@@ -172,10 +215,13 @@ export default function reviewPublisher(
       return {
         client: {
           findOwnIssueComment: async (_owner, _name, _number, marker) => {
+            requests.length = 0;
             let found: Awaited<ReturnType<typeof verify>> | undefined;
             for (let page = 1; ;) {
               const result = await client.reviews.listReviews(owner, name, number, page);
               for (const review of result.values) {
+                if (review.state === 'CHANGES_REQUESTED' || review.state === 'DISMISSED')
+                  requests.push(review);
                 if (
                   review.author?.nodeId !== client.identity.nodeId ||
                   !review.body.includes(marker)

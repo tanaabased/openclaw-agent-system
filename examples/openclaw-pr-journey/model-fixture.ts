@@ -204,6 +204,7 @@ interface PRFixtureOptions {
   verifyCheckoutShell?: boolean;
   assessmentSkill?: string;
   explicitInitialLink?: boolean;
+  createDraft?: boolean;
   initialQuestion?: boolean;
   incorporateCollaborator?: boolean;
   independentReview?: boolean;
@@ -435,6 +436,41 @@ function respond(
       path && patch.includes('+Close disposable test issues after capturing their evidence.'),
     );
     const fixed = patch.includes('+Keep feedback changes on the original PR.');
+    const resolutions = [];
+    if (fixed) {
+      const route = 'repos' + new URL(evidence.source).pathname.replace('/pull/', '/pulls/');
+      const requests = result('review-requests');
+      if (!requests)
+        return call('review-requests', 'agent_system_github', {
+          argv: [
+            'api',
+            route + '/reviews',
+            '--jq',
+            '[.[] | select(.state == "CHANGES_REQUESTED") | {id, html_url}]',
+          ],
+        });
+      const [request] = JSON.parse(String(requests.stdout));
+      const comments = result('review-comments');
+      if (!comments)
+        return call('review-comments', 'agent_system_github', {
+          argv: [
+            'api',
+            route + '/reviews/' + request.id + '/comments',
+            '--jq',
+            '[.[] | .html_url]',
+          ],
+        });
+      const findings = JSON.parse(String(comments.stdout));
+      assert.equal(findings.length, 2);
+      assert.ok(patch.includes('collaborator-' + route.split('/').at(-1) + '.txt'));
+      for (const source of [request.html_url, ...findings])
+        resolutions.push({
+          source,
+          disposition: 'addressed',
+          evidence:
+            'The published diff includes the continuity note and preserves the collaborator file.',
+        });
+    }
     const published = result('review-publish');
     if (!published)
       return dispatch('review-publish', {
@@ -443,6 +479,7 @@ function respond(
         draft: fixed
           ? {
               event: 'APPROVE',
+              resolutions,
               body: 'Verified the continuity note on the repaired PR.',
               comments: [],
             }
@@ -690,12 +727,15 @@ function respond(
       }
       const title = 'Document disposable notification fixture cleanup';
       const body = 'Document closing disposable test issues after their evidence is captured.';
+      const publicationContent = initial
+        ? { title, body, ...(options.createDraft ? { draft: true } : {}) }
+        : {};
       const delivery = result('feedback-delivery-prepare');
       if (!delivery)
         return dispatch('feedback-delivery-prepare', {
           action: 'delivery',
           operation: 'prepare',
-          ...(initial ? { title, body } : {}),
+          ...publicationContent,
         });
       if (delivery.status !== 'prepared') return;
       let delivered = result('feedback-delivery-publish');
@@ -703,7 +743,7 @@ function respond(
         return dispatch('feedback-delivery-publish', {
           action: 'delivery',
           operation: 'publish',
-          ...(initial ? { title, body } : {}),
+          ...publicationContent,
         });
       for (let index = 0; index < 3 && isPendingDelivery(delivered); index++) {
         const prepared = result(`feedback-link-prepare-${index}`);
@@ -711,7 +751,7 @@ function respond(
           return dispatch(`feedback-link-prepare-${index}`, {
             action: 'delivery',
             operation: 'prepare',
-            ...(initial ? { title, body } : {}),
+            ...publicationContent,
           });
         if (prepared.status !== 'prepared') return;
         // feedback's waiting envelope may omit the receipt; preparation reads the saved operation.
@@ -728,7 +768,7 @@ function respond(
           return dispatch(`feedback-link-publish-${index}`, {
             action: 'delivery',
             operation: 'publish',
-            ...(initial ? { title, body } : {}),
+            ...publicationContent,
           });
         delivered = published;
       }
@@ -1218,6 +1258,8 @@ export function createPRExampleScenario(
     toolCalls: [
       ...(options.independentReview
         ? [
+            { id: prefix + 'review-requests', name: 'agent_system_github' },
+            { id: prefix + 'review-comments', name: 'agent_system_github' },
             { id: prefix + 'review-diff', name: 'agent_system_github' },
             { id: prefix + 'review-skill', name: 'read' },
           ]

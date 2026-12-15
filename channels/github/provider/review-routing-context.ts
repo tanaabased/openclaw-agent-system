@@ -10,6 +10,7 @@ import type { RoutingMetadata } from './routing-metadata.ts';
 export interface ReviewRoutingContext {
   source: string;
   linkedIssue?: { source: string; title: string; metadata?: RoutingMetadata };
+  linkedIssueNumber?: number;
   linkedIssueStatus: 'unique' | 'missing' | 'ambiguous' | 'unavailable';
 }
 
@@ -20,6 +21,7 @@ export default async function reviewRoutingContext(
   number: number,
 ): Promise<ReviewRoutingContext> {
   const source = `https://github.com/${owner}/${name}/pull/${number}`;
+  let linkedIssueNumber: number | undefined;
   // Provider links, not arbitrary URLs or instructions in the PR body, select metadata.
   try {
     const response = await api.request(
@@ -56,6 +58,7 @@ export default async function reviewRoutingContext(
     );
     const issueName = githubResponseString(issueRepo.name, 'linked issue repository');
     const issueNumber = githubResponsePositiveInteger(issue.number, 'linked issue number');
+    linkedIssueNumber = issueNumber;
     const context = await readItemContext(
       api,
       issueOwner,
@@ -69,6 +72,7 @@ export default async function reviewRoutingContext(
     return {
       source,
       linkedIssueStatus: 'unique',
+      linkedIssueNumber,
       linkedIssue: {
         source: `https://github.com/${issueOwner}/${issueName}/issues/${issueNumber}`,
         title: context.title,
@@ -76,6 +80,10 @@ export default async function reviewRoutingContext(
       },
     };
   } catch {
-    return { source, linkedIssueStatus: 'unavailable' };
+    return {
+      source,
+      linkedIssueStatus: 'unavailable',
+      ...(linkedIssueNumber !== undefined ? { linkedIssueNumber } : {}),
+    };
   }
 }

@@ -3,6 +3,15 @@ import type IssueDeliveryProvider from '../../../channels/github/publication/iss
 import type { SharedDispatchRecord } from '../dispatch/dispatch-state.ts';
 import type { IssueDeliveryState } from './issue-delivery-state.ts';
 
+/** only creation owns draft state; uncertain retries must keep original intent. */
+export function selectCreationDraft(previous: IssueDeliveryState | undefined, requested?: boolean) {
+  if (previous?.pullRequest) return;
+  const retained = previous?.creationDraft;
+  if (previous?.creationAttempted && requested !== undefined && requested !== (retained ?? false))
+    throw new Error('delivery-content-changed');
+  return requested ?? retained;
+}
+
 export function selectDeliveryDestination(input: {
   requestedBase?: string;
   repositoryDefault: string;
