@@ -44,15 +44,19 @@ export function reviewOpening(
   title?: string,
   suggestedTitle?: string,
   requester = admission.origin.kind === 'request' ? admission.origin.requester.login : undefined,
+  linkedIssueNumber?: number,
 ) {
   const repository = admission.repository.owner.login + '/' + admission.repository.name;
   return {
-    title: issueChatTitle(
-      suggestedTitle?.trim() || title || '',
-      admission.issue.number,
-      repository,
-      'review',
-    ),
+    title:
+      linkedIssueNumber === undefined
+        ? issueChatTitle(
+            suggestedTitle?.trim() || title || '',
+            admission.issue.number,
+            repository,
+            'review',
+          )
+        : `#${admission.issue.number}: REVIEW #${linkedIssueNumber}`,
     prompt: reviewRequested(repository, admission.issue.number, title, url, requester),
   };
 }

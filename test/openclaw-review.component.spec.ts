@@ -67,7 +67,9 @@ describe('openclaw independent review', () => {
       number === feedbackPR.number ? feedbackPR : ciPR;
     provider.getReviewRoutingContext = async (_owner, _name, number) => ({
       source: `https://github.com/owner/repo/pull/${number}`,
-      linkedIssueStatus: 'missing',
+      ...(number === feedbackPR.number
+        ? { linkedIssueStatus: 'unique' as const, linkedIssueNumber: 82 }
+        : { linkedIssueStatus: 'ambiguous' as const }),
     });
     let searched = [feedbackPR];
     provider.discoverReviewRequests = async () => ({
@@ -162,6 +164,7 @@ describe('openclaw independent review', () => {
     assert.equal(f.sends().length, 0);
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();
+    assert.equal(existing.request?.label, '#6: REVIEW #82');
     const reviewer = existing.threadId!;
     comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
     const { journal } = await f.service.scope(f.manifest, f.root);
@@ -496,7 +499,7 @@ describe('openclaw independent review', () => {
         const target = 'https://github.com/owner/repo/pull/6';
         provider.getReviewRoutingContext = async () => ({
           source: target,
-          linkedIssueStatus: 'missing',
+          linkedIssueStatus: 'ambiguous',
         });
         deps.connect = async () => provider;
         deps.reviewBaseline = async () => at;
