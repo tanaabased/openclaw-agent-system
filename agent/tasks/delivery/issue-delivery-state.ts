@@ -28,6 +28,7 @@ export const issueDeliveryStateSchema = Type.Object(
     ),
     title: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     body: Type.Optional(Type.String({ maxLength: 65536 })),
+    creationDraft: Type.Optional(Type.Boolean()),
     creationAttempted: Type.Boolean(),
     publicationRun: Type.Optional(Type.String({ format: 'uuid' })),
     publicationAttempt: Type.Optional(Type.String({ format: 'uuid' })),

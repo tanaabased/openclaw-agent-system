@@ -449,6 +449,48 @@ describe('agent/codex-delivery', () => {
     assert.equal(gitCalls.filter((args) => args.includes('push')).length, 1);
   });
 
+  for (const draft of [false, true]) {
+    it(`should create and update one ${draft ? 'draft' : 'ready'} pr without toggling its state`, async () => {
+      const content = { title: 'Fix', body: 'Details', draft };
+      const preview = await request('prepare', content);
+      assert.ok('publishRequest' in preview && preview.publishRequest);
+      assert.equal(preview.publishRequest.draft, draft);
+      assert.equal((await request('publish', content)).status, 'published');
+      assert.equal(pr?.draft, draft);
+      await request('publish', { ...content, title: 'Updated', draft: !draft });
+      assert.equal(pr?.title, 'Updated');
+      assert.equal(pr?.draft, draft);
+      assert.equal(creates, 1);
+    });
+  }
+
+  it('should not accept ready status when github ignored draft creation', async () => {
+    forceReady = true;
+    await assert.rejects(
+      request('publish', { title: 'Fix', body: 'Details', draft: true }),
+      /delivery-draft-unverified/,
+    );
+    assert.equal(creates, 1);
+    assert.equal(linkWrites, 0);
+  });
+
+  it('should retain draft intent after response loss and refuse ready substitutes', async () => {
+    const content = { title: 'Fix', body: 'Details' };
+    lostCreateResponse = true;
+    await assert.rejects(request('publish', { ...content, draft: true }), /response lost/);
+    lostCreateResponse = false;
+    assert.equal(pr?.draft, true);
+    await assert.rejects(
+      request('publish', { ...content, draft: false }),
+      /delivery-content-changed/,
+    );
+    pr!.draft = false;
+    await assert.rejects(request('publish', content), /delivery-draft-unverified/);
+    pr!.draft = true;
+    assert.equal((await request('publish', content)).status, 'published');
+    assert.equal(creates, 1);
+  });
+
   it('should retry pr creation after a definite provider rejection', async () => {
     rejectCreation = true;
     await assert.rejects(publish(), /403/);
@@ -623,7 +665,9 @@ describe('agent/codex-delivery', () => {
     assert.equal(gitCalls.filter((args) => args.includes('push')).length, 1);
   });
   let rejectCreation = false;
+  let forceReady = false;
   beforeEach(async () => {
+    forceReady = false;
     rejectCreation = false;
     root = await realpath(await mkdtemp(join(tmpdir(), 'codex_delivery-')));
     workspace = join(root, 'workspace');
@@ -834,6 +878,7 @@ describe('agent/codex-delivery', () => {
                 headRef: created.head,
                 headRepository: 'owner/repo',
                 ...created,
+                ...(forceReady ? { draft: false } : {}),
               };
               if (lostCreateResponse) throw new Error('create response lost');
               return result(pr);

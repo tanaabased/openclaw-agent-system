@@ -204,6 +204,7 @@ interface PRFixtureOptions {
   verifyCheckoutShell?: boolean;
   assessmentSkill?: string;
   explicitInitialLink?: boolean;
+  createDraft?: boolean;
   initialQuestion?: boolean;
   incorporateCollaborator?: boolean;
   independentReview?: boolean;
@@ -726,12 +727,15 @@ function respond(
       }
       const title = 'Document disposable notification fixture cleanup';
       const body = 'Document closing disposable test issues after their evidence is captured.';
+      const publicationContent = initial
+        ? { title, body, ...(options.createDraft ? { draft: true } : {}) }
+        : {};
       const delivery = result('feedback-delivery-prepare');
       if (!delivery)
         return dispatch('feedback-delivery-prepare', {
           action: 'delivery',
           operation: 'prepare',
-          ...(initial ? { title, body } : {}),
+          ...publicationContent,
         });
       if (delivery.status !== 'prepared') return;
       let delivered = result('feedback-delivery-publish');
@@ -739,7 +743,7 @@ function respond(
         return dispatch('feedback-delivery-publish', {
           action: 'delivery',
           operation: 'publish',
-          ...(initial ? { title, body } : {}),
+          ...publicationContent,
         });
       for (let index = 0; index < 3 && isPendingDelivery(delivered); index++) {
         const prepared = result(`feedback-link-prepare-${index}`);
@@ -747,7 +751,7 @@ function respond(
           return dispatch(`feedback-link-prepare-${index}`, {
             action: 'delivery',
             operation: 'prepare',
-            ...(initial ? { title, body } : {}),
+            ...publicationContent,
           });
         if (prepared.status !== 'prepared') return;
         // feedback's waiting envelope may omit the receipt; preparation reads the saved operation.
@@ -764,7 +768,7 @@ function respond(
           return dispatch(`feedback-link-publish-${index}`, {
             action: 'delivery',
             operation: 'publish',
-            ...(initial ? { title, body } : {}),
+            ...publicationContent,
           });
         delivered = published;
       }
