@@ -471,7 +471,7 @@ export default async function openClawDelivery(input: {
     previous,
     action.closeIssue,
     Boolean(adoptedPullRequest || adopted),
-    body,
+    { title, body },
   );
   const creationDraft = selectCreationDraft(previous, action.draft);
   const delivery: NonNullable<OpenClawDispatchRecord['delivery']> = previous ?? {

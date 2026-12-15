@@ -906,7 +906,7 @@ async function runCodexDeliveryScoped(
         previous,
         input.closeIssue,
         Boolean(adoptedPullRequest || adopted),
-        delivery.body,
+        delivery,
       );
       delivery.closeIssue = closeIssue;
       const contentUpdate = deliveryContentUpdate(previous, delivery);

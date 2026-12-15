@@ -1078,6 +1078,18 @@ describe('agent/openclaw-delivery', () => {
     assert.equal(record.delivery?.reconciled, false);
   });
 
+  it('should reject closing titles before non-closing creation and title-only updates', async () => {
+    const content = { title: 'Fixes #3', body: 'Refs #3', closeIssue: false };
+    await assert.rejects(request('publish', content), /delivery-closing-keyword-conflict/);
+    assert.equal(creates, 0);
+    await request('publish', { ...content, title: 'Partial' });
+    await assert.rejects(
+      request('publish', { title: content.title }),
+      /delivery-closing-keyword-conflict/,
+    );
+    assert.equal(pr?.title, 'Partial');
+  });
+
   it('should retain non-closing publication through lost creation and later edits', async () => {
     const content = { title: 'Partial', body: 'Refs #3', closeIssue: false };
     const preview = await request('prepare', content);

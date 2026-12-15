@@ -901,7 +901,7 @@ export default class IssueDeliveryProvider {
 
   async #verifyNonClosing(input: IssueDeliveryInput, pullRequest: PullRequestIdentity) {
     if (input.linkIssue !== false) return;
-    // Include keyword-derived links, not just manually added relationships.
+    // include keyword-derived links, not just manually added relationships.
     const observed = record(
       await this.#github(
         this.client,
