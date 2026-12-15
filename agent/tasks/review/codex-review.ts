@@ -778,6 +778,7 @@ export default async function codexReview(
               },
               deps.git,
             );
+            const routingContext = JSON.parse(context);
             let settings: { model: string; thinking: string };
             if (pending.creationFailure) {
               settings = pending.creationFailure;
@@ -786,7 +787,7 @@ export default async function codexReview(
                 models: current.manifest.models,
                 manifestDigest: current.digest,
                 runtime: 'codex',
-                context: JSON.parse(context),
+                context: routingContext,
                 assessment: input.assessment,
                 overrides: input.overrides ?? admission.selections,
               });
@@ -803,7 +804,14 @@ export default async function codexReview(
             delete pending.preparationObservation;
             pending.reviewObservation = observation.fingerprint;
             pending.request = {
-              ...reviewOpening(admission, target, item.title, input.title),
+              ...reviewOpening(
+                admission,
+                target,
+                item.title,
+                input.title,
+                undefined,
+                routingContext.linkedIssueNumber,
+              ),
               model: settings.model,
               thinking: settings.thinking,
               target: project
