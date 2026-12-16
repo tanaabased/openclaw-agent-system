@@ -2,7 +2,7 @@
 set -eu
 phase=$1
 # The host gives exec its own TMPDIR; keep receipts beside the fixture owner.
-state=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)/.temp
+state=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)/.temp
 start_step() {
   step=$1
   printf '%s\n' "$step" > "$state/worktree-$phase.current-step"
@@ -26,27 +26,22 @@ start_step git-command
 err=$(mktemp)
 status=0
 root=$(agent-system-git rev-parse --show-toplevel 2>"$err") || status=$?
-reason=unclassified
-if ! test -s "$err"; then
-  reason=none
-elif grep -Fq 'agent-system-git: not found' "$err"; then
-  reason=launcher-not-found
-elif grep -Fq 'not a git repository' "$err"; then
-  reason=not-a-repository
-elif grep -Fq 'database is locked' "$err"; then
-  reason=database-locked
-elif grep -Fq 'command-context-' "$err"; then
-  reason=$(grep -Eo 'command-context-(context-unresolved|issuer-inactive|issuer-unavailable|connection-failed|connection-timeout|authority-rejected|scope-rejected|manifest-unavailable|invalid)' "$err" | head -1)
+# Report only known error codes or fixed phrases, never paths or credentials.
+reason=$(grep -Eio 'command-context-(context-unresolved|issuer-inactive|issuer-unavailable|connection-failed|connection-timeout|authority-rejected|scope-rejected|manifest-unavailable|invalid)|code=(agent_not_resolved|approval_denied|capability_not_configured|configuration_unavailable|credential_unavailable|execution_cancelled|execution_failed|execution_timed_out|invalid_arguments|operation_unclassified|resource_cleanup_failed|tool_identity_mismatch|tool_unavailable)|active agent binding|not a git repository|database is locked|permission denied|not found|unknown command|unknown option|cannot find module|could not complete|working directory|EACCES|ENOENT|SQLITE_BUSY|invalid config' "$err" | sort -u | paste -sd, -)
+if ! test -s "$err"; then reason=none; fi
+binding=missing
+if test -n "${AGENT_SYSTEM_EXEC_AUTHORITY:-}" && test -n "${AGENT_SYSTEM_EXEC_CAPABILITY:-}"; then
+  binding=present
 fi
 rm -f "$err"
 case "$root" in
-  "$expected") result=expected-checkout ;;
+  "$expected") result='expected-checkout' ;;
   "") result=empty ;;
   "${state%/.temp}") result=agent-workspace ;;
   *"$expected"*) result=checkout-with-extra-output ;;
   *) result=other ;;
 esac
-printf 'git exit=%s stderr=%s root=%s\n' "$status" "$reason" "$result" > "$state/worktree-$phase.git"
+printf 'git exit=%s stderr=%s root=%s binding=%s\n' "$status" "${reason:-unclassified}" "$result" "$binding" > "$state/worktree-$phase.git"
 test "$status" -eq 0
 start_step git-root
 test "$root" = "$expected"

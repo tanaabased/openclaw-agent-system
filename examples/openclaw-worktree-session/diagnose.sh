@@ -1,6 +1,6 @@
 #!/bin/sh
 phase=$1
-state=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)/.temp
+state=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)/.temp
 printf 'worktree %s: %s failed (exit %s)\n' "$phase" "$2" "$3"
 if test -s "$state/worktree-$phase.git"; then
   cat "$state/worktree-$phase.git"
