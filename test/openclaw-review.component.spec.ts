@@ -167,6 +167,15 @@ describe('openclaw independent review', () => {
     await assert.rejects(call('prepare'), { code: 'review-prepare-target-required' });
     await assert.rejects(prepare(99), /review-target-unavailable/);
     assert.equal(f.sends().length, 0);
+    if (!moved) {
+      // draft conversion after routing must stop even explicitly targeted preparation.
+      firstRevision.draft = true;
+      assert.equal((await prepare(feedbackPR.number)).status, 'draft');
+      assert.equal(f.creates().length, 0);
+      assert.equal(f.sends().length, 0);
+      firstRevision.draft = false;
+      assert.equal((await call('next')).status, 'routing-required');
+    }
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();
     assert.equal(existing.request?.label, '#6: REVIEW #82');
