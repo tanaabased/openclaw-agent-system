@@ -276,6 +276,15 @@ describe('channels/github/publication/formal review', () => {
     assert.equal(f.state.writes, 1);
   });
 
+  it('blocks verdicts when reviewed work returns to draft without changing head', async () => {
+    const f = fixture('APPROVE');
+    const publisher = f.publisher();
+    f.pr.draft = true;
+    await assert.rejects(publisher.publish(), /review-publication-revision-changed/);
+    assert.equal(f.state.attempts, 0);
+    assert.equal(f.state.writes, 0);
+  });
+
   it('should reject approval of failed ci but permit a changes-requested review', async () => {
     const f = fixture('APPROVE');
     f.state.ci.passing = false;

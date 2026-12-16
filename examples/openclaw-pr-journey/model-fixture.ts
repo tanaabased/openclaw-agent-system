@@ -418,6 +418,10 @@ function respond(
       assert.equal(published.status, 'published');
       return { content: String(published.presentation) };
     }
+    const move = openClawAIMockToolResultText(messages, prefix + 'review-move');
+    if (move === undefined)
+      return call('review-move', 'session_project', { action: 'move', projectId: 'fixture' });
+    assert.match(move, /dispatch workspace/i);
     const context = result('review-context');
     if (!context) return dispatch('review-context', { action: 'review', operation: 'context' });
     const { evidence, review } = context as {
@@ -1267,6 +1271,7 @@ export function createPRExampleScenario(
             { id: prefix + 'review-requests', name: 'agent_system_github' },
             { id: prefix + 'review-comments', name: 'agent_system_github' },
             { id: prefix + 'review-diff', name: 'agent_system_github' },
+            { id: prefix + 'review-move', name: 'session_project' },
             { id: prefix + 'review-skill', name: 'read' },
           ]
         : []),

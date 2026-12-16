@@ -28,7 +28,12 @@ import type { ReviewCI } from '../channels/github/provider/review-ci.ts';
 
 describe('openclaw independent review', () => {
   const f = openclawDispatchFixture();
-  it('routes a ready first review independently of comments and pending reviewer delivery', async () => {
+  it('keeps a moved reviewer blocked while starting another eligible review', () =>
+    routeReviews(true));
+  it('routes a ready first review independently of comments and pending reviewer delivery', () =>
+    routeReviews(false));
+
+  async function routeReviews(moved: boolean) {
     const firstRevision = fixturePullRequest(f.fixture);
     firstRevision.draft = false;
     const feedbackPR = {
@@ -162,6 +167,15 @@ describe('openclaw independent review', () => {
     await assert.rejects(call('prepare'), { code: 'review-prepare-target-required' });
     await assert.rejects(prepare(99), /review-target-unavailable/);
     assert.equal(f.sends().length, 0);
+    if (!moved) {
+      // draft conversion after routing must stop even explicitly targeted preparation.
+      firstRevision.draft = true;
+      assert.equal((await prepare(feedbackPR.number)).status, 'draft');
+      assert.equal(f.creates().length, 0);
+      assert.equal(f.sends().length, 0);
+      firstRevision.draft = false;
+      assert.equal((await call('next')).status, 'routing-required');
+    }
     assert.equal((await prepare(feedbackPR.number)).status, 'delivered');
     const existing = await f.record();
     assert.equal(existing.request?.label, '#6: REVIEW #82');
@@ -177,6 +191,25 @@ describe('openclaw independent review', () => {
     assert.match(card, /Active:\*\* 1 review chat/);
     assert.equal(f.sends().length, 1);
     searched = [ciPR];
+    if (moved) {
+      f.session!.spawnedCwd = join(f.root, '..');
+      feedbackPR.pullRequest.headSha = '8'.repeat(40);
+      f.histories.get(reviewer)!.active = false;
+      const drift = await call('next');
+      assert.equal(drift.status, 'obstacles');
+      const warning = String('presentation' in drift && drift.presentation);
+      assert.match(warning, /dispatch-session-mismatch.*workspace.*restore/i);
+      assert.ok(!warning.includes(f.root));
+      assert.equal(f.sends().length, 1);
+      secondRunning = false;
+      await call('scan');
+      assert.equal((await call('next')).status, 'routing-required');
+      assert.equal((await prepare(ciPR.number)).status, 'delivered');
+      assert.equal(f.creates().length, 2);
+      assert.equal(f.sends().length, 2);
+      assert.notEqual(f.session!.key, reviewer);
+      return;
+    }
     const search = provider.discoverReviewRequests;
     let retirementFinished = false;
     provider.discoverReviewRequests = async (...args) => {
@@ -416,7 +449,7 @@ describe('openclaw independent review', () => {
       openClawReviewCheck(deps, f.manifest, f.root),
       /dispatch-task-record-invalid/,
     );
-  });
+  }
 
   for (const raceAcceptance of [null, 'retirement-first', 'acceptance-first'])
     it(

@@ -783,6 +783,21 @@ describe('agent/tasks/review native first review', () => {
     assert.equal(writes, 1);
   });
 
+  it('holds draft requests until ready without requiring another request', async () => {
+    const pr = fixturePullRequest(f.fixture);
+    pr.draft = true;
+    ci.state = 'settled';
+    await call('scan');
+    assert.equal((await call('next', { projects: f.projects })).status, 'unchanged');
+    const { journal } = await selectCodexTaskContext(f.pluginData, deps);
+    const { records } = await journal.read();
+    assert.equal(records.length, 1);
+    assert.equal(records[0]!.request, undefined);
+
+    pr.draft = false;
+    assert.equal((await call('next', { projects: f.projects })).status, 'routing-required');
+  });
+
   it('should retain a removed request without launching or publishing', async () => {
     await call('scan');
     authorized = false;

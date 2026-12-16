@@ -131,14 +131,28 @@ receipts. Missing results, cards or announcements do not trigger another work tu
 
 ## Workflow
 
-When the requested work is complete and appropriately verified, create or update a
-PR suitable for review and merge; a pilot or partial PR requires explicit direction.
+Draft means not ready for review. Within authorized PR scope:
+
+- Default to ready for completed, appropriately verified work. Routine pending CI
+  alone is no reason to use draft. Honor explicit draft requests and operator defaults.
+- If finishing work requires early publication (for example, PR-only CI will
+  guide further edits), you may publish unfinished work as draft without asking again.
+  Explain why, what remains and what will make it ready. Continue implementation;
+  draft publication is not completion. Other partial or pilot PRs need explicit direction.
+- Preserve status on updates. Once work is complete and verified, you may separately
+  mark your own intermediate draft ready only if you chose draft for that purpose.
+  Operator requests and defaults, inherited drafts and uncertain intent require
+  explicit release. Check current instructions and verify live PR identity, author,
+  open draft status and published head against your verified commit before promotion.
+  Use your bound GitHub client (`gh pr ready <PR-URL>`), then verify status and head.
+  Stop on denial; reconcile uncertain results before any retry.
+
 Use the existing delivery owner for publication. For managed delivery, call `publish`
 with authored `title` and `body`; the runtime resolves task, source, checkout and
-destination. For new PRs, pass `draft: true` to `publish` and any `prepare` preview
-when requested explicitly or by operator default. Never substitute ready status.
-Updates preserve existing PR status. Do not supply task IDs or digests. `prepare` is an optional read-only
-preview. When operators explicitly want intermediate work merged without closing
+destination. For new drafts, pass `draft: true` to `publish` and any `prepare` preview.
+If your delivery route lacks draft support, report that limit. Never switch routes
+or substitute ready status. Do not supply task IDs or digests. Preview is optional
+and read-only. When operators explicitly want intermediate work merged without closing
 its tracked issue, pass `closeIssue: false` on managed `prepare` and `publish`
 in OpenClaw or Codex. Use plain references, not closing keywords, in PR and commit
 text. Check preview intent and GitHub closing references before recommending merge.

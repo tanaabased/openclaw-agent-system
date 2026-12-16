@@ -169,6 +169,17 @@ export default function createDispatchTool(input: {
     },
   });
   api.on('before_tool_call', async (event, context) => {
+    // Native review keys exist before the first turn can read its dispatch record.
+    if (
+      event.toolName === 'session_project' &&
+      event.params.action === 'move' &&
+      /^agent:[^:]+:dashboard:agent-system-review-[a-f0-9]{64}$/u.test(context.sessionKey ?? '')
+    )
+      return {
+        block: true,
+        blockReason:
+          'Managed review must stay in its dispatch workspace. Continue here with GitHub; do not move this chat.',
+      };
     if (!['agent_system_dispatch', 'agent_system_context'].includes(event.toolName)) return;
     const condition =
       event.params.action === 'check' ||
