@@ -21,8 +21,35 @@ start_step read-expected-path
 expected=$(jq -er .path "$state/worktree-remote.json")
 start_step working-directory
 test "$(pwd -P)" = "$expected"
+start_step git-command
+# Keep raw stderr out of both the model response and the CI log.
+err=$(mktemp)
+status=0
+root=$(agent-system-git rev-parse --show-toplevel 2>"$err") || status=$?
+reason=unclassified
+if ! test -s "$err"; then
+  reason=none
+elif grep -Fq 'agent-system-git: not found' "$err"; then
+  reason=launcher-not-found
+elif grep -Fq 'not a git repository' "$err"; then
+  reason=not-a-repository
+elif grep -Fq 'database is locked' "$err"; then
+  reason=database-locked
+elif grep -Fq 'command-context-' "$err"; then
+  reason=$(grep -Eo 'command-context-(context-unresolved|issuer-inactive|issuer-unavailable|connection-failed|connection-timeout|authority-rejected|scope-rejected|manifest-unavailable|invalid)' "$err" | head -1)
+fi
+rm -f "$err"
+case "$root" in
+  "$expected") result=expected-checkout ;;
+  "") result=empty ;;
+  "${state%/.temp}") result=agent-workspace ;;
+  *"$expected"*) result=checkout-with-extra-output ;;
+  *) result=other ;;
+esac
+printf 'git exit=%s stderr=%s root=%s\n' "$status" "$reason" "$result" > "$state/worktree-$phase.git"
+test "$status" -eq 0
 start_step git-root
-test "$(agent-system-git rev-parse --show-toplevel)" = "$expected"
+test "$root" = "$expected"
 start_step author-identity
 agent-system-git var GIT_AUTHOR_IDENT | grep -F 'Worktree Tanaabot <tanaabot@tanaab.dev>'
 start_step write-receipt

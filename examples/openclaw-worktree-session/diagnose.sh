@@ -2,6 +2,9 @@
 phase=$1
 state=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)/.temp
 printf 'worktree %s: %s failed (exit %s)\n' "$phase" "$2" "$3"
+if test -s "$state/worktree-$phase.git"; then
+  cat "$state/worktree-$phase.git"
+fi
 if test -s "$state/worktree-$phase.failed-step"; then
   printf 'probe failed at: '
   cat "$state/worktree-$phase.failed-step"
@@ -22,7 +25,8 @@ curl -sS --max-time 3 http://127.0.0.1:4010/proof/diagnostics |
   jq --arg call "call_worktree_$phase" '
     # Emit only known OpenClaw exec messages. Tool output can contain credentials.
     def execOutcome:
-      if contains("Command still running (session ") then "still-running"
+      if type != "string" then "unclassified"
+      elif contains("Command still running (session ") then "still-running"
       else
         [scan("Command (?:" + ([
           "timed out after [0-9]{1,6} seconds\\.", "timed out waiting for output\\.", "timed out\\.",
