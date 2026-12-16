@@ -26,12 +26,20 @@ start_step git-command
 err=$(mktemp)
 status=0
 root=$(agent-system-git rev-parse --show-toplevel 2>"$err") || status=$?
-# Report only known error codes or fixed phrases, never paths or credentials.
-reason=$(grep -Eio 'command-context-(context-unresolved|issuer-inactive|issuer-unavailable|connection-failed|connection-timeout|authority-rejected|scope-rejected|manifest-unavailable|invalid)|code=(agent_not_resolved|approval_denied|capability_not_configured|configuration_unavailable|credential_unavailable|execution_cancelled|execution_failed|execution_timed_out|invalid_arguments|operation_unclassified|resource_cleanup_failed|tool_identity_mismatch|tool_unavailable)|active agent binding|not a git repository|database is locked|permission denied|not found|unknown command|unknown option|cannot find module|could not complete|working directory|EACCES|ENOENT|SQLITE_BUSY|invalid config' "$err" | sort -u | paste -sd, -)
-if ! test -s "$err"; then reason=none; fi
-binding=missing
-if test -n "${AGENT_SYSTEM_EXEC_AUTHORITY:-}" && test -n "${AGENT_SYSTEM_EXEC_CAPABILITY:-}"; then
-  binding=present
+# Classify only fixed diagnostics from the tool runtime and SSH resource service.
+reason=unclassified
+if ! test -s "$err"; then
+  reason=none
+elif grep -Fq 'tool environment is unavailable' "$err"; then
+  reason=tool-environment
+elif grep -Fq 'private key is unavailable or unsafe' "$err"; then
+  reason=key-source
+elif grep -Fq 'could not be loaded noninteractively' "$err"; then
+  reason=ssh-add
+elif grep -Fq 'Git SSH resources could not be prepared' "$err"; then
+  reason=$(grep -Eo 'resolve SSH helpers|load configured key sources|prepare private temporary directory|start authentication agent|load authentication keys|write private SSH configuration' "$err" | head -1)
+elif grep -Fq 'code=agent_not_resolved' "$err"; then
+  reason=agent-not-resolved
 fi
 rm -f "$err"
 case "$root" in
@@ -41,7 +49,7 @@ case "$root" in
   *"$expected"*) result=checkout-with-extra-output ;;
   *) result=other ;;
 esac
-printf 'git exit=%s stderr=%s root=%s binding=%s\n' "$status" "${reason:-unclassified}" "$result" "$binding" > "$state/worktree-$phase.git"
+printf 'git exit=%s stderr=%s root=%s\n' "$status" "${reason:-unclassified}" "$result" > "$state/worktree-$phase.git"
 test "$status" -eq 0
 start_step git-root
 test "$root" = "$expected"
