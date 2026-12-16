@@ -359,7 +359,13 @@ describe('agent/openclaw task-feedback', () => {
           authorId: fixtureState.fixture.client.identity.nodeId,
         },
       };
-      owner.feedback = { baseline: { PR_7: {} }, events: [] };
+      // github first lists this review after a completed scan.
+      owner.feedback = {
+        startedAt: Date.parse(review.createdAt) - 1000,
+        watermarks: { PR_7: baseline },
+        baseline: { PR_7: {} },
+        events: [],
+      };
       await save();
     });
     const connect = fixtureState.service.dependencies.feedbackConnect!;

@@ -1037,6 +1037,91 @@ describe('agent/feedback-source', () => {
     assert.deepEqual(JSON.parse(state.events[0]!.source), late);
   });
 
+  it('should admit late and marker-only reviews once across rescans and restart', async () => {
+    const start = Date.parse('2026-10-12T00:00:00Z');
+    const policy = intakeFixture().policy;
+    let state: CodexFeedback = { startedAt: start, baseline: {}, events: [] };
+    let saved = '';
+    const reviewAt = (id: number, offset = id) => {
+      const time = new Date(start + offset * 1000).toISOString();
+      return reviewFixture({
+        author: account,
+        body: '@receiver please fix this',
+        databaseId: id,
+        nodeId: `PRR_${id}`,
+        url: `https://github.com/owner/repo/pull/7#pullrequestreview-${id}`,
+        submittedAt: time,
+        createdAt: time,
+        updatedAt: time,
+      });
+    };
+    const visible = Array.from({ length: 5 }, (_, i) => reviewAt(i + 1));
+    const reviews = reviewClientFixture(visible[0]!, []);
+    reviews.listReviews = async () => ({ values: visible, nextPage: 1 });
+    const expanded: number[] = [];
+    reviews.getReviewComments = async (_owner, _name, _number, id) => {
+      expanded.push(id);
+      return [];
+    };
+    const scan = (offset: number) =>
+      discoverFeedback({
+        state,
+        policy,
+        owner: 'owner',
+        name: 'repo',
+        number: 7,
+        nodeId: 'PR',
+        itemType: 'pull-request',
+        now: start + offset * 1000,
+        client: {
+          identity: account,
+          reviews,
+          listIssueComments: async () => ({ comments: [], truncated: false }),
+          getIssueComment: async () => comment('unused'),
+        },
+        discovery: {
+          budget: new DiscoveryBudget(),
+          save: async () => {
+            saved = JSON.stringify(state);
+          },
+        },
+      });
+    await scan(10);
+    assert.equal(state.events.length, 5);
+    for (const event of state.events) event.phase = 'delivered';
+    visible.push(reviewAt(6));
+    await scan(11);
+    assert.equal(state.events[5]?.sourceId, 'PRR_6');
+    await scan(12);
+    state = JSON.parse(saved);
+    const missed = reviewAt(7, 10);
+    const unauthorized = reviewAt(8);
+    unauthorized.author = { ...account, nodeId: 'unapproved' };
+    for (const review of [missed, unauthorized, reviewAt(9, 0)]) {
+      visible.push(review);
+      state.reviewMarkers![review.nodeId] = JSON.stringify(review);
+    }
+    await scan(13);
+    await scan(14);
+    state = JSON.parse(saved);
+    assert.ok(Value.Check(openclawFeedbackSchema, state));
+    assert.ok(Value.Check(codexFeedbackSchema, state));
+    await scan(15);
+    assert.deepEqual(
+      state.events.map((event) => event.sourceId),
+      visible.slice(0, 7).map((review) => review.nodeId),
+    );
+    assert.deepEqual(expanded, [1, 2, 3, 4, 5, 6, 7, 8]);
+    policy.issueAssignment!.feedback = { inherit: false, allowed: [] };
+    await scan(20);
+    delete policy.issueAssignment!.feedback;
+    const disabled = reviewAt(10, 19);
+    visible.push(disabled);
+    state.reviewMarkers![disabled.nodeId] = JSON.stringify(disabled);
+    await scan(21);
+    assert.equal(state.events.length, 7);
+  });
+
   it('should detect an edited historical review without expanding unchanged review members', async () => {
     const policy = intakeFixture().policy;
     policy.issueAssignment!.feedback = { inherit: true, allowed: [] };
