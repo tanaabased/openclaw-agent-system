@@ -85,6 +85,69 @@ describe('task response assembly', () => {
         blocks,
       );
     };
+    const snapshot = {
+      url: 'https://github.com/tanaabased/tanaabot/pull/82',
+      state: 'OPEN',
+      isDraft: false,
+      headRefOid: '15c8ac9',
+      reviewDecision: 'APPROVED',
+      reviewer: '5acredflame',
+      approvalHead: '15c8ac9',
+      checksHead: '15c8ac9',
+      passed: 11,
+      total: 11,
+      failed: 0,
+      unresolvedThreads: 0,
+      mergeable: 'MERGEABLE',
+      mergeStateStatus: 'BLOCKED',
+      current: true,
+    };
+    const handoff = (changes = {}) => ({ mergeReadiness: { ...snapshot, ...changes } });
+    it(`should show one manual merge handoff for unexplained blocked status in ${host}`, async () => {
+      const { presentation } = await assemble([], [handoff(), handoff()]);
+      assert.equal(presentation.split('✅ READY FOR MERGE').length, 2);
+      for (const fact of [
+        snapshot.url,
+        'Approved by `5acredflame`',
+        '11/11 passed',
+        'Yes, no conflicts',
+        'Awaiting maintainer merge',
+      ])
+        assert.ok(presentation.includes(fact), fact);
+      assert.doesNotMatch(presentation, /BLOCKED|@5acredflame/);
+      const debug = await assemble([], [handoff({ debug: true })]);
+      assert.match(debug.presentation, /READY FOR MERGE[^]*DEBUG[^]*BLOCKED/u);
+      assert.ok(Value.Check(dispatchModelParameters, { action: 'response', blocks: [handoff()] }));
+    });
+    it(`should replace stale or blocked handoffs in ${host}`, async () => {
+      for (const changes of [
+        { state: 'CLOSED' },
+        { isDraft: true },
+        { approvalHead: 'old' },
+        { checksHead: 'old' },
+        { current: false },
+        { reviewDecision: 'REVIEW_REQUIRED' },
+        { mergeable: 'UNKNOWN' },
+        { passed: 10 },
+        { total: 0, passed: 0 },
+        { unresolvedThreads: 1 },
+        { reviewer: '' },
+        { current: undefined },
+      ]) {
+        const { presentation } = await assemble([], [handoff(), handoff(changes)]);
+        assert.doesNotMatch(presentation, /READY FOR MERGE/);
+      }
+      for (const [changes, reason] of [
+        [{ mergeable: 'CONFLICTING' }, /conflicts/i],
+        [{ passed: 10, failed: 1 }, /failed/i],
+        [{ reviewDecision: 'CHANGES_REQUESTED' }, /changes requested/i],
+        [{ unresolvedThreads: 1 }, /unresolved/i],
+      ] as const) {
+        const { presentation } = await assemble([], [handoff(changes)]);
+        assert.match(presentation, reason);
+        assert.doesNotMatch(presentation, /READY FOR MERGE|permission/i);
+      }
+    });
     for (const mode of ['plan', 'work', 'auto'] as const) {
       it(`should assemble the complete ${host} ${mode} response without reversing prose or losing public text`, async () => {
         const assessment = renderNativeAssessment(

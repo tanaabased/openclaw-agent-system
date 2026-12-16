@@ -1,3 +1,6 @@
+import { Value } from 'typebox/value';
+import { mergeReadinessSchema } from '../../../tools/dispatch/response-schema.ts';
+import mergeReadinessCard from '../../../channels/github/presentation/merge-readiness.ts';
 import { nativeObject } from '../../../utils/native-object.ts';
 import composeResponseBlocks from '../../../channels/github/presentation/response-blocks.ts';
 
@@ -62,7 +65,35 @@ export async function taskResponse(
   } catch {
     incomplete = true;
   }
-  blocks.push(...authored);
+  const additions = authored.flatMap((block): unknown[] => {
+    if (!nativeObject(block) || !('mergeReadiness' in block)) return [block];
+    const pr = block.mergeReadiness;
+    const source =
+      nativeObject(pr) && typeof pr.url === 'string'
+        ? 'merge-readiness:' + pr.url.toLowerCase()
+        : undefined;
+    if (!Value.Check(mergeReadinessSchema, pr))
+      return [
+        {
+          section: 'delivery',
+          source,
+          markdown: 'Merge readiness unconfirmed: incomplete PR evidence.',
+        },
+        { section: 'debug', source, markdown: '' },
+      ];
+    return [
+      { section: 'delivery', source, markdown: mergeReadinessCard(pr) },
+      {
+        section: 'debug',
+        source,
+        markdown:
+          pr.debug && pr.mergeStateStatus === 'BLOCKED'
+            ? '> ## 🔬 DEBUG\n>\n> GitHub mergeStateStatus: `BLOCKED`'
+            : '',
+      },
+    ];
+  });
+  blocks.push(...additions);
   let presentation: string;
   try {
     presentation = render(blocks);
@@ -78,7 +109,7 @@ export async function taskResponse(
     status: 'response-composed' as const,
     presentation,
     incomplete,
-    responseAdditions: authored,
+    responseAdditions: additions,
     instructions:
       'Show this complete Markdown in the final reply. Preserve additional text written afterwards as an addendum. This read-only result does not establish visible delivery or authorize any effect. Missing output may be supplied directly from native conversation; never repeat work or publication for formatting.',
   };
