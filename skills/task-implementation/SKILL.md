@@ -138,7 +138,12 @@ with authored `title` and `body`; the runtime resolves task, source, checkout an
 destination. For new PRs, pass `draft: true` to `publish` and any `prepare` preview
 when requested explicitly or by operator default. Never substitute ready status.
 Updates preserve existing PR status. Do not supply task IDs or digests. `prepare` is an optional read-only
-preview. Initial linkage and supported native
+preview. When operators explicitly want intermediate work merged without closing
+its tracked issue, pass `closeIssue: false` on managed `prepare` and `publish`
+in OpenClaw or Codex. Use plain references, not closing keywords, in PR and commit
+text. Check preview intent and GitHub closing references before recommending merge.
+Omission on new PRs keeps automatic closure. Keep task linkage in either case.
+Initial linkage and supported native
 attachment are one independent operation. The current PR association is editable
 metadata: operator-directed `delivery link` (`action: delivery`, `operation: link`
 in OpenClaw) accepts a same-repository `pullRequest` URL or `null` to clear it.

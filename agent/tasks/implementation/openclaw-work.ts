@@ -15,7 +15,11 @@ import { implementationPresentation } from './implementation-result.ts';
 import issueProgression, { type IssueProgression } from '../issue-progression.ts';
 import { WorkflowPolicyHeld } from '../live-workflow-policy.ts';
 import type { OpenClawDispatchRecord } from '../dispatch/openclaw-dispatch-state.ts';
-import { describeIssueSession, type DispatchCaller } from '../../openclaw-session-create.ts';
+import {
+  describeIssueSession,
+  sessionObject,
+  type DispatchCaller,
+} from '../../openclaw-session-create.ts';
 import { nativeInputEvent, operatorInputEvent } from '../../openclaw-session-input.ts';
 
 export type OpenClawWorkAction = Extract<
@@ -24,6 +28,66 @@ export type OpenClawWorkAction = Extract<
     action: 'handoff' | 'implementation-context' | 'implementation-result' | 'delivery';
   }
 >;
+
+/** match host-stamped exec origin to current work before normal input and feedback checks. */
+export async function verifyExecContinuation(
+  record: OpenClawDispatchRecord,
+  caller: DispatchCaller,
+  request: DispatchRequest,
+) {
+  const work = record.work?.caller;
+  if (
+    !work ||
+    !record.progression ||
+    !caller.execOriginRunId ||
+    caller.execOriginRunId !== work.runId ||
+    caller.runId === work.runId ||
+    caller.sessionKey !== record.threadId ||
+    caller.sessionId !== record.sessionCreation?.sessionId
+  )
+    throw new Error('dispatch-input-unverified');
+  // hidden wake messages cannot establish custody; reject conflicting native receipts.
+  const history = sessionObject(
+    await request('chat.history', {
+      sessionKey: caller.sessionKey,
+      inputRunIds: [caller.runId],
+    }),
+  );
+  const receipts = Array.isArray(history.inputReceipts)
+    ? history.inputReceipts.map(sessionObject).filter((entry) => entry.runId === caller.runId)
+    : [];
+  const receipt = receipts[0];
+  if (
+    history.sessionId !== caller.sessionId ||
+    !Array.isArray(history.messages) ||
+    receipts.length !== 1 ||
+    !receipt ||
+    receipt.cancelled === true ||
+    receipt.state !== 'consumed' ||
+    typeof receipt.consumedByEventId !== 'string' ||
+    !receipt.consumedByEventId ||
+    receipt.consumedByEventId === work.inputEventId ||
+    (caller.inputId &&
+      caller.inputId !== receipt.consumedByEventId &&
+      caller.inputId !== `${caller.runId}:user`)
+  )
+    throw new Error('dispatch-input-unverified');
+  const exact = sessionObject(
+    await request('chat.history', {
+      sessionKey: caller.sessionKey,
+      sessionId: caller.sessionId,
+      messageId: receipt.consumedByEventId,
+      limit: 1,
+    }),
+  );
+  if (
+    exact.sessionId !== caller.sessionId ||
+    !Array.isArray(exact.messages) ||
+    exact.messages.length !== 0
+  )
+    throw new Error('dispatch-input-unverified');
+  return { ...caller, runId: work.runId, inputId: work.inputEventId };
+}
 
 /** verify host-owned input custody; tool arguments never establish requester authority. */
 export async function verifyOpenClawWork(input: {

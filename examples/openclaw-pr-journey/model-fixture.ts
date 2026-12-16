@@ -205,6 +205,7 @@ interface PRFixtureOptions {
   assessmentSkill?: string;
   explicitInitialLink?: boolean;
   createDraft?: boolean;
+  closeIssue?: boolean;
   initialQuestion?: boolean;
   incorporateCollaborator?: boolean;
   independentReview?: boolean;
@@ -728,7 +729,12 @@ function respond(
       const title = 'Document disposable notification fixture cleanup';
       const body = 'Document closing disposable test issues after their evidence is captured.';
       const publicationContent = initial
-        ? { title, body, ...(options.createDraft ? { draft: true } : {}) }
+        ? {
+            title,
+            body,
+            ...(options.closeIssue === false ? { closeIssue: false } : {}),
+            ...(options.createDraft ? { draft: true } : {}),
+          }
         : {};
       const delivery = result('feedback-delivery-prepare');
       if (!delivery)

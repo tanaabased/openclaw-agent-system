@@ -19,6 +19,7 @@ import {
   prepareDeliverySuccessor,
   selectDeliveryDestination,
   selectCreationDraft,
+  selectIssueClosure,
   deliveryContentUpdate,
   isCommitOnlyDelivery,
 } from './delivery-preparation.ts';
@@ -104,7 +105,7 @@ export default async function openClawDelivery(input: {
   const assertCurrent = () => timed('validate', () => input.assertCurrent());
   const reauthorize = () => timed('reauthorize', () => input.reauthorize());
   if (
-    (action.base !== undefined || action.draft !== undefined) &&
+    (action.base !== undefined || action.draft !== undefined || action.closeIssue !== undefined) &&
     !['prepare', 'publish'].includes(action.operation)
   )
     throw invalidDeliveryRequest(action.operation, 'openclaw');
@@ -466,6 +467,12 @@ export default async function openClawDelivery(input: {
     (title !== previous.title || body !== previous.body)
   )
     throw new Error('delivery-content-changed');
+  const closeIssue = selectIssueClosure(
+    previous,
+    action.closeIssue,
+    Boolean(adoptedPullRequest || adopted),
+    { title, body },
+  );
   const creationDraft = selectCreationDraft(previous, action.draft);
   const delivery: NonNullable<OpenClawDispatchRecord['delivery']> = previous ?? {
     id: automationHash({
@@ -504,13 +511,14 @@ export default async function openClawDelivery(input: {
   if (action.operation === 'prepare')
     return {
       status: 'prepared',
-      operation: { ...delivery, binding, title, body, creationDraft, contentUpdate },
+      operation: { ...delivery, binding, title, body, creationDraft, closeIssue, contentUpdate },
       publishRequest: {
         action: 'delivery' as const,
         operation: 'publish' as const,
         title,
         body,
         ...(action.base !== undefined ? { base } : {}),
+        ...(closeIssue === false ? { closeIssue } : {}),
         ...(creationDraft !== undefined ? { draft: creationDraft } : {}),
       },
       instructions:
@@ -558,7 +566,7 @@ export default async function openClawDelivery(input: {
         : (input.recipients ?? (intake.assignment ? undefined : [])),
     headSha: head,
     repositoryNodeId: intake.repository.nodeId,
-    linkIssue: !adoptedPullRequest && !adopted,
+    linkIssue: closeIssue,
     adoptedPullRequest,
     adopted,
     contentUpdate: Object.keys(contentUpdate).length ? contentUpdate : undefined,
@@ -580,6 +588,7 @@ export default async function openClawDelivery(input: {
     delivery.binding = binding;
     delivery.title = title;
     delivery.body = body;
+    delivery.closeIssue = closeIssue;
     delivery.creationDraft = creationDraft;
     if (Object.keys(contentUpdate).length) {
       if (!delivery.contentUpdate) delivery.contentUpdateAttempted = false;

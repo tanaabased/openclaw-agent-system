@@ -372,6 +372,7 @@ export default class IssueDeliveryProvider {
     if (!pullRequest) return undefined;
     if (input.requireNewPullRequest) throw new Error('delivery-successor-branch-has-pull-request');
     await this.#verify(input, pullRequest, false);
+    await this.#verifyNonClosing(input, pullRequest);
     return { pullRequestNodeId: pullRequest.itemNodeId, pullRequestNumber: pullRequest.number };
   }
 
@@ -770,7 +771,8 @@ export default class IssueDeliveryProvider {
               base: input.item.repositoryDefaultBranch,
               body: normalize
                 ? `Closes #${input.item.number}`
-                : (input.body ?? `Closes #${input.item.number}`) +
+                : (input.body ??
+                    `${input.linkIssue === false ? 'Refs' : 'Closes'} #${input.item.number}`) +
                   (input.creationAttemptId ? '\n\n' + creationMarker(input.creationAttemptId) : ''),
               head: branch,
               draft: input.creationDraft,
@@ -832,6 +834,7 @@ export default class IssueDeliveryProvider {
           throw new Error('github-delivery-content-unverified');
       }
     }
+    await this.#verifyNonClosing(input, pullRequest);
     if (input.linkIssue && (!existing || !(await this.#linkedIssue(input, pullRequest)))) {
       await input.beforeLink?.();
       const linked = await this.#github(
@@ -894,6 +897,27 @@ export default class IssueDeliveryProvider {
       pullRequestNodeId: pullRequest.itemNodeId,
       pullRequestNumber: pullRequest.number,
     };
+  }
+
+  async #verifyNonClosing(input: IssueDeliveryInput, pullRequest: PullRequestIdentity) {
+    if (input.linkIssue !== false) return;
+    // include keyword-derived links, not just manually added relationships.
+    const observed = record(
+      await this.#github(
+        this.client,
+        ['api', 'graphql', '--input', '-', '--jq', '.data.node'],
+        input.signal,
+        JSON.stringify({
+          query:
+            'query($id:ID!){node(id:$id){... on PullRequest{id closingIssuesReferences(first:1){totalCount}}}}',
+          variables: { id: pullRequest.itemNodeId },
+        }),
+      ),
+      'pull request issue linkage',
+    );
+    const references = record(observed.closingIssuesReferences, 'closing issue references');
+    if (observed.id !== pullRequest.itemNodeId || references.totalCount !== 0)
+      throw new Error('github-delivery-non-closing-unverified');
   }
 
   async #linkedIssue(

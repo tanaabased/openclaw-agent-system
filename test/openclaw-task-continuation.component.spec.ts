@@ -48,6 +48,107 @@ import type {
 
 describe('agent/openclaw task-continuation', () => {
   const fixtureState = openclawDispatchFixture();
+  it('should prepare delivery only for verified exec continuations of authorized work', async () => {
+    const { who } = await fixtureState.operatorFollowup();
+    const { service, manifest, root } = fixtureState;
+    const wake = { ...who, runId: 'wake', inputId: 'wake:user', execOriginRunId: who.runId };
+    const action = {
+      action: 'delivery',
+      operation: 'prepare',
+      title: '#3: implement requested change',
+      body: 'Closes #3',
+    };
+    const prepare = (caller = wake) => service.runModel(manifest, root, caller, action);
+    fixtureState.inputReceipts = [
+      { runId: 'wake', state: 'consumed', consumedByEventId: 'hidden' },
+    ];
+    await assert.rejects(prepare(), /dispatch-input-unverified/);
+    await service.runModel(manifest, root, who, { action: 'implementation-context' }, true);
+    const saved = await fixtureState.record();
+    await mkdir(saved.worktree!, { recursive: true });
+    service.dependencies.delivery = async () => ({
+      account: {
+        identity: fixtureState.fixture.client.identity,
+        execute: async () => {
+          throw new Error('unexpected publication');
+        },
+      },
+      async git(argv) {
+        if (argv[0] === 'branch') return 'task-branch';
+        if (argv.includes('--show-toplevel')) return saved.worktree!;
+        if (argv[0] === 'rev-parse') return 'a'.repeat(40);
+        if (argv[0] === 'rev-list') return '1';
+        if (argv[0] === 'remote') return 'git@github.com:owner/repo.git';
+        if (argv[0] === 'status' || argv[0] === 'check-ref-format') return '';
+        throw new Error('unexpected git operation');
+      },
+    });
+    for (const execOriginRunId of ['', 'unrelated']) {
+      await assert.rejects(prepare({ ...wake, execOriginRunId }), /dispatch-input-unverified/);
+    }
+    const ordinary = await service.runModel(manifest, root, who, action, true);
+    assert.equal(ordinary.status, 'prepared', JSON.stringify(ordinary));
+    const result = await prepare();
+    assert.equal(result.status, 'prepared', JSON.stringify(result));
+    assert.deepEqual(
+      'operation' in result && result.operation,
+      'operation' in ordinary && ordinary.operation,
+    );
+    await assert.rejects(
+      service.runModel(manifest, root, wake, { ...action, base: 'other' }),
+      /delivery-base-changed/,
+    );
+    assert.deepEqual((await fixtureState.record()).work, saved.work);
+    assert.equal((await fixtureState.record()).delivery?.creationAttempted, undefined);
+    await assert.rejects(prepare({ ...wake, inputId: 'different' }), /dispatch-input-unverified/);
+    const receipt = fixtureState.inputReceipts[0]!;
+    for (const receipts of [[], [receipt, receipt], [{ ...receipt, cancelled: true }]]) {
+      fixtureState.inputReceipts = receipts;
+      await assert.rejects(prepare(), /dispatch-input-unverified/);
+    }
+    fixtureState.inputReceipts = [receipt];
+    const conflict = { role: 'user', content: 'Other work', __openclaw: { id: 'hidden' } };
+    fixtureState.messages.push(conflict, conflict);
+    await assert.rejects(prepare(), /dispatch-input-unverified/);
+    fixtureState.messages.splice(-2);
+    fixtureState.inputReceipts.push({
+      runId: who.runId,
+      state: 'consumed',
+      consumedByEventId: 'operator-event',
+      cancelled: true,
+    });
+    await assert.rejects(prepare(), /dispatch-input-unverified/);
+  });
+
+  it('should preserve publication receipts and local restrictions across exec wakes', async () => {
+    const { who } = await fixtureState.publishedFollowup();
+    const { service, manifest, root } = fixtureState;
+    const wake = { ...who, runId: 'wake', inputId: 'hidden', execOriginRunId: who.runId };
+    await service.runModel(manifest, root, who, { action: 'implementation-context' }, true);
+    const before = await fixtureState.record();
+    fixtureState.inputReceipts = [
+      { runId: 'wake', state: 'consumed', consumedByEventId: 'hidden' },
+    ];
+    const presented = await service.runModel(manifest, root, wake, {
+      action: 'delivery',
+      operation: 'present',
+    });
+    assert.equal(presented.status, 'presented');
+    await service.runModel(
+      manifest,
+      root,
+      who,
+      { action: 'implementation', operation: 'context', scope: 'local' },
+      true,
+    );
+    const blocked = await service.runModel(manifest, root, wake, {
+      action: 'delivery',
+      operation: 'prepare',
+    });
+    assert.equal('code' in blocked && blocked.code, 'implementation-publication-not-authorized');
+    assert.deepEqual((await fixtureState.record()).delivery, before.delivery);
+  });
+
   it('should retain approval across native input and execution changes without changing delivery receipts', async () => {
     const { who, journal } = await fixtureState.publishedFollowup();
     const before = await fixtureState.record();

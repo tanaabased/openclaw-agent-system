@@ -326,6 +326,19 @@ export default function createDispatchTool(input: {
               await assertSessionCurrent(who.sessionKey, who.sessionId);
               assertCurrent();
               const { operator, ...nativeCaller } = who;
+              const origin = context.inputProvenance;
+              if (params.action === 'delivery' && origin?.kind === 'internal_system') {
+                if (
+                  origin.sourceTool !== 'exec' ||
+                  !origin.runId ||
+                  context.runId !== who.runId ||
+                  context.sessionId !== who.sessionId ||
+                  (origin.originSessionId && origin.originSessionId !== who.sessionId) ||
+                  (origin.sourceSessionKey && origin.sourceSessionKey !== who.sessionKey)
+                )
+                  throw new Error('dispatch-input-unverified');
+                nativeCaller.execOriginRunId = origin.runId;
+              }
               result = await withDispatchInvocation(
                 workflowFailureScope('openclaw', 'dispatch', params).operation,
                 who.runId,
@@ -336,7 +349,9 @@ export default function createDispatchTool(input: {
                     binding.scope.workspaceDir,
                     nativeCaller,
                     params,
-                    context.senderIsOwner === true && (params.action === 'retry' || operator),
+                    !nativeCaller.execOriginRunId &&
+                      context.senderIsOwner === true &&
+                      (params.action === 'retry' || operator),
                     {
                       signal,
                       async assertCurrent() {
