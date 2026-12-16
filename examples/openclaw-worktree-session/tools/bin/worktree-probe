@@ -21,9 +21,6 @@ start_step read-expected-path
 expected=$(jq -er .path "$state/worktree-remote.json")
 start_step working-directory
 test "$(pwd -P)" = "$expected"
-# Git needs the managed SSH key, not the Gateway's GitHub token. Keep the
-# manifest reference defined but empty; GitHub itself rejects an empty binding.
-export GH_TOKEN_TANAABOT=''
 start_step git-command
 # Keep raw stderr out of both the model response and the CI log.
 err=$(mktemp)
