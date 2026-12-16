@@ -20,7 +20,6 @@ export const mergeReadinessSchema = Type.Object(
     unresolvedThreads: count,
     mergeable: Type.String(),
     mergeStateStatus: Type.String(),
-    debug: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );

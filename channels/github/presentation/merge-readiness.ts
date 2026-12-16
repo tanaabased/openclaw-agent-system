@@ -22,7 +22,7 @@ interface MergeEvidence {
 export default function mergeReadinessCard(pr: MergeEvidence) {
   const { headRefOid: head, reviewer, passed, total } = pr;
   const blockers: string[] = [];
-  const current = pr.current && /^[0-9a-f]{7,40}$/u.test(head);
+  const current = pr.current && /^[0-9a-f]{40}$/u.test(head);
   if (current) {
     if (pr.state === 'CLOSED' || pr.state === 'MERGED') blockers.push('PR is not open');
     if (pr.isDraft) blockers.push('Draft PR');

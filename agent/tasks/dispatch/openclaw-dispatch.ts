@@ -198,7 +198,7 @@ export default class OpenClawDispatch {
       );
     if (input.action === 'response') {
       return this.dependencies.credential.use(authority, (request) =>
-        openClawResponse(request, caller, input.blocks as unknown[] | undefined),
+        openClawResponse(request, caller, input.blocks as unknown[] | undefined, manifest.debug),
       );
     }
     const modelInput = input;
@@ -397,7 +397,7 @@ export default class OpenClawDispatch {
   ) {
     if (input.action === 'response')
       return this.dependencies.credential.use(authority, (request) =>
-        openClawResponse(request, caller, input.blocks),
+        openClawResponse(request, caller, input.blocks, manifest.debug),
       );
     if (
       'material' in input &&

@@ -56,12 +56,28 @@ export async function taskResponse(
   runtime: 'codex' | 'openclaw',
   authored: readonly unknown[],
   history?: () => AsyncIterable<unknown>,
-  render = composeResponseBlocks,
+  {
+    debug = false,
+    render = composeResponseBlocks,
+  }: { debug?: boolean; render?: typeof composeResponseBlocks } = {},
 ) {
   const blocks: unknown[] = [];
   let incomplete = !history;
   try {
-    if (history) for await (const output of history()) blocks.push(...taskResponseOutput(output));
+    if (history)
+      for await (const output of history()) {
+        for (const block of taskResponseOutput(output)) {
+          if (
+            !debug &&
+            nativeObject(block) &&
+            block.section === 'debug' &&
+            typeof block.source === 'string' &&
+            block.source.startsWith('merge-readiness:')
+          )
+            continue;
+          blocks.push(block);
+        }
+      }
   } catch {
     incomplete = true;
   }
@@ -87,7 +103,7 @@ export async function taskResponse(
         section: 'debug',
         source,
         markdown:
-          pr.debug && pr.mergeStateStatus === 'BLOCKED'
+          debug && pr.mergeStateStatus === 'BLOCKED'
             ? '> ## 🔬 DEBUG\n>\n> GitHub mergeStateStatus: `BLOCKED`'
             : '',
       },

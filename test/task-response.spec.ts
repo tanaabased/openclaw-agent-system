@@ -30,7 +30,7 @@ const output = (
 
 describe('task response assembly', () => {
   for (const host of ['codex', 'openclaw'] as const) {
-    const assemble = (values: unknown[], blocks: unknown[] = [], fail = false) => {
+    const assemble = (values: unknown[], blocks: unknown[] = [], fail = false, debug = false) => {
       if (host === 'codex')
         return codexResponse(
           async (method, params) => {
@@ -57,6 +57,7 @@ describe('task response assembly', () => {
           'thread',
           runtime,
           blocks,
+          debug,
         );
       return openClawResponse(
         async (method) => {
@@ -83,17 +84,19 @@ describe('task response assembly', () => {
         },
         caller,
         blocks,
+        debug,
       );
     };
+    const head = '15c8ac9f857261013800a591b0ea86e45a089d51';
     const snapshot = {
       url: 'https://github.com/tanaabased/tanaabot/pull/82',
       state: 'OPEN',
       isDraft: false,
-      headRefOid: '15c8ac9',
+      headRefOid: head,
       reviewDecision: 'APPROVED',
       reviewer: '5acredflame',
-      approvalHead: '15c8ac9',
-      checksHead: '15c8ac9',
+      approvalHead: head,
+      checksHead: head,
       passed: 11,
       total: 11,
       failed: 0,
@@ -115,12 +118,21 @@ describe('task response assembly', () => {
       ])
         assert.ok(presentation.includes(fact), fact);
       assert.doesNotMatch(presentation, /BLOCKED|@5acredflame/);
-      const debug = await assemble([], [handoff({ debug: true })]);
+      const debug = await assemble([], [handoff()], false, true);
+      const hidden = await assemble([debug]);
+      assert.doesNotMatch(hidden.presentation, /BLOCKED/);
+      assert.ok(
+        !Value.Check(dispatchModelParameters, {
+          action: 'response',
+          blocks: [handoff({ debug: true })],
+        }),
+      );
       assert.match(debug.presentation, /READY FOR MERGE[^]*DEBUG[^]*BLOCKED/u);
       assert.ok(Value.Check(dispatchModelParameters, { action: 'response', blocks: [handoff()] }));
     });
     it(`should replace stale or blocked handoffs in ${host}`, async () => {
       for (const changes of [
+        { headRefOid: '15c8ac9', approvalHead: '15c8ac9', checksHead: '15c8ac9' },
         { state: 'CLOSED' },
         { isDraft: true },
         { approvalHead: 'old' },
@@ -299,8 +311,10 @@ describe('task response assembly', () => {
         yield receipt;
         throw new Error('next page unavailable');
       },
-      () => {
-        throw new Error('formatter unavailable');
+      {
+        render: () => {
+          throw new Error('formatter unavailable');
+        },
       },
     );
     assert.equal(effects, 1);

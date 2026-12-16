@@ -9,8 +9,9 @@ export default function codexResponse(
   threadId: string,
   runtime: { entrypoint: string; pluginData: string; node: string },
   blocks: readonly unknown[] = [],
+  debug = false,
 ) {
-  return taskResponse('codex', blocks, async function* () {
+  async function* history() {
     const turns = await request('thread/turns/list', {
       threadId,
       itemsView: 'notLoaded',
@@ -36,5 +37,6 @@ export default function codexResponse(
         if (receipt) yield receipt.value;
       }
     }
-  });
+  }
+  return taskResponse('codex', blocks, history, { debug });
 }
