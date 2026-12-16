@@ -21,26 +21,16 @@ start_step read-expected-path
 expected=$(jq -er .path "$state/worktree-remote.json")
 start_step working-directory
 test "$(pwd -P)" = "$expected"
+# Git needs the managed SSH key, not the Gateway's GitHub token. Keep the
+# manifest reference defined but empty; GitHub itself rejects an empty binding.
+export GH_TOKEN_TANAABOT=''
 start_step git-command
 # Keep raw stderr out of both the model response and the CI log.
 err=$(mktemp)
 status=0
 root=$(agent-system-git rev-parse --show-toplevel 2>"$err") || status=$?
-# Classify only fixed diagnostics from the tool runtime and SSH resource service.
-reason=unclassified
-if ! test -s "$err"; then
-  reason=none
-elif grep -Fq 'tool environment is unavailable' "$err"; then
-  reason=tool-environment
-elif grep -Fq 'private key is unavailable or unsafe' "$err"; then
-  reason=key-source
-elif grep -Fq 'could not be loaded noninteractively' "$err"; then
-  reason=ssh-add
-elif grep -Fq 'Git SSH resources could not be prepared' "$err"; then
-  reason=$(grep -Eo 'resolve SSH helpers|load configured key sources|prepare private temporary directory|start authentication agent|load authentication keys|write private SSH configuration' "$err" | head -1)
-elif grep -Fq 'code=agent_not_resolved' "$err"; then
-  reason=agent-not-resolved
-fi
+reason=$(grep -Eo 'code=(credential_unavailable|agent_not_resolved|tool_unavailable|invalid_arguments|execution_failed)' "$err" | head -1)
+if ! test -s "$err"; then reason=none; fi
 rm -f "$err"
 case "$root" in
   "$expected") result='expected-checkout' ;;
@@ -50,7 +40,7 @@ case "$root" in
   *) result=other ;;
 esac
 printf 'git exit=%s stderr=%s root=%s\n' "$status" "${reason:-unclassified}" "$result" > "$state/worktree-$phase.git"
-test "$status" -eq 0
+if [ "$status" -ne 0 ]; then exit "$status"; fi
 start_step git-root
 test "$root" = "$expected"
 start_step author-identity

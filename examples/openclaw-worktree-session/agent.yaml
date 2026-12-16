@@ -24,7 +24,6 @@ environment:
   path-prepend: tools/bin
   set:
     GH_TOKEN_TANAABOT: ${GH_TOKEN_TANAABOT}
-  required: [GH_TOKEN_TANAABOT]
 
 github:
   username: tanaabot
