@@ -98,6 +98,7 @@ export function reviewRequested(
 }
 
 export type ReviewNoticeItem = {
+  mismatchedField?: 'cwd';
   activity?: 'created' | 'resumed' | 'waiting' | 'obstacles';
   checkpoint?: string;
   readOperation?: string;
@@ -244,6 +245,8 @@ export function reviewIntake(
               : reason === 'busy'
                 ? 'Reviewer chat busy'
                 : code(reason)),
+      item.mismatchedField === 'cwd' &&
+        'Reviewer workspace changed. Operator: restore this chat’s original workspace, then retry without starting another review.',
       item.checkpoint && text(item.checkpoint),
       cooldownDetail(item),
     ]

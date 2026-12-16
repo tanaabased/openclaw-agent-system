@@ -217,7 +217,9 @@ export default class GitHubReviewClient implements GitHubPullRequestReviewClient
       'pull request feedback',
     );
     if (!Array.isArray(response.value)) throw new Error('GitHub returned invalid review pages.');
-    return { raw: response.value, endpoint, nextPage: response.hasNextPage ? page + 1 : 1 };
+    // a revalidated full review page can predate the next page and lack its link.
+    const more = response.hasNextPage || (!comment && response.value.length === size);
+    return { raw: response.value, endpoint, nextPage: more ? page + 1 : 1 };
   }
 
   async listReviews(

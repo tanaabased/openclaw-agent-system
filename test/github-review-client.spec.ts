@@ -104,6 +104,53 @@ function fixture() {
 }
 
 describe('channels/github/provider/review-client', () => {
+  it('should find new reviews after revalidating an unchanged full first page', async () => {
+    let added = false;
+    const client = new GitHubWorkEventClient({
+      identity: { login: 'tanaabot', nodeId: 'U_bot' },
+      observationScope: {},
+      credentialFingerprint: 'fixture',
+      async execute(argv) {
+        const size = Number(argv.find((arg) => arg.startsWith('per_page='))!.split('=')[1]);
+        const first = argv.includes('page=1');
+        const cached = argv.includes('If-None-Match: "first"');
+        if (first && added) assert.ok(cached);
+        const rows = Array.from({ length: first ? size : added ? 1 : 0 }, (_, i) => {
+          const id = first ? i + 1 : size + 1;
+          return {
+            ...rawReview(),
+            id,
+            node_id: `PRR_${id}`,
+            html_url: `https://github.com/tanaabased/example/pull/45#pullrequestreview-${id}`,
+          };
+        });
+        return {
+          exitCode: cached ? 1 : 0,
+          stderr: '',
+          timedOut: false,
+          truncated: false,
+          stdout: cached
+            ? 'HTTP/2 304 Not Modified\n\n'
+            : ['HTTP/2 200 OK', ...(first ? ['etag: "first"'] : []), '', JSON.stringify(rows)].join(
+                '\n',
+              ),
+        };
+      },
+    });
+    const list = async () => {
+      const ids = [];
+      for (let page = 1; page <= 2; page++) {
+        const result = await client.reviews.listReviews('tanaabased', 'example', 45, page);
+        ids.push(...result.values.map((review) => review.databaseId));
+        if (result.nextPage === 1) return ids;
+      }
+      throw new Error('unexpected third page');
+    };
+    const original = await list();
+    added = true;
+    assert.deepEqual(await list(), [...original, original.length + 1]);
+  });
+
   it('should preserve long review text and the hidden marker in the POST and readback', async () => {
     const h = fixture();
     const marker = githubNotificationPublicationMarker(

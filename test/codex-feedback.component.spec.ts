@@ -1686,7 +1686,14 @@ describe('agent/codex-feedback', () => {
           reconciled: true,
           attached: true,
         };
-        record.feedback = { baseline: { PR_delivery: {} }, events: [] };
+        // recover a submitted review marked seen but never admitted.
+        record.feedback = {
+          startedAt: Date.parse(review.createdAt) - 1000,
+          watermarks: { PR_delivery: baseline },
+          reviewMarkers: { [review.nodeId]: JSON.stringify(review) },
+          baseline: { PR_delivery: {} },
+          events: [],
+        };
         await save();
       });
       const prepared = await call('next');
