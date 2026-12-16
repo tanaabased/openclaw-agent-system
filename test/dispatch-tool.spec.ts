@@ -264,6 +264,46 @@ describe('tools/dispatch/tool', () => {
     assert.equal(requests.length, 1);
   });
 
+  it('should bind exec origin only from host delivery context', async () => {
+    const f = fixture();
+    f.adapter.service.runModel = async (_manifest, _workspace, caller, _input, operator) => {
+      assert.equal(operator, false);
+      f.calls.push(caller);
+      return { status: 'verified' } as Awaited<ReturnType<typeof f.adapter.service.runModel>>;
+    };
+    const params = { action: 'delivery', operation: 'prepare' };
+    const tool = f.build({
+      ...coordinator,
+      workspaceDir: '/workspaces/receiver',
+      assertInvocationCurrent() {},
+      inputProvenance: { kind: 'internal_system', sourceTool: 'exec', runId: 'origin' },
+    });
+    await f.hook({ ...event, params }, coordinator);
+    await tool.execute(event.toolCallId, params);
+    assert.equal(f.calls[0]?.execOriginRunId, 'origin');
+    await assert.rejects(
+      tool.execute('forged', { ...params, execOriginRunId: 'origin' }),
+      /delivery-request-invalid/,
+    );
+    for (const sourceTool of ['exec', 'other']) {
+      await f.hook({ ...event, params }, coordinator);
+      const unrelated = f.build({
+        ...coordinator,
+        workspaceDir: '/workspaces/receiver',
+        assertInvocationCurrent() {},
+        inputProvenance: {
+          kind: 'internal_system',
+          sourceTool,
+          runId: sourceTool === 'exec' ? undefined : 'origin',
+        },
+      });
+      await assert.rejects(
+        unrelated.execute(event.toolCallId, params),
+        /dispatch-input-unverified/,
+      );
+    }
+  });
+
   it('should carry the native prompt input into tools and expire it with the host run', async () => {
     const f = fixture();
     retainOpenClawTurnInput(f.runContext, { ...coordinator, inputId: 'queued-input' });
