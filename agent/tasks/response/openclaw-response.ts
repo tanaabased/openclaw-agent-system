@@ -9,8 +9,9 @@ export default function openClawResponse(
   request: DispatchRequest,
   caller: DispatchCaller,
   blocks: readonly unknown[] = [],
+  debug = false,
 ) {
-  return taskResponse('openclaw', blocks, async function* () {
+  async function* history() {
     const pages: Record<string, unknown>[][] = [];
     let failure = false;
     let foundRun = false;
@@ -84,5 +85,6 @@ export default function openClawResponse(
     for (const { parent, value } of outputs)
       if (typeof parent !== 'string' || !nestedParents.has(parent)) yield value;
     if (failure || !foundRun) throw new Error('response-history-incomplete');
-  });
+  }
+  return taskResponse('openclaw', blocks, history, { debug });
 }

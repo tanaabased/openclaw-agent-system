@@ -88,6 +88,14 @@ async function runCodexDispatchScoped(
   if (action === 'response') {
     const authored = { ...(input as Record<string, unknown>), action };
     if (!Value.Check(responseRequestSchema, authored)) throw new Error('response-request-invalid');
+    const binding = await (deps.inspectBinding ?? inspectCodexWorkspaceBinding)(pluginData).catch(
+      () => undefined,
+    );
+    const debug =
+      binding?.status === 'bound' &&
+      binding.preview.status === 'ready' &&
+      binding.preview.manifest.status === 'loaded' &&
+      binding.preview.manifest.manifest.debug === true;
     let connection: Awaited<ReturnType<typeof connectCodexCaller>> | undefined;
     try {
       connection = await connectCodexCaller();
@@ -96,9 +104,10 @@ async function runCodexDispatchScoped(
         process.env.CODEX_THREAD_ID!,
         { entrypoint: await realpath(process.argv[1]!), pluginData, node: process.execPath },
         authored.blocks,
+        debug,
       );
     } catch {
-      return taskResponse('codex', authored.blocks ?? []);
+      return taskResponse('codex', authored.blocks ?? [], undefined, { debug });
     } finally {
       await connection?.close().catch(() => {});
     }
