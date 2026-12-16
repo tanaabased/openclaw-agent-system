@@ -8,7 +8,7 @@ references for product behavior.
 ## Requirements
 
 - Bun 1.4.0 or newer for local installs, scripts, and builds. Use the version in [.bun-version](./.bun-version) to reproduce CI.
-- Node.js from [.node-version](./.node-version) for tests and OpenClaw
+- Node.js 26.12.1 or newer within 26.x for local tests and OpenClaw. Use [.node-version](./.node-version) to reproduce CI.
 - Homebrew dependencies from [Brewfile](./Brewfile)
 - OpenClaw 2026.12.9 for development (minimum Gateway version: 2026.11.12)
 - A configured `tanaabot` agent with usable model authentication only for the recommended live DevGuard workflow

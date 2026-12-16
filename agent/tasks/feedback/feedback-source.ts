@@ -176,16 +176,15 @@ export async function discoverFeedback(input: {
                   Date.parse(comment.updatedAt) >
                     (state.watermarks?.[input.nodeId] ?? state.startedAt ?? 0),
               ) ?? true;
+            reviewMarkers[review.nodeId] = marker;
+            // only a baseline or event proves we processed this review, not its body marker.
+            const cutoff = previous ? state.watermarks?.[input.nodeId] : undefined;
             if (
               !changed &&
               !changedMember &&
-              Date.parse(review.updatedAt) <=
-                (state.watermarks?.[input.nodeId] ?? state.startedAt ?? 0)
-            ) {
-              reviewMarkers[review.nodeId] = marker;
+              Date.parse(review.updatedAt) <= (cutoff ?? state.startedAt ?? 0)
+            )
               return;
-            }
-            reviewMarkers[review.nodeId] = marker;
           }
           sources.push(
             reviewFeedback(
