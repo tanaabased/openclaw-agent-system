@@ -218,6 +218,23 @@ describe('tools/dispatch/tool', () => {
     );
   });
 
+  it('blocks project moves only in managed reviewer chats before first dispatch', async () => {
+    const { hook } = fixture();
+    const reviewer = {
+      ...coordinator,
+      sessionKey: 'agent:receiver:dashboard:agent-system-review-' + '1'.repeat(64),
+    };
+    const move = { toolName: 'session_project', params: { action: 'move', projectId: 'repo' } };
+    assert.equal(
+      await hook(move, { ...coordinator, sessionKey: 'agent:receiver:dashboard:ordinary' }),
+      undefined,
+    );
+    assert.equal(await hook({ ...move, params: { action: 'list' } }, reviewer), undefined);
+    const refusal = await hook(move, reviewer);
+    assert.equal(refusal?.block, true);
+    assert.match(refusal!.blockReason, /workspace/i);
+  });
+
   it('should carry native cron identity only into its exact invocation', async () => {
     const f = fixture();
     registerAutomationLifecycleHooks(f.api, f.automationLifecycle);

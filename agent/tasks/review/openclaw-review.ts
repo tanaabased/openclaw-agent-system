@@ -22,6 +22,7 @@ import type { AgentManifest } from '../../../manifest/types.ts';
 import type { DispatchAuthority } from '../../../credentials/session-dispatch.ts';
 import createIssueSession, {
   describeIssueSession,
+  IssueSessionMismatchError,
   type DispatchCaller,
 } from '../../openclaw-session-create.ts';
 import { openClawSkillResolver } from '../../openclaw-skill.ts';
@@ -1120,6 +1121,15 @@ export default async function openClawReview(
               target,
               presentation: await scanCard(obstacles, waiting),
             };
+          continue;
+        }
+        if (error instanceof IssueSessionMismatchError && error.field === 'cwd') {
+          obstacles.push({
+            target: reviewTarget(record),
+            code: error.message,
+            mismatchedField: 'cwd',
+          });
+          if (target) return finish({ status: 'obstacles', obstacles });
           continue;
         }
         if (target) throw error;

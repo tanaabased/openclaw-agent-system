@@ -84,7 +84,17 @@ export async function codexReviewContext(input: Parameters<typeof reviewContext>
   };
 }
 
-export default async function reviewContext(input: {
+export default async function openClawReviewContext(input: Parameters<typeof reviewContext>[0]) {
+  const context = await reviewContext(input);
+  return {
+    ...context,
+    instructions:
+      'Stay in this dispatch workspace even when Home guidance suggests project routing. Never move this reviewer chat with session_project.\n\n' +
+      context.instructions,
+  };
+}
+
+async function reviewContext(input: {
   record: SharedDispatchRecord;
   manifest: AgentManifest;
   workspace: string;

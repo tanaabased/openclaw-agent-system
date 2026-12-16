@@ -76,6 +76,7 @@ export function reviewDiscoveryFailure(
 }
 
 export type ReviewObstacle = {
+  mismatchedField?: 'cwd';
   checkpoint?: string;
   readOperation?: string;
   code: string;
