@@ -54,7 +54,10 @@ import openClawFeedback, {
 } from '../feedback/openclaw-feedback.ts';
 import { describeIssueSession, type DispatchCaller } from '../../openclaw-session-create.ts';
 import openClawSkill from '../../openclaw-skill.ts';
-import openClawWorkAction, { verifyOpenClawWork } from '../implementation/openclaw-work.ts';
+import openClawWorkAction, {
+  verifyExecContinuation,
+  verifyOpenClawWork,
+} from '../implementation/openclaw-work.ts';
 import workflowFailure, { workflowFailureStep } from '../workflow-failure.ts';
 import workflowRecovery from '../workflow-recovery.ts';
 import { selectWorkflowStage } from '../workflow-stage.ts';
@@ -385,10 +388,14 @@ export default class OpenClawDispatchIssue {
       return this.context.dependencies.credential.use(
         { signal, assertCurrent },
         async (request) => {
+          const sourceCaller =
+            input.action === 'delivery' && caller.execOriginRunId !== undefined
+              ? await verifyExecContinuation(record, caller, request)
+              : caller;
           const nativeFeedback = await workflowFailureStep('input-verification', () =>
             resolveOpenClawTurnFeedback(
               record,
-              caller,
+              sourceCaller,
               request,
               this.context.dependencies.config(),
             ),
@@ -419,7 +426,7 @@ export default class OpenClawDispatchIssue {
               ? {
                   source:
                     nativeFeedback && !bindingOnly
-                      ? { runId: caller.runId, inputEventId: nativeFeedback.inputId }
+                      ? { runId: sourceCaller.runId, inputEventId: nativeFeedback.inputId }
                       : await (
                           input.action === 'delivery' && receiptEffect && !bindingOnly
                             ? nativeInputEvent
@@ -429,8 +436,8 @@ export default class OpenClawDispatchIssue {
                           senderIsOwner: operator,
                           sessionKey: caller.sessionKey,
                           sessionId: caller.sessionId,
-                          runId: caller.runId,
-                          inputId: caller.inputId,
+                          runId: sourceCaller.runId,
+                          inputId: sourceCaller.inputId,
                           retained: [],
                         }),
                   message: undefined,
@@ -440,7 +447,7 @@ export default class OpenClawDispatchIssue {
                   record,
                   decision: input.action === 'implementation-context' ? input.decision : undefined,
                   save,
-                  caller,
+                  caller: sourceCaller,
                   operator,
                   feedback: nativeFeedback
                     ? { inputId: nativeFeedback.inputId, message: nativeFeedback.event.source }
@@ -552,6 +559,14 @@ export default class OpenClawDispatchIssue {
               throw new Error('delivery-worktree-owner-changed');
           };
           await assertPRCheckout();
+          const base = managedPullRequest(intake)?.baseRef ?? repo.defaultBranch;
+          if (
+            caller.execOriginRunId &&
+            input.base !== undefined &&
+            input.base !==
+              (record.delivery?.binding.base ?? record.adoptedPullRequest?.base ?? base)
+          )
+            throw new Error('delivery-base-changed');
           if (progression) record.progression = progression;
           return openClawDelivery({
             trace: (event) =>
@@ -563,7 +578,7 @@ export default class OpenClawDispatchIssue {
             operator,
             expectedLocalBranch: record.adoptedLocalBranch,
             source,
-            base: managedPullRequest(intake)?.baseRef ?? repo.defaultBranch,
+            base,
             resolveRecipients: async () => {
               await current.store.identities.resolve(current.policy.policy, client, 'delivery');
             },
