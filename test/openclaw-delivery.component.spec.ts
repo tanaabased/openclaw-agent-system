@@ -181,7 +181,10 @@ describe('agent/openclaw-delivery', () => {
                 if (failLink) throw new Error('link read failed');
                 return response({
                   id: `PR_${prNumber}`,
-                  closingIssuesReferences: { nodes: linked ? [{ id: 'I_issue' }] : [] },
+                  closingIssuesReferences: {
+                    totalCount: linked ? 1 : 0,
+                    nodes: linked ? [{ id: 'I_issue' }] : [],
+                  },
                 });
               }
               const endpoint = argv.find((arg) => arg.startsWith('repos/'));
@@ -1060,6 +1063,50 @@ describe('agent/openclaw-delivery', () => {
     );
     assert.equal(creates, 1);
     assert.equal(linkWrites, 0);
+  });
+
+  it('should reject conflicting closing text before creation and unexpected links before success', async () => {
+    const content = { title: 'Partial', body: 'Fixes: owner/repo#3', closeIssue: false };
+    await assert.rejects(request('publish', content), /delivery-closing-keyword-conflict/);
+    assert.equal(creates, 0);
+    linked = true;
+    await assert.rejects(
+      request('publish', { ...content, body: 'Refs #3' }),
+      /github-delivery-non-closing-unverified/,
+    );
+    assert.equal(linkWrites, 0);
+    assert.equal(record.delivery?.reconciled, false);
+  });
+
+  it('should reject closing titles before non-closing creation and title-only updates', async () => {
+    const content = { title: 'Fixes #3', body: 'Refs #3', closeIssue: false };
+    await assert.rejects(request('publish', content), /delivery-closing-keyword-conflict/);
+    assert.equal(creates, 0);
+    await request('publish', { ...content, title: 'Partial' });
+    await assert.rejects(
+      request('publish', { title: content.title }),
+      /delivery-closing-keyword-conflict/,
+    );
+    assert.equal(pr?.title, 'Partial');
+  });
+
+  it('should retain non-closing publication through lost creation and later edits', async () => {
+    const content = { title: 'Partial', body: 'Refs #3', closeIssue: false };
+    const preview = await request('prepare', content);
+    assert.ok('publishRequest' in preview && preview.publishRequest);
+    assert.equal(preview.publishRequest.closeIssue, false);
+    lost = true;
+    await assert.rejects(request('publish', preview.publishRequest), /response lost/);
+    lost = false;
+    await assert.rejects(
+      request('publish', { ...content, closeIssue: true }),
+      /delivery-content-changed/,
+    );
+    await request('reconcile');
+    await request('publish', { title: 'Updated', body: 'Still partial' });
+    assert.equal(creates, 1);
+    assert.equal(linkWrites, 0);
+    assert.equal(linked, false);
   });
 
   it('should retain draft intent after response loss and refuse ready substitutes', async () => {

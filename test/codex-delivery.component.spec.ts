@@ -130,8 +130,13 @@ describe('agent/codex-delivery', () => {
     return runCodexDelivery(pluginData, { ...preview.publishRequest, id }, deps);
   }
   it('should deliver through a third branch without changing settled receipts or duplicating an uncertain pr', async () => {
-    const first = await publish();
+    const first = await request('publish', {
+      title: 'Partial',
+      body: 'Refs #3',
+      closeIssue: false,
+    });
     await request('link');
+    assert.equal(providerLink, false);
     const original = structuredClone((await store.read())!.records[0]!.delivery);
     assert.ok(original?.reconciled);
     const selectNext = (state: 'open' | 'closed', merged: boolean) => {
@@ -150,7 +155,9 @@ describe('agent/codex-delivery', () => {
     issueOpen = false;
     await assert.rejects(request('prepare', content), /delivery-successor-issue-not-open/);
     issueOpen = true;
-    assert.equal((await request('prepare', content)).status, 'prepared');
+    const successor = await request('prepare', content);
+    assert.ok('operation' in successor && successor.operation);
+    assert.equal(successor.operation.closeIssue, true);
     assert.deepEqual((await store.read())!.records[0]!.delivery, original);
     assert.equal(creates, 1);
     lostCreateResponse = true;
@@ -167,6 +174,7 @@ describe('agent/codex-delivery', () => {
     assert.equal(second.status, 'published');
     assert.ok('pullRequest' in second);
     assert.equal(second.pullRequest?.pullRequestNumber, 8);
+    assert.equal(providerLink, true);
     assert.equal(creates, 2);
     selectNext('closed', false);
     const third = await publish({ title: 'Third change', body: 'Separate description.' });
@@ -496,6 +504,37 @@ describe('agent/codex-delivery', () => {
     );
     assert.equal(creates, 1);
     assert.equal(linkWrites, 0);
+  });
+
+  it('should reject closing titles before non-closing creation and title-only updates', async () => {
+    const content = { title: 'Fixes #3', body: 'Refs #3', closeIssue: false };
+    await assert.rejects(request('publish', content), /delivery-closing-keyword-conflict/);
+    assert.equal(creates, 0);
+    await request('publish', { ...content, title: 'Partial' });
+    await assert.rejects(
+      request('publish', { title: content.title }),
+      /delivery-closing-keyword-conflict/,
+    );
+    assert.equal(pr?.title, 'Partial');
+  });
+
+  it('should retain non-closing publication through lost creation and later edits', async () => {
+    const content = { title: 'Partial', body: 'Refs #3', closeIssue: false };
+    const preview = await request('prepare', content);
+    assert.ok('publishRequest' in preview && preview.publishRequest);
+    assert.equal(preview.publishRequest.closeIssue, false);
+    lostCreateResponse = true;
+    await assert.rejects(request('publish', preview.publishRequest), /response lost/);
+    lostCreateResponse = false;
+    await assert.rejects(
+      request('publish', { ...content, closeIssue: true }),
+      /delivery-content-changed/,
+    );
+    await request('publish');
+    await request('publish', { title: 'Updated', body: 'Still partial' });
+    assert.equal(creates, 1);
+    assert.equal(linkWrites, 0);
+    assert.equal(providerLink, false);
   });
 
   it('should retain draft intent after response loss and refuse ready substitutes', async () => {
@@ -848,7 +887,10 @@ describe('agent/codex-delivery', () => {
               linkReads++;
               return result({
                 id: `PR_${prNumber}`,
-                closingIssuesReferences: { nodes: providerLink ? [{ id: 'I_issue' }] : [] },
+                closingIssuesReferences: {
+                  totalCount: providerLink ? 1 : 0,
+                  nodes: providerLink ? [{ id: 'I_issue' }] : [],
+                },
               });
             }
             const endpoint = argv.find(

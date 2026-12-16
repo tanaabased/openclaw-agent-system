@@ -12,6 +12,28 @@ export function selectCreationDraft(previous: IssueDeliveryState | undefined, re
   return requested ?? retained;
 }
 
+/** preserve non-closing intent across lost creation responses. */
+export function selectIssueClosure(
+  previous: IssueDeliveryState | undefined,
+  requested: boolean | undefined,
+  adopted: boolean,
+  { title, body }: Pick<IssueDeliveryState, 'title' | 'body'>,
+) {
+  if (adopted) {
+    if (requested !== undefined) throw new Error('delivery-adopted-closure-unchanged');
+    return;
+  }
+  const retained = previous?.closeIssue ?? true;
+  if (previous && requested !== undefined && requested !== retained)
+    throw new Error('delivery-content-changed');
+  const closeIssue = requested ?? retained;
+  const closingReference =
+    /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*(?:#\d+|[\w.-]+\/[\w.-]+#\d+|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/iu;
+  if (!closeIssue && (closingReference.test(title ?? '') || closingReference.test(body ?? '')))
+    throw new Error('delivery-closing-keyword-conflict');
+  return closeIssue;
+}
+
 export function selectDeliveryDestination(input: {
   requestedBase?: string;
   repositoryDefault: string;
