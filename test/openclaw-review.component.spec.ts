@@ -33,11 +33,14 @@ describe('openclaw independent review', () => {
   it('routes a ready first review independently of comments and pending reviewer delivery', () =>
     routeReviews(false));
 
-  for (const scenario of ['fresh', 'pending', 'matching'] as const)
+  for (const scenario of ['fresh', 'pending', 'matching', 'shared'] as const)
     it(`retires only verified idle reviewer chats: ${scenario}`, () =>
       routeReviews(false, scenario));
 
-  async function routeReviews(moved: boolean, retirement?: 'fresh' | 'pending' | 'matching') {
+  async function routeReviews(
+    moved: boolean,
+    retirement?: 'fresh' | 'pending' | 'matching' | 'shared',
+  ) {
     const firstRevision = fixturePullRequest(f.fixture);
     firstRevision.draft = false;
     const feedbackPR = {
@@ -223,6 +226,28 @@ describe('openclaw independent review', () => {
       const history = f.histories.get(reviewer)!;
       history.active = false;
       if (retirement !== 'matching') session.spawnedCwd = join(f.root, 'project');
+      if (retirement === 'shared') {
+        searched = [ciPR];
+        await call('scan');
+        await journal.transaction(async (state, save) => {
+          const peer = state.records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)!;
+          assert.notEqual(peer.issueKey, existing.issueKey);
+          assert.equal(peer.threadId, undefined);
+          peer.request = { ...existing.request!, idempotencyKey: peer.id };
+          peer.context = existing.context;
+          peer.routing = existing.routing;
+          peer.sessionCreation = {
+            attempted: false,
+            sourceSessionId: f.coordinator.sessionId,
+            sourceRunId: f.coordinator.runId,
+            sourceToolCallId: f.coordinator.toolCallId,
+          };
+          await save();
+        });
+        assert.equal((await retire()).status, 'retirement-pending');
+        assert.ok(!f.calls.some(({ method }) => method === 'sessions.patch'));
+        return;
+      }
       if (retirement === 'pending') {
         feedbackPR.state = 'closed';
         const original = session.sessionId;
