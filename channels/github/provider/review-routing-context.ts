@@ -28,7 +28,18 @@ export default async function reviewRoutingContext(
       [
         'graphql',
         '-f',
-        'query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){closingIssuesReferences(first:2,userLinkedOnly:true){nodes{number title repository{name owner{login}}} pageInfo{hasNextPage}}}}}',
+        `query=query($owner:String!,$name:String!,$number:Int!){
+          repository(owner:$owner,name:$name){
+            pullRequest(number:$number){
+              closingIssuesReferences(first:2,userLinkedOnly:true){...links}
+              closing:closingIssuesReferences(first:2){...links}
+            }
+          }
+        }
+        fragment links on IssueConnection {
+          nodes{number repository{name owner{login}}}
+          pageInfo{hasNextPage}
+        }`,
         '-f',
         `owner=${owner}`,
         '-f',
@@ -49,8 +60,19 @@ export default async function reviewRoutingContext(
       throw new Error('review-linked-issues-unavailable');
     if (links.nodes.length > 1 || page.hasNextPage)
       return { source, linkedIssueStatus: 'ambiguous' };
-    if (!links.nodes.length) return { source, linkedIssueStatus: 'missing' };
-    const issue = githubResponseRecord(links.nodes[0], 'review linked issue');
+    // Keyword closures supply display numbers only, never routing metadata.
+    const explicit = links.nodes.length === 1;
+    let node = links.nodes[0];
+    if (!explicit) {
+      const missing = { source, linkedIssueStatus: 'missing' } as const;
+      if (!pr.closing) return missing;
+      const closing = githubResponseRecord(pr.closing, 'review closing issues');
+      const info = githubResponseRecord(closing.pageInfo, 'review closing issue page');
+      if (!Array.isArray(closing.nodes) || closing.nodes.length !== 1 || info.hasNextPage !== false)
+        return missing;
+      node = closing.nodes[0];
+    }
+    const issue = githubResponseRecord(node, 'review linked issue');
     const issueRepo = githubResponseRecord(issue.repository, 'linked issue repository');
     const issueOwner = githubResponseString(
       githubResponseRecord(issueRepo.owner, 'linked issue owner').login,
@@ -58,7 +80,12 @@ export default async function reviewRoutingContext(
     );
     const issueName = githubResponseString(issueRepo.name, 'linked issue repository');
     const issueNumber = githubResponsePositiveInteger(issue.number, 'linked issue number');
-    linkedIssueNumber = issueNumber;
+    if (
+      issueOwner.toLowerCase() === owner.toLowerCase() &&
+      issueName.toLowerCase() === name.toLowerCase()
+    )
+      linkedIssueNumber = issueNumber;
+    if (!explicit) return { source, linkedIssueStatus: 'missing', linkedIssueNumber };
     const context = await readItemContext(
       api,
       issueOwner,
