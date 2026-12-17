@@ -739,8 +739,13 @@ function readDispatchRows(tx: Transaction, scope: string, lifecycleId?: string) 
       .get();
     if (!owner) return [];
     const selected = new Map([[id, owner]]);
-    for (const field of ['issueKey', 'threadId', 'worktree'] as const) {
-      const value = owner[field];
+    for (const [field, value] of [
+      ['issueKey', owner.issueKey],
+      ['threadId', owner.threadId],
+      // pending creation can claim this session before its thread id is recorded.
+      ['requestKey', owner.threadId],
+      ['worktree', owner.worktree],
+    ] as const) {
       if (!value) continue;
       const matches = tx
         .select()

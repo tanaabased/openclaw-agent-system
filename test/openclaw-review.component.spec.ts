@@ -33,7 +33,14 @@ describe('openclaw independent review', () => {
   it('routes a ready first review independently of comments and pending reviewer delivery', () =>
     routeReviews(false));
 
-  async function routeReviews(moved: boolean) {
+  for (const scenario of ['fresh', 'pending', 'matching', 'shared'] as const)
+    it(`retires only verified idle reviewer chats: ${scenario}`, () =>
+      routeReviews(false, scenario));
+
+  async function routeReviews(
+    moved: boolean,
+    retirement?: 'fresh' | 'pending' | 'matching' | 'shared',
+  ) {
     const firstRevision = fixturePullRequest(f.fixture);
     firstRevision.draft = false;
     const feedbackPR = {
@@ -182,6 +189,90 @@ describe('openclaw independent review', () => {
     const reviewer = existing.threadId!;
     comment.createdAt = comment.updatedAt = new Date(existing.createdAt + 1).toISOString();
     const { journal } = await f.service.scope(f.manifest, f.root);
+    if (retirement) {
+      const operator = { ...f.child, runId: 'retire' };
+      f.sessions.set(operator.sessionKey, { sessionId: operator.sessionId });
+      f.histories.set(operator.sessionKey, {
+        active: true,
+        inputReceipts: [],
+        messages: [
+          {
+            role: 'user',
+            content: 'Retire review',
+            __openclaw: {
+              id: 'input',
+              runId: 'retire',
+              idempotencyKey: 'retire:user',
+              senderIsOwner: true,
+            },
+          },
+        ],
+      });
+      deps.now = Date.now;
+      deps.worktrees.cleanupGitHub = async () => assert.fail('review owns no checkout');
+      const retire = () =>
+        f.service.run(
+          f.manifest,
+          f.root,
+          operator,
+          {
+            action: 'review',
+            operation: 'retire',
+            target: 'https://github.com/owner/repo/pull/6',
+          },
+          true,
+        );
+      const session = f.sessions.get(reviewer)!;
+      const history = f.histories.get(reviewer)!;
+      history.active = false;
+      if (retirement !== 'matching') session.spawnedCwd = join(f.root, 'project');
+      if (retirement === 'shared') {
+        searched = [ciPR];
+        await call('scan');
+        await journal.transaction(async (state, save) => {
+          const peer = state.records.find((r) => r.reviewAdmission?.issue.number === ciPR.number)!;
+          assert.notEqual(peer.issueKey, existing.issueKey);
+          assert.equal(peer.threadId, undefined);
+          peer.request = { ...existing.request!, idempotencyKey: peer.id };
+          peer.context = existing.context;
+          peer.routing = existing.routing;
+          peer.sessionCreation = {
+            attempted: false,
+            sourceSessionId: f.coordinator.sessionId,
+            sourceRunId: f.coordinator.runId,
+            sourceToolCallId: f.coordinator.toolCallId,
+          };
+          await save();
+        });
+        assert.equal((await retire()).status, 'retirement-pending');
+        assert.ok(!f.calls.some(({ method }) => method === 'sessions.patch'));
+        return;
+      }
+      if (retirement === 'pending') {
+        feedbackPR.state = 'closed';
+        const original = session.sessionId;
+        session.sessionId = 'replacement';
+        assert.equal((await retire()).status, 'retirement-pending');
+        session.sessionId = original;
+        history.active = true;
+        assert.equal((await retire()).status, 'retirement-pending');
+        assert.ok(!session.archived);
+        history.active = false;
+        f.terminalInputs = [{ id: 'waiting', state: 'queued' }];
+        assert.equal((await retire()).status, 'retirement-pending');
+        f.terminalInputs = [];
+      }
+      const result = await retire();
+      assert.equal(result.status, 'retired', JSON.stringify(result));
+      assert.equal(session.archived, true);
+      if (retirement !== 'matching') {
+        assert.equal('workspaceRetained' in result && result.workspaceRetained, true);
+        assert.ok('retirement' in result && !result.retirement?.worktreeRemovedAt);
+      }
+      await assert.rejects(retire(), /review-target-unavailable/);
+      assert.equal(f.calls.filter(({ method }) => method === 'sessions.patch').length, 1);
+      return;
+    }
     const completed = await call('next');
     assert.equal(completed.status, 'unchanged');
     const card = String('presentation' in completed && completed.presentation);
