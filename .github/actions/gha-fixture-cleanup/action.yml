@@ -8,7 +8,7 @@ inputs:
     description: Exact source run attempt
     required: true
   dry-run:
-    description: Preview matching fixtures without changing them
+    description: Set to 'true' to preview matching fixtures, or 'false' to clean them up.
     default: 'false'
 runs:
   using: composite
@@ -24,5 +24,12 @@ runs:
           exit 1
         fi
         args=(--json)
-        if [[ "$CLEANUP_DRY_RUN" == 'true' ]]; then args+=(--dry-run); fi
+        case "$CLEANUP_DRY_RUN" in
+          true) args+=(--dry-run) ;;
+          false) ;;
+          *)
+            printf '%s\n' 'cleanup action dry-run input must be true or false' >&2
+            exit 1
+            ;;
+        esac
         bun "$GITHUB_ACTION_PATH/../../../scripts/gha-fixture-cleanup.ts" "${args[@]}"
