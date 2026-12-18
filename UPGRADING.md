@@ -106,8 +106,7 @@ select the intended release or update the checkout using
 [OpenClaw's plugin update guidance](https://docs.openclaw.ai/cli/plugins/uninstall-and-update#update).
 If a shared Codex plugin is already installed, review its version and follow the
 [shared prerequisite instructions](./CLI.md#openclaw-agent-system-install) to
-explicitly upgrade an existing older installation to
-the pin for your host (see [Version Compatibility](./README.md#version-compatibility)) before running workspace Install. Agent installation
+match the plugin to the running OpenClaw version before running workspace Install. Agent installation
 installs the plugin if it is required and missing. If an existing version conflicts,
 you must resolve the conflict explicitly before retrying.
 Start the upgraded Gateway and verify RPC readiness before applying workspace settings.

@@ -26,7 +26,7 @@ healthy state and setup drift.
 - Direct Ubuntu checks need no Gateway, model, or provider credential. The installed name proves environment resolution; direct configuration reads prove routing and the Codex prerequisite.
 - The first install registers an absent agent and configures its models in the same CLI invocation. This is the installed check that later steps consume newly saved registration rather than an older process snapshot.
 - Setup writes receipts beside the checked-in manifest on the disposable runner. Independent configuration snapshots prove validation, repeat install, and Doctor leave the relevant state unchanged.
-- The upgrade check deliberately installs Codex `2026.11.4` after the missing-plugin path, then explicitly restores the release-owned version. These two extra plugin installs prove the installed conflict/reconciliation boundary without another Gateway or model turn.
+- The upgrade check deliberately installs Codex `2026.11.4` after the missing-plugin path, then explicitly restores the version matching the running host. These two extra plugin installs prove the installed conflict/reconciliation boundary without another Gateway or model turn.
 - Pending relocation: the final setup-failure fixture verifies safe child termination and diagnostic redaction through the installed CLI.
 
 ## Setup
@@ -65,7 +65,7 @@ bash --noprofile --norc -ec '. "$1"; node -e "if (process.env.WORKSPACE_NAME !==
 openclaw config get plugins.entries.agent-system.config.storage.backend --json | jq -e '.type == "sqlite"'
 printf 'host\nagent\n' | diff - setup-runs
 openclaw config get agents.entries.workspace-tanaabot --json | jq -e '.identity.name == "Workspace Agent" and .model.primary == "openai/gpt-5.4-nano" and .thinkingDefault == "medium" and .models["openai/gpt-5.4-nano"].agentRuntime.id == "codex"'
-codex_version=$(node -p 'require(process.argv[1]).openclaw.agentSystem.codexPlugin.split("@").pop()' "$GITHUB_WORKSPACE/package.json")
+codex_version=$(openclaw --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+')
 openclaw plugins inspect codex --json | jq -e --arg version "$codex_version" '.plugin.enabled == true and .plugin.version == $version and .install.version == $version'
 openclaw agent-system env --json > "$TMPDIR/workspace-environment.json"
 jq -e '.agentId == "workspace-tanaabot" and (.variables | any(.name == "WORKSPACE_NAME" and .source == "environment.set" and .required == true) and any(.name == "WORKSPACE_SUFFIX" and .source == "environment.dotenv[1]" and (.overriddenSources | length) == 1)) and ([.. | objects | has("values")] | all(. == false))' "$TMPDIR/workspace-environment.json"
@@ -92,8 +92,8 @@ openclaw plugins inspect codex --json | jq -e '.plugin.version == "2026.11.4" an
 # should converge after explicit operator reconciliation of the shared codex plugin
 cd "$GITHUB_WORKSPACE/examples/openclaw-workspace"
 export AGENT_SYSTEM_WORKSPACE_HOST_NAME=Workspace
-codex_spec=$(node -p 'require(process.argv[1]).openclaw.agentSystem.codexPlugin' "$GITHUB_WORKSPACE/package.json")
-openclaw plugins install "npm:$codex_spec" --force --pin --accept-capabilities
+codex_version=$(openclaw --version | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+')
+openclaw plugins install "npm:@openclaw/codex@$codex_version" --force --pin --accept-capabilities
 openclaw agent-system install --yes --json | jq -e '.outcomes | any(.code == "codex-plugin-unchanged" and .status == "unchanged")'
 
 # should inspect healthy state and setup drift without applying repairs

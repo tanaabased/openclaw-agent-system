@@ -5,7 +5,6 @@ import {
   assertPrivateStateLocksHeld,
   privateStateLockSignal,
 } from '../../core/private-state-lock-context.ts';
-import type { CodexPluginRequirement } from '../../core/codex-plugin-metadata.ts';
 import type { OpenClawConfig } from 'openclaw/plugin-sdk/config-contracts';
 import codexPluginApplies from './codex-plugin-applicability.ts';
 import {
@@ -43,7 +42,7 @@ type Finding = Omit<AgentSystemLifecycleFinding, 'component'>;
 
 export interface CodexPluginLifecycleDependencies {
   readConfig(): OpenClawConfig | Promise<OpenClawConfig>;
-  readRequirement(hostVersion: string): Promise<CodexPluginRequirement | undefined>;
+  readMinimumHostVersion(): Promise<unknown>;
   readPluginPackage(rootDir: string): Promise<{
     name?: string;
     version?: string;
@@ -68,22 +67,29 @@ function safeVersion(value: unknown): string {
 }
 
 // upstream output can include credentials, paths, and arbitrary plugin prose; report only bounded facts.
-function commandFailure(operation: string, result?: CommandResult): AgentSystemLifecycleError {
+function commandFailure(
+  operation: string,
+  result?: CommandResult,
+  spec?: string,
+): AgentSystemLifecycleError {
   const code = result && Number.isSafeInteger(result.code) ? result.code : 'unknown';
   const output = `${result?.stderr ?? ''}\n${result?.stdout ?? ''}`.slice(-65_536);
-  const category = /timed?\s*out|timeout/i.test(output)
-    ? 'timeout'
-    : /EACCES|EPERM|permission denied/i.test(output)
-      ? 'permission'
-      : /ENOTFOUND|ECONN|network|fetch failed/i.test(output)
-        ? 'transport'
-        : /install.?policy|capabilit|denied|blocked/i.test(output)
-          ? 'policy'
-          : 'unknown';
+  const category =
+    spec && /\bETARGET\b|no matching version found/i.test(output)
+      ? 'version-unavailable'
+      : /timed?\s*out|timeout/i.test(output)
+        ? 'timeout'
+        : /EACCES|EPERM|permission denied/i.test(output)
+          ? 'permission'
+          : /ENOTFOUND|ECONN|network|fetch failed/i.test(output)
+            ? 'transport'
+            : /install.?policy|capabilit|denied|blocked/i.test(output)
+              ? 'policy'
+              : 'unknown';
   return new AgentSystemLifecycleError(
     'codex-plugin',
     `codex-plugin-${operation}-failed`,
-    `Codex prerequisite ${operation} failed (exit=${code}; category=${category}). Inspect OpenClaw plugin diagnostics, then rerun install; upstream output was withheld.`,
+    `Codex prerequisite ${operation}${spec ? ` for ${spec}` : ''} failed (exit=${code}; category=${category}). Inspect OpenClaw plugin diagnostics, then rerun install; upstream output was withheld.`,
   );
 }
 
@@ -104,6 +110,7 @@ export default function createCodexPluginLifecycleContribution(
     context: AgentSystemLifecycleExecutionContext,
     operation: string,
     args: string[],
+    spec?: string,
   ): Promise<CommandResult> {
     context.signal?.throwIfAborted();
     await context.assertCurrent?.();
@@ -116,45 +123,44 @@ export default function createCodexPluginLifecycleContribution(
       );
     } catch {
       context.signal?.throwIfAborted();
-      throw commandFailure(operation);
+      throw commandFailure(operation, undefined, spec);
     }
     context.signal?.throwIfAborted();
     await context.assertCurrent?.();
     assertPrivateStateLocksHeld();
-    if (result.code !== 0 || !cliOutputComplete(result)) throw commandFailure(operation, result);
+    if (result.code !== 0 || !cliOutputComplete(result))
+      throw commandFailure(operation, result, spec);
     return result;
   }
 
   async function inspect(
     context: AgentSystemLifecycleExecutionContext,
-  ): Promise<{ requirement: CodexPluginRequirement; finding: Finding }> {
+  ): Promise<{ spec: string; finding: Finding }> {
     const hostOutput = (await command(context, 'host-inspection', ['--version'])).stdout.trim();
     const hostVersion = safeVersion(
       hostOutput.match(
         /(?:^|\s)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)(?:\s|$)/,
       )?.[1],
     );
-    const requirement = await dependencies.readRequirement(hostVersion);
-    if (!requirement)
+    const minimumHostVersion = safeVersion(await dependencies.readMinimumHostVersion());
+    if (minimumHostVersion === 'unknown')
       throw new AgentSystemLifecycleError(
         'codex-plugin',
         'codex-plugin-declaration-invalid',
-        'Agent System package metadata has no valid exact Codex prerequisite. Reinstall a valid Agent System package.',
+        'Agent System package metadata has no valid minimum Gateway version. Reinstall a valid Agent System package.',
       );
-    const expected = `Expected ${requirement.spec}; host >=${requirement.minimumHostVersion}; actual host ${hostVersion}`;
-    if (
-      hostVersion === 'unknown' ||
-      !satisfies(hostVersion, `>=${requirement.minimumHostVersion}`)
-    ) {
+    const spec = `@openclaw/codex@${hostVersion}`;
+    if (hostVersion === 'unknown' || !satisfies(hostVersion, `>=${minimumHostVersion}`)) {
       return {
-        requirement,
+        spec,
         finding: finding(
           'host-incompatible',
-          `${expected}.`,
-          `Upgrade OpenClaw to >=${requirement.minimumHostVersion} before installing or enabling Codex.`,
+          `Expected host >=${minimumHostVersion}; actual host ${hostVersion}.`,
+          `Upgrade OpenClaw to >=${minimumHostVersion} before installing or enabling Codex.`,
         ),
       };
     }
+    const expected = `Expected ${spec}; host >=${minimumHostVersion}; actual host ${hostVersion}`;
     let plugins: PluginRecord[];
     try {
       const inventory = JSON.parse(
@@ -168,7 +174,7 @@ export default function createCodexPluginLifecycleContribution(
     }
     if (plugins.length === 0)
       return {
-        requirement,
+        spec,
         finding: finding(
           'missing',
           `${expected}; actual plugin missing.`,
@@ -178,7 +184,7 @@ export default function createCodexPluginLifecycleContribution(
       };
     if (plugins.length !== 1)
       return {
-        requirement,
+        spec,
         finding: finding(
           'conflict',
           `${expected}; multiple Codex installations were discovered.`,
@@ -200,7 +206,7 @@ export default function createCodexPluginLifecycleContribution(
     const actual = safeVersion(plugin.version);
     const versions = `${expected}; actual plugin ${actual}`;
     if (
-      actual !== requirement.version ||
+      actual !== hostVersion ||
       plugin.origin !== 'global' ||
       !plugin.rootDir ||
       !report.install ||
@@ -210,11 +216,11 @@ export default function createCodexPluginLifecycleContribution(
       safeVersion(report.install.version) !== actual
     ) {
       return {
-        requirement,
+        spec,
         finding: finding(
           'conflict',
           `${versions}; shared installation does not match the required version or managed source.`,
-          `Review openclaw plugins inspect codex --json and explicitly reconcile the shared installation to ${requirement.spec}; agent installation will not replace it.`,
+          `Review openclaw plugins inspect codex --json and explicitly reconcile the shared installation to ${spec}; agent installation will not replace it.`,
         ),
       };
     }
@@ -226,7 +232,7 @@ export default function createCodexPluginLifecycleContribution(
     }
     if (metadata.name !== '@openclaw/codex' || metadata.version !== actual) {
       return {
-        requirement,
+        spec,
         finding: finding(
           'conflict',
           `${versions}; installed package identity disagrees with OpenClaw discovery.`,
@@ -248,7 +254,7 @@ export default function createCodexPluginLifecycleContribution(
       plugin.status === 'error'
     ) {
       return {
-        requirement,
+        spec,
         finding: finding(
           'incompatible',
           `${versions}; installed plugin compatibility or discovery is blocked.`,
@@ -257,7 +263,7 @@ export default function createCodexPluginLifecycleContribution(
       };
     }
     return {
-      requirement,
+      spec,
       finding: plugin.enabled
         ? finding('ready', `${versions}; enabled shared prerequisite.`, '', 'healthy')
         : finding(
@@ -309,7 +315,7 @@ export default function createCodexPluginLifecycleContribution(
       // serialize agent system installs per profile; never write a parallel plugin ledger.
       return dependencies.withLock(async () => {
         const current = await inspect(context);
-        const { requirement, finding: state } = current;
+        const { spec, finding: state } = current;
         if (state.status === 'blocked')
           throw new AgentSystemLifecycleError(
             'codex-plugin',
@@ -321,20 +327,19 @@ export default function createCodexPluginLifecycleContribution(
             outcomes: [
               {
                 code: 'codex-plugin-unchanged',
-                message: `${requirement.spec} shared prerequisite`,
+                message: `${spec} shared prerequisite`,
                 status: 'unchanged' as const,
               },
             ],
           };
         if (state.code === 'codex-plugin-missing') {
           // trusted official npm source needs no force flag; an existing install remains protected.
-          await command(context, 'install', [
-            'plugins',
+          await command(
+            context,
             'install',
-            `npm:${requirement.spec}`,
-            '--pin',
-            '--accept-capabilities',
-          ]);
+            ['plugins', 'install', `npm:${spec}`, '--pin', '--accept-capabilities'],
+            spec,
+          );
         } else {
           await command(context, 'enable', ['plugins', 'enable', 'codex', '--accept-capabilities']);
         }
@@ -359,7 +364,7 @@ export default function createCodexPluginLifecycleContribution(
                 state.code === 'codex-plugin-missing'
                   ? 'codex-plugin-installed'
                   : 'codex-plugin-enabled',
-              message: `${requirement.spec} shared prerequisite`,
+              message: `${spec} shared prerequisite`,
               status:
                 state.code === 'codex-plugin-missing' ? ('created' as const) : ('updated' as const),
             },
