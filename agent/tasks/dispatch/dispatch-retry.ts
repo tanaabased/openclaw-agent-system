@@ -36,7 +36,11 @@ export const dispatchRetryProperties = {
   retryAfter: Type.Optional(Type.Integer({ minimum: 0 })),
 };
 
-type RetryState = Pick<SharedDispatchRecord, 'retry' | 'retryAfter' | 'blocker'> & {
+type RetryState = Pick<
+  SharedDispatchRecord,
+  'retry' | 'retryAfter' | 'blocker' | 'intakeId' | 'request' | 'threadId'
+> & {
+  effective?: unknown;
   providerDiagnostic?: ProviderDiagnostic;
 };
 
@@ -127,6 +131,30 @@ export function dispatchRecheckable(code: string | undefined, repositoryPreparat
   );
 }
 
+// The same response error can follow a write. Only re-enter assignment preparation,
+// where claim selection reconciles an attempted post before considering a new one.
+function invalidAssignmentResponse(record: RetryState, code = record.blocker) {
+  const diagnostic = record.providerDiagnostic;
+  return (
+    code === 'github-notification-response-invalid' &&
+    (!diagnostic ||
+      (diagnostic.provider === 'github' && diagnostic.classification === 'unknown')) &&
+    !!record.intakeId &&
+    !record.request &&
+    !record.threadId &&
+    !record.effective
+  );
+}
+
+export function clearAssignmentPreparationFailure(record: RetryState) {
+  delete record.blocker;
+  // Preserve the backoff of later steps until they also succeed.
+  if (record.retry && record.retry.code !== 'github-notification-response-invalid') return;
+  delete record.retry;
+  delete record.retryAfter;
+  delete record.providerDiagnostic;
+}
+
 function explicitStop(code: string) {
   return (
     /-(?:cancelled|authority-revoked)$/.test(code) ||
@@ -154,6 +182,7 @@ export function scheduleDispatchRetry(
   const retryable =
     !explicitStop(code) &&
     (recheck ||
+      invalidAssignmentResponse(record, code) ||
       (diagnostic
         ? ['transport', 'rate-limit', 'authentication', 'permission'].includes(
             diagnostic.classification,
@@ -174,7 +203,8 @@ export function scheduleDispatchRetry(
 export function dispatchRetryDue(record: RetryState, now: number, repositoryPreparation = false) {
   return record.retry
     ? record.retryAfter !== undefined && record.retryAfter <= now
-    : dispatchRecheckable(record.blocker, repositoryPreparation);
+    : invalidAssignmentResponse(record) ||
+        dispatchRecheckable(record.blocker, repositoryPreparation);
 }
 
 /** durable stops name an actual authority or task decision; uncertainty is waiting. */

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { DispatchRequest } from '../../../credentials/session-dispatch.ts';
 import type { OpenClawDispatchRecord } from '../dispatch/openclaw-dispatch-state.ts';
 import retirementSessionIdentity from './openclaw-retirement-identity.ts';
@@ -37,7 +38,18 @@ export async function observeRetiringSession(
     throw new Error('retirement-session-identity-unresolved');
   return observeRetiringResource(
     request,
-    { key: intent.key, sessionId: intent.sessionId, agentId, cwd: intent.cwd },
+    {
+      key: intent.key,
+      sessionId: intent.sessionId,
+      agentId,
+      cwd: intent.cwd,
+      allowMovedReview:
+        mode === 'operator' &&
+        !!record.reviewAdmission &&
+        !record.worktree &&
+        record.threadId === intent.key &&
+        record.retirement?.operatorRequest?.targetId === record.id,
+    },
     mode,
   );
 }
@@ -50,6 +62,7 @@ export async function observeRetiringResource(
     sessionId: string;
     agentId: string;
     cwd: string;
+    allowMovedReview?: boolean;
   },
   mode: boolean | 'operator' = false,
 ) {
@@ -58,11 +71,12 @@ export async function observeRetiringResource(
     retirementObject(await request('sessions.describe', { key }), 'sessions-describe').session,
     'sessions-describe-session',
   );
+  const cwd = row.spawnedCwd ?? row.spawnedWorkspaceDir ?? row.workspaceDir;
   if (
     row.key !== key ||
     row.agentId !== agentId ||
     row.sessionId !== intent.sessionId ||
-    (row.spawnedCwd ?? row.spawnedWorkspaceDir ?? row.workspaceDir) !== intent.cwd
+    (cwd !== intent.cwd && !(intent.allowMovedReview && typeof cwd === 'string' && isAbsolute(cwd)))
   )
     throw new Error('retirement-session-identity-changed');
   const archived = row.archived === true || Boolean(row.archivedAt);
@@ -163,6 +177,7 @@ export async function observeRetiringResource(
     row,
     archived,
     idle,
+    ...(cwd !== intent.cwd ? { workspaceRetained: true } : {}),
     ...(typeof info.activeLeafEntryId === 'string'
       ? { activityId: info.activeLeafEntryId }
       : last && typeof last === 'object' && typeof last.id === 'string'

@@ -34,33 +34,47 @@ describe('gha fixture cleanup cli', () => {
       const action = parse(
         await readFile('.github/actions/gha-fixture-cleanup/action.yml', 'utf8'),
       );
+      assert.equal(action.inputs['dry-run'].default, 'false');
       await writeFile(join(directory, 'bun'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
       for (const [runId, attempt, dryRun, expectedStatus] of [
         ['100', '2', 'false', 0],
         ['100', '2', 'true', 0],
+        ['100', '2', action.inputs['dry-run'].default, 0],
+        ['100', '2', 'ture', 1],
+        ['100', '2', '', 1],
         ['*', '2', 'false', 1],
         ['100', '*', 'false', 1],
         ['100;touch bad', '2', 'false', 1],
       ] as const) {
-        const result = spawnSync('bash', ['-e', '-c', action.runs.steps[0].run], {
+        const result = spawnSync('/bin/bash', ['-e', '-c', action.runs.steps[0].run], {
           cwd: directory,
           encoding: 'utf8',
           env: {
-            PATH: `${directory}:${process.env.PATH}`,
+            PATH: directory,
             GITHUB_ACTION_PATH: '/checkout/.github/actions/gha-fixture-cleanup',
             GHA_FIXTURE_CLEANUP_RUN_ID: runId,
             GHA_FIXTURE_CLEANUP_ATTEMPT: attempt,
             CLEANUP_DRY_RUN: dryRun,
           },
         });
-        assert.equal(result.status, expectedStatus, result.stderr);
+        assert.ifError(result.error);
+        assert.equal(
+          result.status,
+          expectedStatus,
+          `dry-run=${JSON.stringify(dryRun)}: ${result.stderr}`,
+        );
         if (expectedStatus === 0) {
           assert.deepEqual(
             result.stdout.trim().split('\n').slice(1),
             dryRun === 'true' ? ['--json', '--dry-run'] : ['--json'],
           );
           assert.equal(result.stderr, '');
-        } else assert.equal(result.stdout, '');
+        } else {
+          assert.equal(result.stdout, '');
+          if (runId === '100' && attempt === '2') {
+            assert.match(result.stderr, /dry-run.*true.*false/u);
+          }
+        }
       }
     } finally {
       await rm(directory, { recursive: true, force: true });

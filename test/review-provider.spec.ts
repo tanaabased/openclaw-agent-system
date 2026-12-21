@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import type { ReviewAdmission } from '../agent/tasks/review/review-admission.ts';
+import { reviewOpening } from '../agent/tasks/review/review-context.ts';
 import readReviewCI from '../channels/github/provider/review-ci.ts';
 import GitHubReviewRequestClient from '../channels/github/provider/review-request-client.ts';
 import reviewRoutingContext from '../channels/github/provider/review-routing-context.ts';
@@ -243,6 +245,69 @@ describe('channels/github/provider/review ci', () => {
 });
 
 describe('channels/github/provider/review routing context', () => {
+  const repository = { name: 'repo', owner: { login: 'owner' } };
+  const issue = (number: number) => ({ number, repository });
+
+  async function opening(
+    number: number,
+    explicit: ReturnType<typeof issue>[],
+    closing: ReturnType<typeof issue>[],
+    hasNextPage = false,
+  ) {
+    const pullRequest = {
+      closingIssuesReferences: { nodes: explicit, pageInfo: { hasNextPage: false } },
+      closing: { nodes: closing, pageInfo: { hasNextPage } },
+    };
+    const result = await reviewRoutingContext(
+      {
+        request: async ([endpoint]) => {
+          if (endpoint !== 'graphql') throw new Error('metadata unavailable');
+          return page({ data: { repository: { pullRequest } } });
+        },
+      },
+      'owner',
+      'repo',
+      number,
+    );
+    const admission = {
+      repository,
+      issue: { number },
+      origin: { kind: 'operator' },
+    } as ReviewAdmission;
+    const { title } = reviewOpening(
+      admission,
+      result.source,
+      'Update labels',
+      undefined,
+      undefined,
+      result.linkedIssueNumber,
+    );
+    return { title, result };
+  }
+
+  it('shows keyword closures without selecting routing metadata and prefers explicit links', async () => {
+    const keyword = await opening(944, [], [issue(943)]);
+    assert.equal(keyword.title, '#944: REVIEW #943');
+    assert.equal(keyword.result.linkedIssueStatus, 'missing');
+    assert.equal(keyword.result.linkedIssue, undefined);
+    assert.equal(
+      (await opening(942, [issue(940)], [issue(940), issue(941)])).title,
+      '#942: REVIEW #940',
+    );
+  });
+
+  it('keeps descriptive titles for missing, ambiguous, paginated or foreign closures', async () => {
+    const foreign = { number: 943, repository: { ...repository, name: 'other' } };
+    for (const { title } of [
+      await opening(944, [], []),
+      await opening(944, [], [issue(943), issue(941)]),
+      await opening(944, [], [issue(943)], true),
+      await opening(944, [], [foreign]),
+      await opening(944, [foreign], [foreign]),
+    ])
+      assert.equal(title, '#944: REVIEW UPDATE LABELS');
+  });
+
   it('should not select arbitrary linked issues when the provider relationship is ambiguous', async () => {
     for (const nodes of [[], [{ number: 1 }, { number: 2 }]]) {
       const result = await reviewRoutingContext(

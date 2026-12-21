@@ -129,13 +129,13 @@ export default async function reconcileOpenClawLifecycle(input: {
     record: OpenClawDispatchRecord,
     issueClosed = false,
   ) => {
+    const operator = record.retirement?.operatorRequest?.targetId === record.id;
     const observed = await observeRetirementSession(
       request,
       record,
       manifest.agent.id,
       owner,
-      issueClosed ||
-        (record.retirement?.operatorRequest?.targetId === record.id ? 'operator' : false),
+      issueClosed && !(operator && record.reviewAdmission) ? true : operator ? 'operator' : false,
     );
     if (observed && !observed.unavailableSession && !record.retirement)
       record.nativeInactive = observed.idle;
@@ -185,6 +185,7 @@ export default async function reconcileOpenClawLifecycle(input: {
           : [];
       }),
     );
+    let workspaceRetained = false;
     const target = input.targetId && state.records.find((record) => record.id === input.targetId);
     if (input.targetId && (!target || target.retirement?.operatorRequest?.targetId !== target.id))
       throw new Error('dispatch-retire-target-mismatch');
@@ -309,6 +310,17 @@ export default async function reconcileOpenClawLifecycle(input: {
             )
               throw new Error('retirement-native-resource-protected');
             const projectless = Boolean(record.reviewAdmission && !record.worktree);
+            if (projectless && observed.row && observed.workspaceRetained) {
+              workspaceRetained = true;
+              if (
+                state.records.some(
+                  (peer) =>
+                    peer.id !== record.id &&
+                    (peer.threadId === record.threadId || peer.request?.key === record.threadId),
+                )
+              )
+                throw new Error('retirement-native-resource-protected');
+            }
             const held = archiveHolds.get(record.id);
             if (held && !record.retirement!.archiveRequest && observed.row) {
               record.retirement!.archiveRequest = {
@@ -726,7 +738,10 @@ export default async function reconcileOpenClawLifecycle(input: {
               ? 'retirement-pending'
               : 'active',
         id: target.id,
-        retirement: target.retirement,
+        ...(workspaceRetained ? { workspaceRetained: true } : {}),
+        retirement: workspaceRetained
+          ? { ...target.retirement, worktreeRemovedAt: undefined }
+          : target.retirement,
       };
   };
   // Scheduled observations do not authorize cleanup. Apply one only to the same
