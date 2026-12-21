@@ -1,3 +1,4 @@
+import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
 import { GatewayClientRequestError } from '@openclaw/gateway-client';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -865,12 +866,31 @@ describe('agent/openclaw dispatch', () => {
       });
     const selected = await run('next');
     assert.equal('claim' in selected && selected.claim?.status, 'other-owner');
+    const journal = (await fixtureState.service.scope(fixtureState.manifest, fixtureState.root))
+      .journal;
+    // Older scans saved this failure without a retry deadline.
+    await journal.exclusive(async (state, save) => {
+      const record = state.records[0]!;
+      record.blocker = 'github-notification-response-invalid';
+      record.providerDiagnostic = providerDiagnostic('github', 'api-request', 'unknown');
+      await save();
+    });
+    const check = await fixtureState.service.check(fixtureState.manifest, fixtureState.root);
+    assert.equal(check.outcome, 'actionable');
+    fixtureState.coordinator.runId = 'recheck-remote';
+    const resumed = await run('next');
+    assert.equal('claim' in resumed && resumed.claim?.status, 'other-owner');
+    assert.equal('id' in resumed && resumed.id, 'id' in selected && selected.id);
+    assert.equal(comments.length, 1);
+    const recovered = (await journal.read()).records[0]!;
+    assert.equal(recovered.blocker, undefined);
+    assert.equal(recovered.providerDiagnostic, undefined);
+    assert.equal(recovered.request, undefined);
+    assert.equal(fixtureState.preparedWorktrees, 0);
     const report = await run('report');
     assert.match(String('response' in report && report.response), /Owned elsewhere:\*\* 1/);
     fixtureState.service.dependencies.claimStore!.read = async () =>
       assert.fail('replaying the same report must not read claims again');
-    const journal = (await fixtureState.service.scope(fixtureState.manifest, fixtureState.root))
-      .journal;
     await journal.exclusive(async () => {
       const replay = await run('report');
       assert.equal(

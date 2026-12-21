@@ -10,6 +10,26 @@ import type { SharedDispatchRecord } from '../agent/tasks/dispatch/dispatch-stat
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
 
 describe('agent/dispatch-retry', () => {
+  it('should only retry invalid github responses before assignment creation', () => {
+    const blocker = 'github-notification-response-invalid';
+    const record = { blocker, intakeId: 'assignment' } as SharedDispatchRecord;
+    assert.equal(dispatchRetryDue(record, 0), true);
+    assert.equal(scheduleDispatchRetry(record, blocker, undefined, 0), true);
+    assert.equal(dispatchRetryDue(record, 299999), false);
+    assert.equal(dispatchRetryDue(record, 300000), true);
+    assert.equal(scheduleDispatchRetry(record, blocker, undefined, 300000), true);
+    assert.equal(record.retryAfter, 900000);
+
+    for (const held of [
+      { blocker },
+      { blocker, intakeId: 'assignment', request: {} },
+      { blocker, intakeId: 'assignment', threadId: 'chat' },
+    ]) {
+      assert.equal(dispatchRetryDue(held, 0), false);
+      assert.equal(scheduleDispatchRetry(held, blocker, undefined, 0), false);
+    }
+  });
+
   it('should clear obsolete backoff and identify investigation instead of promising a retry', () => {
     const record = {
       retry: { code: 'dispatch-host-unavailable', attempts: 1 },

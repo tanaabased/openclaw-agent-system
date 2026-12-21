@@ -15,7 +15,11 @@ import { announcementRecoveryAction } from '../delivery/delivery-announcement-re
 import DiscoveryBudget from '../../discovery-budget.ts';
 import dispatchContext from './dispatch-context.ts';
 import pendingAssignments, { issueKey } from './dispatch-pending.ts';
-import { dispatchRetryDue, scheduleDispatchRetry } from './dispatch-retry.ts';
+import {
+  clearAssignmentPreparationFailure,
+  dispatchRetryDue,
+  scheduleDispatchRetry,
+} from './dispatch-retry.ts';
 import { dispatchStoragePressure } from './dispatch-storage.ts';
 import assertDormantAssignmentUnclaimed from './dormant-assignment-claim.ts';
 import { observeFeedbackPolicy } from '../feedback/feedback-source.ts';
@@ -764,6 +768,7 @@ export default class OpenClawDispatchCoordinator {
       });
       if (claim && claim.status !== 'owned' && claim.status !== 'local') {
         if (claim.status === 'recovery-required') throw new Error(claim.code);
+        clearAssignmentPreparationFailure(record);
         await save();
         return {
           status: 'claim-waiting' as const,
@@ -784,6 +789,7 @@ export default class OpenClawDispatchCoordinator {
       );
       record.context = JSON.stringify(dispatchContext(evidence, source(intake), now));
       record.routingInstructions = await openClawRoutingInstructions(this.context, tx);
+      clearAssignmentPreparationFailure(record);
       await save();
       return {
         status: 'routing-required' as const,

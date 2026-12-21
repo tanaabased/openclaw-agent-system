@@ -29,6 +29,7 @@ import { githubNotificationMarkdownCode } from '../channels/github/presentation/
 import type { GitHubCanonicalIssueComment } from '../channels/github/provider/comment-admission.ts';
 import { RepositoryPreparationError } from '../tools/git/repository-service.ts';
 import { gitWorktreeRepositoryDirectoryName } from '../tools/git/worktree-names.ts';
+import { GitHubWorkEventClientError } from '../channels/github/provider/work-event-api-client.ts';
 import { providerDiagnostic } from '../utils/provider-diagnostic.ts';
 import codexDispatchFixture from './codex-dispatch-fixture.ts';
 import { baseline, removeFixtureAssignment } from './github-intake-fixture.ts';
@@ -978,6 +979,23 @@ describe('agent/codex dispatch', () => {
     await runCodexIntake(fixtureState.pluginData, false, fixtureState.deps);
     const loser = await fixtureState.next();
     assert.equal((loser.claim as { status: string }).status, 'other-owner');
+    const { journal } = selected;
+    // Older scans saved this failure without a retry deadline.
+    await journal.exclusive(async (state, save) => {
+      const record = state.records[0]!;
+      record.blocker = 'github-notification-response-invalid';
+      record.providerDiagnostic = providerDiagnostic('github', 'api-request', 'unknown');
+      await save();
+    });
+    fixtureState.now += 300000;
+    await runCodexIntake(fixtureState.pluginData, false, fixtureState.deps);
+    const resumed = await fixtureState.next();
+    assert.equal(resumed.id, loser.id);
+    assert.equal((resumed.claim as { status: string }).status, 'other-owner');
+    const recovered = (await journal.read()).records[0]!;
+    assert.equal(recovered.blocker, undefined);
+    assert.equal(recovered.providerDiagnostic, undefined);
+    assert.equal(recovered.request, undefined);
     await fixtureState.next();
     const report = await fixtureState.report();
     assert.match(String(report.response), /Owned elsewhere:\*\* 1/);
@@ -997,6 +1015,36 @@ describe('agent/codex dispatch', () => {
       'owned',
     );
     assert.equal(comments.length, 1);
+  });
+
+  it('should reconcile a posted claim after an invalid response without posting twice', async () => {
+    const { client, comments } = await fixtureState.claiming();
+    const create = client.create;
+    const code = 'github-notification-response-invalid';
+    client.create = async (source, body) => {
+      await create(source, body);
+      throw new GitHubWorkEventClientError(
+        code,
+        'Invalid response',
+        {},
+        undefined,
+        providerDiagnostic('github', 'api-request', 'unknown'),
+      );
+    };
+    const failed = await fixtureState.next();
+    assert.equal(failed.code, code);
+    const { journal } = await selectCodexTaskContext(fixtureState.pluginData, fixtureState.deps);
+    const pending = (await journal.read()).records[0]!;
+    assert.equal(pending.retryAfter, fixtureState.now + 300000);
+    fixtureState.now += 300000;
+    const prepared = await fixtureState.prepare();
+    assert.equal(prepared.id, pending.id);
+    assert.equal(comments.length, 1);
+    const { records } = await journal.read();
+    assert.equal(records.length, 1);
+    assert.equal(records[0]!.claimId, comments[0]!.databaseId);
+    assert.equal(records[0]!.retry, undefined);
+    assert.equal(records[0]!.providerDiagnostic, undefined);
   });
 
   it('should stop preparation when the selected winner disappears', async () => {

@@ -41,7 +41,12 @@ import codexIssueBranch from './codex-issue-branch.ts';
 import codexSessionSettings from '../../models/codex-session-settings.ts';
 import dispatchContext from './dispatch-context.ts';
 import pendingDispatchAssignments, { issueKey } from './dispatch-pending.ts';
-import { dispatchRecheckable, repositoryPreparationFailure } from './dispatch-retry.ts';
+import {
+  clearAssignmentPreparationFailure,
+  dispatchRecheckable,
+  dispatchRetryDue,
+  repositoryPreparationFailure,
+} from './dispatch-retry.ts';
 import dispatchRoutingAssessment from './dispatch-routing-assessment.ts';
 import { dispatchStoragePressure } from './dispatch-storage.ts';
 import assertDormantAssignmentUnclaimed from './dormant-assignment-claim.ts';
@@ -227,6 +232,7 @@ async function selectClaim(
     await save();
     return;
   }
+  clearAssignmentPreparationFailure(record);
   record.claimPass = tx.operatorInput?.turnId ?? state.run!.id;
   await save();
   return {
@@ -531,8 +537,7 @@ export async function nextDispatch(input: Record<string, unknown>, tx: CodexDisp
         (dispatchCreationStatus(record) !== 'blocked' || record?.intakeId !== intake.id) &&
         (!record ||
           record.blocker === undefined ||
-          Boolean(record.retry) ||
-          dispatchRecheckable(record.blocker, true) ||
+          dispatchRetryDue(record, now, true) ||
           (record.blocker === 'dispatch-creation-not-prepared' && unpreparedDispatch(record)) ||
           record.intakeId !== intake.id),
     )?.intake;
@@ -755,7 +760,7 @@ export async function prepareIssueProject(
           ),
         ),
       };
-    delete record.blocker;
+    clearAssignmentPreparationFailure(record);
     await fresh();
     await save();
     return dispatchRoutingRequired(record, current, true);
