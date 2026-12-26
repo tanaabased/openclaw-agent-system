@@ -13,6 +13,7 @@ describe('agent/automation-gateway-unavailable', () => {
   it('should recognize unreachable sockets and pre-dispatch timeout or abnormal restart closures', () => {
     for (const error of [
       transport({ kind: 'closed' }),
+      transport({ kind: 'closed', requestDispatched: false }),
       transport({ kind: 'timeout', requestDispatched: false }),
       transport({ kind: 'closed', code: 1006, requestDispatched: false }),
       transport({ kind: 'closed', code: 1012, requestDispatched: false }),

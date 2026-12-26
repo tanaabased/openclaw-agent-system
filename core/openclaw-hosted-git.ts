@@ -3,11 +3,9 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export default async function preserveHostedGitPrecedence(
-  version: string,
   resolveStateDir: () => string,
 ): Promise<void> {
-  if (!['2026.11.12', '2026.12.8', '2026.12.9'].includes(version) || process.platform === 'win32')
-    return;
+  if (process.platform === 'win32') return;
 
   const path = join(resolveStateDir(), 'tmp', 'agent-git', 'git');
   const shim = await open(
@@ -20,10 +18,12 @@ export default async function preserveHostedGitPrecedence(
 
   try {
     const stats = await shim.stat();
-    // host path lookup must skip this wrapper, but sandbox setup reads its contents.
-    if (stats.isFile() && (stats.mode & 0o111) !== 0) {
-      await shim.chmod(stats.mode & ~0o111);
-    }
+    if (!stats.isFile() || stats.nlink !== 1 || (stats.mode & 0o111) === 0) return;
+    // OpenClaw's sandbox installer replaces the shebang and git assignment, then reads the body.
+    const header = Buffer.from('#!/bin/sh\ngit=');
+    const prefix = Buffer.alloc(header.length);
+    await shim.read(prefix, 0, prefix.length, 0);
+    if (prefix.equals(header)) await shim.chmod(stats.mode & ~0o111);
   } finally {
     await shim.close();
   }

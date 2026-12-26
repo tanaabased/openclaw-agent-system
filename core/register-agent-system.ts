@@ -90,7 +90,6 @@ import createAgentLifecycleContribution from '../agent/identity/lifecycle.ts';
 import waitForGatewayAgent from '../agent/identity/wait-for-gateway-agent.ts';
 import createModelLifecycleContribution from '../agent/models/model-lifecycle.ts';
 import createCodexPluginLifecycleContribution from '../agent/lifecycle/codex-plugin-lifecycle.ts';
-import codexPluginRequirement from './codex-plugin-metadata.ts';
 import ensurePrivateStateDirectories from './ensure-private-state-directories.ts';
 import acquirePrivateStateFileLock from './private-state-file-lock.ts';
 import parseModelCatalogRows from '../agent/models/model-catalog.ts';
@@ -638,11 +637,9 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   const lifecycleContributions = [
     createCodexPluginLifecycleContribution({
       readConfig,
-      async readRequirement(hostVersion) {
-        return codexPluginRequirement(
-          JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8')),
-          hostVersion,
-        );
+      async readMinimumHostVersion() {
+        const metadata = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'));
+        return metadata.openclaw?.compat?.minGatewayVersion;
       },
       async readPluginPackage(rootDir) {
         return JSON.parse(await readFile(join(rootDir, 'package.json'), 'utf8'));
@@ -866,9 +863,7 @@ export default function registerAgentSystem(api: OpenClawPluginApi, runtimeUrl: 
   api.registerService({
     id: 'agent-system-hosted-git',
     start() {
-      return preserveHostedGitPrecedence(api.runtime.version, () =>
-        api.runtime.state.resolveStateDir(),
-      );
+      return preserveHostedGitPrecedence(() => api.runtime.state.resolveStateDir());
     },
   });
   api.registerService({
