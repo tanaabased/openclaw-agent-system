@@ -96,7 +96,7 @@ pickup_failure() {
 }
 trap pickup_failure EXIT
 actor_node=$(GH_TOKEN="$GH_TOKEN_EMORI" gh api user --jq 'select(.login == "emoriwan") | .node_id')
-# Register the native agent before hosted Codex work can defer plugin reload.
+# Install checks every registered workspace, including the Codex agent configured at boot.
 for runtime in openclaw codex; do
   cd "$GITHUB_WORKSPACE/examples/openclaw-issue-pickup/$runtime"
   stage=create-milestone
@@ -111,6 +111,11 @@ for runtime in openclaw codex; do
   cp "$HOME/.ssh/big-test-bucket-ssh.pub" keys/id_ed25519.pub
   stage=close-installation-scope
   GH_TOKEN="$GH_TOKEN_TANAABOT" gh api --method PATCH "repos/tanaabased/big-test-bucket/milestones/$milestone" -f state=closed > /dev/null
+done
+# Register the native agent before hosted Codex work can defer plugin reload.
+for runtime in openclaw codex; do
+  cd "$GITHUB_WORKSPACE/examples/openclaw-issue-pickup/$runtime"
+  milestone=$(cat "$TMPDIR/pickup-$runtime-milestone")
   stage=install-pickup
   openclaw agent-system install --yes --json > "$TMPDIR/pickup-$runtime-install.json"
   jq -e 'any(.outcomes[]; .stepId == "github-issue-pickup" and .status == "created")' "$TMPDIR/pickup-$runtime-install.json"
