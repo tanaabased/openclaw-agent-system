@@ -96,7 +96,8 @@ pickup_failure() {
 }
 trap pickup_failure EXIT
 actor_node=$(GH_TOKEN="$GH_TOKEN_EMORI" gh api user --jq 'select(.login == "emoriwan") | .node_id')
-for runtime in codex openclaw; do
+# Register the native agent before hosted Codex work can defer plugin reload.
+for runtime in openclaw codex; do
   cd "$GITHUB_WORKSPACE/examples/openclaw-issue-pickup/$runtime"
   stage=create-milestone
   milestone=$(GH_TOKEN="$GH_TOKEN_TANAABOT" gh api --method POST repos/tanaabased/big-test-bucket/milestones -f title="agent-system-test-$GITHUB_REPOSITORY_ID-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-pickup-$runtime" --jq .number)
@@ -113,6 +114,8 @@ for runtime in codex openclaw; do
   stage=install-pickup
   openclaw agent-system install --yes --json > "$TMPDIR/pickup-$runtime-install.json"
   jq -e 'any(.outcomes[]; .stepId == "github-issue-pickup" and .status == "created")' "$TMPDIR/pickup-$runtime-install.json"
+  stage=verify-active-agent
+  openclaw-fixture-gateway agents.list --params '{}' --json | jq -e --arg agent "pickup-$runtime-tanaabot" 'any(.agents[]; .id == $agent)'
   stage=inspect-closed-scope
   openclaw agent-system doctor --json | jq -e 'any(.findings[]; .code == "issue-pickup-ready" and .status == "healthy")'
   stage=reopen-scheduled-scope

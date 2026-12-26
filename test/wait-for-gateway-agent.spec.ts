@@ -111,15 +111,36 @@ describe('agent/wait-for-gateway-agent', () => {
   });
 
   it('should preserve offline installation when the first request cannot reach the gateway', async () => {
-    const test = fixture(() => {
-      throw Object.assign(new Error('secret socket'), {
-        name: 'GatewayTransportError',
-        connectionDetails: {},
-        kind: 'closed',
+    for (const metadata of [{}, { requestDispatched: false }]) {
+      const test = fixture(() => {
+        throw Object.assign(new Error('secret socket'), {
+          name: 'GatewayTransportError',
+          connectionDetails: {},
+          kind: 'closed',
+          ...metadata,
+        });
       });
-    });
-    assert.equal(await test.run(), 'unreachable');
-    assert.deepEqual(test.calls, ['agents.list']);
+      assert.equal(await test.run(), 'unreachable');
+      assert.deepEqual(test.calls, ['agents.list']);
+    }
+  });
+
+  it('should reject a policy closure or dispatched refusal on the first request', async () => {
+    for (const metadata of [
+      { code: 1008, requestDispatched: false },
+      { requestDispatched: true },
+    ]) {
+      const test = fixture(() => {
+        throw Object.assign(new Error('secret socket'), {
+          name: 'GatewayTransportError',
+          connectionDetails: {},
+          kind: 'closed',
+          ...metadata,
+        });
+      });
+      await assert.rejects(test.run(), { code: 'agent-gateway-verification-failed' });
+      assert.deepEqual(test.calls, ['agents.list']);
+    }
   });
 
   it('should not submit a write with only a fractional deadline remaining', async () => {
