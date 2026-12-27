@@ -122,7 +122,9 @@ export async function codexCommandTools(
         if (resolved.status !== 'resolved')
           throw new AgentSystemToolError(
             'credential_unavailable',
-            'the configured tool environment is unavailable.',
+            resolved.diagnostics.some(({ code }) => code === 'credential-keychain-unavailable')
+              ? 'cannot read the macOS Keychain. check that the login Keychain is unlocked and the command has approved host access.'
+              : 'the configured tool environment is unavailable.',
           );
         for (const name of names)
           if (resolved.environment.values[name] !== undefined)

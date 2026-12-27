@@ -12,6 +12,7 @@ import {
   inspectCodexSetup,
   installCodexSetup,
 } from '../agent/lifecycle/codex-setup.ts';
+import runCodexBuiltin from '../cli/codex-builtin-command.ts';
 import { codexOpCredential } from '../credentials/codex-op.ts';
 import { browserEnrollment } from '../credentials/codex-op-browser.ts';
 import { spawnSync } from 'node:child_process';
@@ -70,6 +71,36 @@ describe('standalone codex 1password enrollment', () => {
     );
     await bindCodexWorkspace(data, workspace);
   }
+
+  it('distinguishes keychain access failures from missing credentials for managed git', async () => {
+    await bind(`environment: {op: shared-id}
+git: {name: example, email: {from-environment: GIT_EMAIL}}`);
+    const invoke = (store = op.store) =>
+      runCodexBuiltin(data, 'git', ['status'], Readable.from([]), new AbortController().signal, {
+        op: { ...op, store },
+        runCommandWithTimeout: async () => assert.fail('must not launch git'),
+      });
+    await assert.rejects(invoke(), (error: Error & { code?: string }) => {
+      assert.equal(error.code, 'credential_unavailable');
+      assert.doesNotMatch(error.message, /host access/iu);
+      return true;
+    });
+    const store = op.store!;
+    const blocked = {
+      ...store,
+      read: async () => ({
+        status: 'unavailable' as const,
+        code: 'credential-keychain-unavailable',
+        message: 'fixture-private-error',
+      }),
+    };
+    await assert.rejects(invoke(blocked), (error: Error & { code?: string }) => {
+      assert.equal(error.code, 'credential_unavailable');
+      assert.match(error.message, /Keychain.*host access/u);
+      assert.doesNotMatch(error.message, /fixture-private-error|GIT_EMAIL/u);
+      return true;
+    });
+  });
 
   it('checks declarations for doctor and install and reuses only the enrolled binding', async () => {
     await bind('environment: {set: {LITERAL: "op://private/item/password"}}');
