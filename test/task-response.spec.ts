@@ -130,6 +130,31 @@ describe('task response assembly', () => {
       assert.match(debug.presentation, /READY FOR MERGE[^]*DEBUG[^]*BLOCKED/u);
       assert.ok(Value.Check(dispatchModelParameters, { action: 'response', blocks: [handoff()] }));
     });
+    it(`should distinguish open discussions from required resolution in ${host}`, async () => {
+      const approved = '1b37c2ad9b74b63048041112e5b65ed7c42efda5';
+      const discussion = {
+        url: 'https://github.com/tanaabased/openclaw-agent-system/pull/928',
+        headRefOid: approved,
+        approvalHead: approved,
+        checksHead: approved,
+        passed: 57,
+        total: 57,
+        unresolvedThreads: 1,
+      };
+      const advisory = handoff({ ...discussion, threadResolutionRequired: false });
+      assert.ok(Value.Check(dispatchModelParameters, { action: 'response', blocks: [advisory] }));
+      const { presentation } = await assemble([], [advisory]);
+      assert.match(presentation, /READY FOR MERGE[^]*57\/57[^]*1 open review thread/u);
+      assert.doesNotMatch(presentation, /BLOCKED|unverified/u);
+      const unknown = await assemble([], [handoff(discussion)]);
+      assert.match(unknown.presentation, /1 open review thread[^]*unverified/u);
+      assert.doesNotMatch(unknown.presentation, /BLOCKED/u);
+      const required = await assemble(
+        [],
+        [handoff({ ...discussion, threadResolutionRequired: true })],
+      );
+      assert.match(required.presentation, /MERGE BLOCKED[^]*1 open review thread[^]*required/u);
+    });
     it(`should replace stale or blocked handoffs in ${host}`, async () => {
       for (const changes of [
         { headRefOid: '15c8ac9', approvalHead: '15c8ac9', checksHead: '15c8ac9' },
@@ -142,7 +167,6 @@ describe('task response assembly', () => {
         { mergeable: 'UNKNOWN' },
         { passed: 10 },
         { total: 0, passed: 0 },
-        { unresolvedThreads: 1 },
         { reviewer: '' },
         { current: undefined },
       ]) {
@@ -153,7 +177,6 @@ describe('task response assembly', () => {
         [{ mergeable: 'CONFLICTING' }, /conflicts/i],
         [{ passed: 10, failed: 1 }, /failed/i],
         [{ reviewDecision: 'CHANGES_REQUESTED' }, /changes requested/i],
-        [{ unresolvedThreads: 1 }, /unresolved/i],
       ] as const) {
         const { presentation } = await assemble([], [handoff(changes)]);
         assert.match(presentation, reason);
