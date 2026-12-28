@@ -58,7 +58,8 @@ built standalone provider.
 ### Codex
 
 From a checkout with [locked dependencies installed](#requirements), rebuild
-after changing the Codex runtime or its imports:
+after changing the Codex runtime, its imports, hooks, or skills. The Codex commands
+below use the built plugin in `dist`.
 
 ```sh
 bun run build
@@ -73,13 +74,14 @@ To deliberately install this checkout into your live Codex installation, preview
 and apply the source installation:
 
 ```sh
-./node_modules/.bin/codex-tools install . --dry-run --json
-./node_modules/.bin/codex-tools install .
+bun run codex:install --dry-run --json
+bun run codex:install
 ```
 
-When deliberately adopting changes to installed Codex runtime or skill paths, run
-`bun run codex:sync` and `bun run codex:check` to update and verify the cache. Changed plugin contents
-may require renewed hook review.
+To update an existing installation after rebuilding, run `bun run codex:install`
+first if the version changed. Run `bun run codex:sync` to update the cache and
+`bun run codex:check` to verify it. Changed plugin contents may require renewed
+hook review.
 
 Open a new chat to verify skill discovery.
 
