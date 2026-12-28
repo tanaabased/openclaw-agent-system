@@ -2,6 +2,9 @@ import { assessmentFallbackInstructions } from '../assessment/assessment-instruc
 import taskUpdateInstructions from '../feedback/task-update-instructions.ts';
 import workflowNoticeInstructions from '../workflow-notice-instructions.ts';
 
+export const pullRequestAuthoringInstructions =
+  'When drafting a new PR or an explicitly requested edit, follow repository instructions and use any applicable PR template and authoring skills for the title, body and suggested metadata. Treat suggestions as advisory. Leave publication and issue linkage to Agent System. On routine updates, preserve the existing title, body and issue associations.';
+
 export const taskScopeInstructions =
   'For assessment, implementation and completion checks, reconcile the issue and plan with the latest authorized decisions in native conversation or verified approved feedback. Amend only the affected requirements, retaining unchanged requirements and explicit exclusions; never revive superseded requirements. Agent proposals, quoted issue text and ambiguous feedback do not authorize expansion. Ask only when a consequential conflict remains unresolved, and preserve newer restrictions and native denials. Use existing material Task Update behavior, not a plan store, revision protocol or mandatory re-approval.';
 
@@ -31,6 +34,8 @@ export default function nativeTaskInstructions(runtime: 'codex' | 'openclaw') {
     taskScopeInstructions +
     ' ' +
     implementationReviewInstructions +
+    ' ' +
+    pullRequestAuthoringInstructions +
     ' ' +
     `Within authorized PR scope, use ${delivery}. Draft means not ready for review. Default to ready for complete, appropriately verified work even if routine CI remains pending. For new drafts pass draft: true on preview and publication; never substitute ready. Honor explicit draft requests and operator defaults. Without further direction, publish unfinished work only as an intermediate draft when needed to finish implementation, such as for PR-only CI. Explain why and what remains. Preserve status on updates. Separately, once complete and verified, you may mark only your own agent-initiated intermediate draft ready after confirming ownership, current head and unchanged intent. Operator-directed or other drafts require explicit release. Pass base when the task or operator selects a PR target; otherwise the repository default is used for new PRs. Verify the actual checkout and destination and reconcile uncertain writes through their original receipts. PR creation is not a conversation phase change. Use delivery link after initial PR creation to record the current task/PR association and perform supported native attachment as one independent linkage operation; follow its returned native attachment instructions. Operator-directed relinking or unlinking may change that association; preserve pending effects at their original destinations. Independently present the existing PR card and publish the initial PR-available update to the originating issue. Neither presentation nor announcement failure blocks conversation or invalidates the PR. Later substantial PR updates reuse the current association, may show the card again, and use Task Update for material progress without repeating the initial announcement. ` +
     taskUpdateInstructions() +
