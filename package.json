@@ -118,8 +118,9 @@
   },
   "scripts": {
     "build": "bun scripts/build-task.ts",
-    "codex:check": "codex-tools cache check",
-    "codex:sync": "codex-tools cache sync",
+    "codex:check": "CODEX_TOOLS_REPO_ROOT=./dist codex-tools cache check",
+    "codex:install": "codex-tools install ./dist",
+    "codex:sync": "CODEX_TOOLS_REPO_ROOT=./dist codex-tools cache sync",
     "fixtures:accept": "bun scripts/cli-fixtures.ts accept",
     "fixtures:check": "bun scripts/cli-fixtures.ts check",
     "fixtures:record": "bun scripts/cli-fixtures.ts record",
