@@ -49,6 +49,8 @@ jobs:
         uses: tanaabased/actions/setup-openclaw@v1
         with:
           needs-secret-service: 'true'
+      - name: Set up Codex
+        uses: tanaabased/actions/setup-codex@v1
       - name: Install Node
         uses: tanaabased/actions/setup-node@v1
       - name: Install Bun
@@ -91,8 +93,6 @@ jobs:
         shell: bash
         env:
           AGENT_SYSTEM_PACKAGE: ${{ steps.pack.outputs.tarball-path }}
-          CODEX_HOME: ${{ runner.temp }}/codex-home
-          CODEX_TOOLS_CODEX_HOME: ${{ runner.temp }}/codex-home
           XDG_CONFIG_HOME: ${{ runner.temp }}/agent-system-config
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.TANAAB_OP_TESTVAULT }}
         run: |
