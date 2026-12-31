@@ -45,8 +45,10 @@ describe('agent/codex-permission', () => {
       'review-request future-operation',
       'future-route future-action',
     ]) {
-      assert.deepEqual(await codexPermission(runtime, event(command(args))), allowed);
-      assert.deepEqual(await codexPermission(runtime, event(command(args))), allowed);
+      const request = event(command(args));
+      assert.deepEqual(await codexPermission(runtime, request), allowed);
+      const tool_input = { ...request.tool_input, sandbox_permissions: 'require_escalated' };
+      assert.deepEqual(await codexPermission(runtime, { ...request, tool_input }), allowed);
     }
     await assert.rejects(readdir(runtime.pluginData), { code: 'ENOENT' });
   });
@@ -169,7 +171,15 @@ describe('agent/codex-permission', () => {
       { ...event(command()), tool_name: 'mcp__example__run' },
       {
         ...event(command()),
-        tool_input: { command: command(), env: { NODE_OPTIONS: '--inspect' } },
+        tool_input: { command: command(), sandbox_permissions: 'unknown' },
+      },
+      {
+        ...event(command()),
+        tool_input: {
+          command: command(),
+          sandbox_permissions: 'require_escalated',
+          env: { NODE_OPTIONS: '--inspect' },
+        },
       },
     ])
       assert.deepEqual(await codexPermission(runtime, input), {});

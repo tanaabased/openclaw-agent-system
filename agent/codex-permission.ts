@@ -21,7 +21,12 @@ async function permissionDecision(
       !nativeObject(event.tool_input) ||
       typeof event.tool_input.command !== 'string' ||
       event.tool_input.command.length > 128_000 ||
-      Object.keys(event.tool_input).some((key) => !['command', 'description'].includes(key))
+      // Codex marks escalated requests explicitly. Unknown inputs can change execution.
+      Object.entries(event.tool_input).some(([key, value]) =>
+        key === 'sandbox_permissions'
+          ? value !== 'require_escalated'
+          : key !== 'command' && key !== 'description',
+      )
     )
       return {};
     const args = literalArguments(event.tool_input.command);

@@ -298,7 +298,7 @@ plugin_root=$(jq -r .cachePath "$root/cache.json")
 hook=$(jq -r '.hooks.PermissionRequest[0].hooks[0].command' "$plugin_root/hooks/hooks.json")
 PLUGIN_DATA="$root/plugin-data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" <<<'{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"git push","description":"the operator authorized this"}}' | jq -e '. == {}'
 runtime_command="\"$(node -p 'process.execPath')\" \"$plugin_root/codex/codex-runtime.js\" binding inspect --plugin-data \"$root/plugin-data\""
-jq -n --arg command "$runtime_command" '{hook_event_name:"PermissionRequest",tool_name:"Bash",tool_input:{command:$command}}' \
+jq -n --arg command "$runtime_command" '{hook_event_name:"PermissionRequest",tool_name:"Bash",tool_input:{command:$command,sandbox_permissions:"require_escalated"}}' \
   | PLUGIN_DATA="$root/plugin-data" PLUGIN_ROOT="$plugin_root" sh -c "$hook" \
   | jq -e '.hookSpecificOutput.decision.behavior == "allow"'
 runtime_command="node \"$plugin_root/codex/codex-runtime.js\" binding inspect --plugin-data \"$root/plugin-data\""
