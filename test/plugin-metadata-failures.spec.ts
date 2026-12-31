@@ -50,7 +50,6 @@ const packageMetadata: PackageMetadata = {
   ],
   openclaw: {
     channel: githubChannelMetadata,
-    agentSystem: { codexPlugin: '@openclaw/codex@2026.9.8' },
     extensions: ['./index.ts'],
     runtimeExtensions: ['./dist/index.js'],
     compat: {
@@ -150,14 +149,6 @@ describe('core/plugin-metadata-failures', () => {
     assert.deepEqual(pluginMetadataFailures(packageMetadata, manifest, codexManifest), []);
   });
 
-  it('should reject missing and non-exact shared codex prerequisite declarations', () => {
-    for (const spec of [undefined, '@openclaw/codex@latest', '@openclaw/codex@^2026.9.7']) {
-      const metadata = structuredClone(packageMetadata);
-      metadata.openclaw!.agentSystem = { codexPlugin: spec };
-      assert.ok(failureCodes(metadata, manifest).has('codex-prerequisite-pin'));
-    }
-  });
-
   it('should keep the shared codex plugin out of nested runtime dependencies', () => {
     for (const field of ['dependencies', 'optionalDependencies'] as const) {
       const metadata = structuredClone(packageMetadata);
@@ -173,7 +164,6 @@ describe('core/plugin-metadata-failures', () => {
         'package-name',
         'supported-os',
         'codex-plugin-name',
-        'codex-prerequisite-pin',
         'codex-skill-contract',
         'plugin-id',
         'plugin-name',

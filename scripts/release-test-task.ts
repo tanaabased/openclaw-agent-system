@@ -35,7 +35,6 @@ interface PackageMetadata {
   optionalDependencies?: Record<string, string>;
   version?: string;
   openclaw?: {
-    agentSystem?: { codexPlugin?: string };
     extensions?: string[];
   };
 }
@@ -274,14 +273,6 @@ try {
     assert.equal(packageMetadata.name, '@tanaab/openclaw-agent-system');
     assert.equal(packageMetadata.dependencies, undefined);
     assert.equal(packageMetadata.optionalDependencies, undefined);
-    assert.deepEqual(packageMetadata.openclaw?.agentSystem, {
-      codexPlugin: '@openclaw/codex@2026.12.9',
-      codexPluginBefore: [
-        { hostVersion: '2026.12.1', spec: '@openclaw/codex@2026.11.12' },
-        { hostVersion: '2026.12.8', spec: '@openclaw/codex@2026.12.1' },
-        { hostVersion: '2026.12.9', spec: '@openclaw/codex@2026.12.8' },
-      ],
-    });
     assert.equal(packageMetadata.dependencies?.['@openclaw/codex'], undefined);
     assert.equal(packageMetadata.optionalDependencies?.['@openclaw/codex'], undefined);
     assert.equal(packageMetadata.version, manifest.version);

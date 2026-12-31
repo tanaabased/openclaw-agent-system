@@ -2,7 +2,7 @@
 set -eu
 phase=$1
 # The host gives exec its own TMPDIR; keep receipts beside the fixture owner.
-state=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)/.temp
+state=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)/.temp
 start_step() {
   step=$1
   printf '%s\n' "$step" > "$state/worktree-$phase.current-step"
@@ -21,8 +21,25 @@ start_step read-expected-path
 expected=$(jq -er .path "$state/worktree-remote.json")
 start_step working-directory
 test "$(pwd -P)" = "$expected"
+start_step git-command
+# Keep raw stderr out of both the model response and the CI log.
+err=$(mktemp)
+status=0
+root=$(agent-system-git rev-parse --show-toplevel 2>"$err") || status=$?
+reason=$(grep -Eo 'code=(credential_unavailable|agent_not_resolved|tool_unavailable|invalid_arguments|execution_failed)' "$err" | head -1)
+if ! test -s "$err"; then reason=none; fi
+rm -f "$err"
+case "$root" in
+  "$expected") result='expected-checkout' ;;
+  "") result=empty ;;
+  "${state%/.temp}") result=agent-workspace ;;
+  *"$expected"*) result=checkout-with-extra-output ;;
+  *) result=other ;;
+esac
+printf 'git exit=%s stderr=%s root=%s\n' "$status" "${reason:-unclassified}" "$result" > "$state/worktree-$phase.git"
+if [ "$status" -ne 0 ]; then exit "$status"; fi
 start_step git-root
-test "$(agent-system-git rev-parse --show-toplevel)" = "$expected"
+test "$root" = "$expected"
 start_step author-identity
 agent-system-git var GIT_AUTHOR_IDENT | grep -F 'Worktree Tanaabot <tanaabot@tanaab.dev>'
 start_step write-receipt

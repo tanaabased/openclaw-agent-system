@@ -16,6 +16,7 @@ Enroll disposable SSH keys, prepare a remote managed checkout, and continue a na
 ## Notes
 
 - Strict AIMock drives the session probes; GitHub, SSH, the Gateway, and native session execution remain real. Only the generated account keys are removed.
+- The two SSH-backed Git probes use the same manifest without the GitHub section or its token import. OpenClaw exec children cannot rely on inheriting the Gateway’s GitHub token. Restore the original manifest before testing the native GitHub tool.
 - An explicit session label excludes automatic title generation. The continued turn must retain the original session and execute each input once.
 
 ## Setup
@@ -59,6 +60,10 @@ openclaw agent-system tool worktree -- list remote | jq -e --arg path "$worktree
 
 # should execute an ordinary worktree session with canonical agent context and identity
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then sh "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/diagnose.sh" first "$step" "$rc" >&2 || true; fi; exit "$rc"' EXIT
+step=select-git-manifest
+manifest="$GITHUB_WORKSPACE/examples/openclaw-worktree-session/agent.yaml"
+cp "$manifest" "$TMPDIR/worktree-with-github.yaml"
+node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs"; import {parse,stringify} from "yaml"; const path=process.argv[1]; const agent=parse(readFileSync(path,"utf8")); delete agent.github; delete agent.environment.set; delete agent.environment.required; writeFileSync(path,stringify(agent));' "$manifest"
 step=openclaw-gateway-start
 openclaw-gateway start
 step=read-worktree-path
@@ -113,6 +118,7 @@ curl --fail-with-body --silent --show-error http://127.0.0.1:4010/proof/evidence
 jq -e '.strictMissCount == 0 and .finalResponseCount == 2 and any(.tools[]; .name == "exec" and .callResponseCount == 2)' "$TMPDIR/worktree-model-evidence.json"
 
 # should read github metadata and create a branch from a declared checkout session
+mv "$TMPDIR/worktree-with-github.yaml" "$GITHUB_WORKSPACE/examples/openclaw-worktree-session/agent.yaml"
 local_checkout=$(cd "$GITHUB_WORKSPACE/examples/openclaw-worktree-session-local" && pwd -P)
 openclaw-fixture-gateway sessions.create --params "$(jq -nc --arg cwd "$local_checkout" '{key:"agent:worktree-tanaabot:dashboard:declared-leia",agentId:"worktree-tanaabot",label:"Declared checkout fixture",cwd:$cwd}')" --json > "$TMPDIR/declared-checkout-session.json"
 session_id=$(jq -er '.sessionId | strings | select(length > 0)' "$TMPDIR/declared-checkout-session.json")

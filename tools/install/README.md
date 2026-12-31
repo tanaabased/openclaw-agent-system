@@ -9,8 +9,8 @@ approval, using the same service as the operator CLI. A verified activated owned
 prompt automation uses the same tool without recurring approval; see
 [automation authorization](../../MANIFEST.md#openclaw-execution-and-ownership).
 
-Approval also covers provisioning or enabling the release-pinned shared Codex
-prerequisite in this OpenClaw profile. If an existing shared version conflicts, an
+Approval also covers provisioning or enabling the shared Codex plugin
+that matches the running OpenClaw version. If an existing shared version conflicts, an
 operator must resolve it explicitly; see
 [Install behavior](../../CLI.md#openclaw-agent-system-install).
 
