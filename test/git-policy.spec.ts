@@ -24,6 +24,30 @@ describe('tools/git/policy', () => {
     });
   });
 
+  it('should allow only matching create-only leases without force permission', async () => {
+    const ref = 'refs/heads/task';
+    const push = async (lease: string, ...extra: string[]) =>
+      (
+        await authorizeGitOperation(
+          classifyGitOperation({
+            argv: [
+              'push',
+              '--set-upstream',
+              '--force-with-lease=' + lease,
+              'origin',
+              'a'.repeat(40) + ':' + ref,
+              ...extra,
+            ],
+          }),
+          configuration,
+        )
+      ).status;
+    assert.equal(await push(ref + ':'), 'allowed');
+    assert.equal(await push(ref + ':' + 'b'.repeat(40)), 'denied');
+    assert.equal(await push('refs/heads/other:'), 'denied');
+    assert.equal(await push(ref + ':', '--force'), 'denied');
+  });
+
   it('should require every selected git protection to allow the operation', async () => {
     const forcePush = classifyGitOperation({ argv: ['push', '--force', 'origin', 'main'] });
     const denied = await authorizeGitOperation(forcePush, {

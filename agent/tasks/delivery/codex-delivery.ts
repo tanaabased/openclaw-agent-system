@@ -1019,7 +1019,7 @@ async function runCodexDeliveryScoped(
             publication: { ...publication, headSha: head },
             provider,
             git: (argv) => git(found.cwd, argv, signal),
-            push: async (head, ref, remotes) => {
+            push: async (_head, _ref, remotes, argv) => {
               const transport = remotes.flatMap((remote) => {
                 const preferred = githubWorktreeRemote(
                   remote,
@@ -1027,11 +1027,7 @@ async function runCodexDeliveryScoped(
                 );
                 return preferred === remote ? [] : ['-c', `url.${preferred}.insteadOf=${remote}`];
               });
-              await git(
-                found.cwd,
-                [...transport, 'push', '--set-upstream', 'origin', `${head}:${ref}`],
-                signal,
-              );
+              await git(found.cwd, [...transport, ...argv], signal);
             },
             authorize: async () => {
               await authorizePublication();

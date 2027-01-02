@@ -175,6 +175,16 @@ export function gitOperationProtections(operation: AgentSystemOperation): GitPro
 
 function classifyPush(argv: readonly string[], command: string): AgentSystemOperation {
   const protections: GitProtectedOperation[] = [];
+  // One exact empty lease on its sole destination cannot overwrite any remote ref.
+  const destination = /^[a-f0-9]{40,64}:(refs\/heads\/[^:\s*]+)$/u.exec(argv[3] ?? '')?.[1];
+  if (
+    argv.length === 4 &&
+    argv[0] === '--set-upstream' &&
+    destination &&
+    argv[1] === `--force-with-lease=${destination}:` &&
+    argv[2] === 'origin'
+  )
+    return operation('write', command);
   const mirrors = hasProtectedLongOption(argv, ['--mirror']);
   if (
     mirrors ||

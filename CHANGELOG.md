@@ -1,5 +1,9 @@
 ## {{ UNRELEASED_VERSION }} - [{{ UNRELEASED_DATE }}]({{ UNRELEASED_LINK }})
 
+### Bug Fixes
+
+- Fixed stuck PR publication after GitHub denied push access. Older deliveries support operator-confirmed retries without advancing existing branches. [#952](https://github.com/tanaabased/openclaw-agent-system/pull/952)
+
 ## v0.10.0 - [November 21, 2026](https://github.com/tanaabased/openclaw-agent-system/releases/tag/v0.10.0)
 
 ### New Features

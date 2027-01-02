@@ -391,25 +391,45 @@ describe('agent/codex-delivery', () => {
     }
   });
 
-  it('should retry denied initial pushes without replaying uncertain attempts', async () => {
-    const content = { title: 'Authored title', body: 'Authored body.' };
-    await request('prepare', content);
-    await assert.rejects(
-      request('publish', content, {
-        git: async (...args) => {
-          if (args[1].includes('push'))
-            throw Object.assign(new Error('denied'), {
-              providerDiagnostic: { provider: 'git', classification: 'permission' },
-            });
-          return deps.git!(...args);
-        },
-      }),
-      /denied/,
-    );
-    assert.equal(creates, 0);
-    assert.equal((await request('publish', content)).status, 'published');
-    assert.equal(creates, 1);
-  });
+  for (const race of [false, true]) {
+    it(`should retry denied initial pushes without replaying uncertain attempts with concurrent branch=${race}`, async () => {
+      const content = { title: 'Authored title', body: 'Authored body.' };
+      await request('prepare', content);
+      await assert.rejects(
+        request('publish', content, {
+          git: async (...args) => {
+            if (args[1].includes('push'))
+              throw Object.assign(new Error('denied'), {
+                providerDiagnostic: { provider: 'git', classification: 'permission' },
+              });
+            return deps.git!(...args);
+          },
+        }),
+        /denied/,
+      );
+      assert.equal(creates, 0);
+      if (race) {
+        const parent = 'b'.repeat(40);
+        const git = deps.git!;
+        deps.git = async (...args) => {
+          const argv = args[1];
+          if (argv.includes('push')) {
+            remote = parent;
+            if (argv.includes('--force-with-lease=refs/heads/pirog-work:'))
+              throw new Error('stale info');
+          }
+          return git(...args);
+        };
+
+        await assert.rejects(request('publish', content), /stale info/);
+        assert.equal(remote, parent);
+        assert.equal(creates, 0);
+        return;
+      }
+      assert.equal((await request('publish', content)).status, 'published');
+      assert.equal(creates, 1);
+    });
+  }
 
   it('should reserve one push and pr creation while another delivery and unrelated commit overlap', async () => {
     const content = { title: 'Authored title', body: 'Authored body.' };

@@ -150,7 +150,12 @@ describe('agent/openclaw-delivery', () => {
               if (!ancestor) throw new Error('not an ancestor');
             }
             if (argv[0] === 'push') {
-              assert.ok(!argv.some((arg) => arg.includes('force')));
+              assert.ok(
+                !argv.some(
+                  (arg) =>
+                    arg.includes('force') && arg !== '--force-with-lease=refs/heads/task-branch:',
+                ),
+              );
               if (record.adoptedPullRequest)
                 assert.ok(argv.includes(`${head}:refs/heads/collaborator-work`));
               pushes++;
@@ -333,33 +338,55 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
-  it('should require operator confirmation before retrying legacy denial', async () => {
-    const content = { title: 'Fix issue', body: 'Closes #3' };
-    const connect = input.connect;
-    input.connect = async () => {
-      const connection = await connect();
-      const git = connection.git;
-      connection.git = async (argv) => {
-        if (argv[0] === 'push') throw new Error('lost');
-        return git(argv);
+  for (const race of [false, true]) {
+    it(`should require operator confirmation before retrying legacy denial with concurrent branch=${race}`, async () => {
+      const content = { title: 'Fix issue', body: 'Closes #3' };
+      const connect = input.connect;
+      input.connect = async () => {
+        const connection = await connect();
+        const git = connection.git;
+        connection.git = async (argv) => {
+          if (argv[0] === 'push') throw new Error('lost');
+          return git(argv);
+        };
+        return connection;
       };
-      return connection;
-    };
-    await assert.rejects(request('publish', content), /lost/);
-    input.connect = connect;
-    const retry = { ...content, retryDeniedPush: true };
-    input.operator = true;
-    await assert.rejects(request('publish', retry), /delivery-push-uncertain/);
-    delete record.delivery!.pushOutcome;
-    input.operator = false;
-    await assert.rejects(request('publish', retry), /delivery-retry-operator-required/);
-    input.operator = true;
-    await assert.rejects(request('reconcile'), /delivery-publication-required/);
-    assert.equal(pushes, 0);
-    await request('publish', retry);
-    assert.equal(pushes, 1);
-    assert.equal(creates, 1);
-  });
+      await assert.rejects(request('publish', content), /lost/);
+      input.connect = connect;
+      const retry = { ...content, retryDeniedPush: true };
+      input.operator = true;
+      await assert.rejects(request('publish', retry), /delivery-push-uncertain/);
+      delete record.delivery!.pushOutcome;
+      input.operator = false;
+      await assert.rejects(request('publish', retry), /delivery-retry-operator-required/);
+      input.operator = true;
+      await assert.rejects(request('reconcile'), /delivery-publication-required/);
+      assert.equal(pushes, 0);
+      if (race) {
+        const parent = 'b'.repeat(40);
+        input.connect = async () => {
+          const connection = await connect();
+          const git = connection.git;
+          connection.git = async (argv) => {
+            if (argv.includes('push')) {
+              remote = parent;
+              if (argv.includes('--force-with-lease=refs/heads/task-branch:'))
+                throw new Error('stale info');
+            }
+            return git(argv);
+          };
+          return connection;
+        };
+        await assert.rejects(request('publish', retry), /stale info/);
+        assert.equal(remote, parent);
+        assert.equal(creates, 0);
+        return;
+      }
+      await request('publish', retry);
+      assert.equal(pushes, 1);
+      assert.equal(creates, 1);
+    });
+  }
 
   it('should keep inspections local and refresh feedback at each publication effect', async () => {
     let local: boolean | undefined;

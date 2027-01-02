@@ -25,7 +25,7 @@ export default async function publishIssueDelivery(input: {
   retryDeniedPush?: boolean;
   authorizeRetry?(): Promise<void>;
   requirePublishedHead?: boolean;
-  push?(head: string, ref: string, remotes: string[]): Promise<void>;
+  push?(head: string, ref: string, remotes: string[], argv: string[]): Promise<void>;
   authorize(): Promise<void>;
   beforeCreate?(): Promise<void>;
   beforeUpdate?(): void;
@@ -126,6 +126,7 @@ export default async function publishIssueDelivery(input: {
     throw new Error('delivery-push-destination-mismatch');
   if (remoteHead !== head) {
     await authorize();
+    const createOnly = Boolean(delivery.pendingPush);
     if (delivery.pendingPush) {
       if (
         delivery.pendingPush.head !== head ||
@@ -149,8 +150,15 @@ export default async function publishIssueDelivery(input: {
     delivery.pushOutcome = 'uncertain';
     await save();
     try {
-      if (input.push) await input.push(head, ref, remotes);
-      else await git(['push', '--set-upstream', 'origin', `${head}:${ref}`]);
+      const argv = [
+        'push',
+        '--set-upstream',
+        ...(createOnly ? [`--force-with-lease=${ref}:`] : []),
+        'origin',
+        `${head}:${ref}`,
+      ];
+      if (input.push) await input.push(head, ref, remotes, argv);
+      else await git(argv);
     } catch (error) {
       const diagnostic = (
         error as { providerDiagnostic?: { provider: string; classification: string } } | null
