@@ -123,6 +123,12 @@ const dispatchRequestVariants = Type.Union([
     publicText: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
     base: Type.Optional(deliveryBaseSchema),
     draft: Type.Optional(Type.Boolean()),
+    retryDeniedPush: Type.Optional(
+      Type.Literal(true, {
+        description:
+          'Publish only after explicit operator confirmation of legacy push denial. Never infer denial from absent remote branch.',
+      }),
+    ),
     closeIssue: Type.Optional(Type.Boolean()),
     title: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: '\\S' })),
     body: Type.Optional(Type.String({ minLength: 1, maxLength: 65536, pattern: '\\S' })),

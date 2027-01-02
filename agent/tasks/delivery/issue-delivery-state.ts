@@ -37,6 +37,7 @@ export const issueDeliveryStateSchema = Type.Object(
     contentUpdate: Type.Optional(deliveryContentUpdateSchema),
     contentUpdateAttempted: Type.Optional(Type.Boolean()),
     pushedHead: Type.Optional(Type.String({ pattern: '^[a-f0-9]{40,64}$' })),
+    pushOutcome: Type.Optional(Type.Union([Type.Literal('uncertain'), Type.Literal('rejected')])),
     pendingPush: Type.Optional(deliveryPendingPushSchema),
     pullRequest: Type.Optional(deliveryPullRequestSchema),
     adopted: Type.Optional(adoptedPullRequestSchema),

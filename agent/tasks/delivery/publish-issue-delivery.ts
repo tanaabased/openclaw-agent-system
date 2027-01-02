@@ -6,6 +6,7 @@ interface DeliveryState {
   creationDraft?: boolean;
   creationAttempted: boolean;
   pushedHead?: string;
+  pushOutcome?: 'uncertain' | 'rejected';
   pendingPush?: { previousHead: string; head: string };
   pullRequest?: IssueDeliveryInput['expectedPullRequest'];
   contentUpdate?: IssueDeliveryInput['contentUpdate'];
@@ -21,8 +22,10 @@ export default async function publishIssueDelivery(input: {
   provider: Pick<IssueDeliveryProvider, 'inspect' | 'publish'>;
   git(argv: string[]): Promise<string>;
   reconcileMarkedCreate?: boolean;
+  retryDeniedPush?: boolean;
+  authorizeRetry?(): Promise<void>;
   requirePublishedHead?: boolean;
-  push?(head: string, ref: string, remotes: string[]): Promise<void>;
+  push?(head: string, ref: string, remotes: string[], argv: string[]): Promise<void>;
   authorize(): Promise<void>;
   beforeCreate?(): Promise<void>;
   beforeUpdate?(): void;
@@ -105,6 +108,7 @@ export default async function publishIssueDelivery(input: {
   // reconcile the original attempt only after both remote and pr identity/head agree.
   // a later publication failure must not make this confirmed push block newer work.
   if (delivery.pendingPush?.head === remoteHead) {
+    delete delivery.pushOutcome;
     delete delivery.pendingPush;
     await save();
   }
@@ -122,11 +126,53 @@ export default async function publishIssueDelivery(input: {
     throw new Error('delivery-push-destination-mismatch');
   if (remoteHead !== head) {
     await authorize();
-    if (delivery.pendingPush) throw new Error('delivery-push-uncertain');
+    const createOnly = Boolean(delivery.pendingPush);
+    if (delivery.pendingPush) {
+      if (
+        delivery.pendingPush.head !== head ||
+        delivery.pendingPush.previousHead ||
+        remoteHead ||
+        delivery.creationAttempted ||
+        delivery.pushedHead ||
+        delivery.pullRequest ||
+        operation.expectedPullRequest ||
+        delivery.pushOutcome === 'uncertain'
+      )
+        throw new Error('delivery-push-uncertain');
+      if (!delivery.pushOutcome) {
+        if (!input.retryDeniedPush || !input.authorizeRetry)
+          throw new Error('delivery-push-uncertain');
+        await input.authorizeRetry();
+      }
+    }
     delivery.pendingPush = { previousHead: remoteHead, head };
+    // Reserve before Git so overlapping or interrupted attempts never look legacy.
+    delivery.pushOutcome = 'uncertain';
     await save();
-    if (input.push) await input.push(head, ref, remotes);
-    else await git(['push', '--set-upstream', 'origin', `${head}:${ref}`]);
+    try {
+      const argv = [
+        'push',
+        '--set-upstream',
+        ...(createOnly ? [`--force-with-lease=${ref}:`] : []),
+        'origin',
+        `${head}:${ref}`,
+      ];
+      if (input.push) await input.push(head, ref, remotes, argv);
+      else await git(argv);
+    } catch (error) {
+      const diagnostic = (
+        error as { providerDiagnostic?: { provider: string; classification: string } } | null
+      )?.providerDiagnostic;
+      if (
+        !remoteHead &&
+        diagnostic?.provider === 'git' &&
+        diagnostic.classification === 'permission'
+      ) {
+        delivery.pushOutcome = 'rejected';
+        await save();
+      }
+      throw error;
+    }
   }
   if ((await git(['ls-remote', '--heads', 'origin', ref])).trim().split(/\s/u)[0] !== head)
     throw new Error('delivery-push-unverified');
@@ -142,6 +188,7 @@ export default async function publishIssueDelivery(input: {
     // verify the exact pr and new head without restoring metadata removed by collaborators.
     await provider.inspect(operation);
   } else await provider.publish(operation);
+  delete delivery.pushOutcome;
   delete delivery.commitOnly;
   delete delivery.pendingPush;
   delete delivery.contentUpdate;

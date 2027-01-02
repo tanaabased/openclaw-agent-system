@@ -105,6 +105,12 @@ const requestSchema = Type.Object(
     publicText: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
     base: Type.Optional(deliveryBaseSchema),
     draft: Type.Optional(Type.Boolean()),
+    retryDeniedPush: Type.Optional(
+      Type.Literal(true, {
+        description:
+          'Publish only after explicit operator confirmation of legacy push denial. Never infer denial from absent remote branch.',
+      }),
+    ),
     closeIssue: Type.Optional(Type.Boolean()),
     title: Type.Optional(Type.String({ minLength: 1, maxLength: 512, pattern: '\\S' })),
     body: Type.Optional(Type.String({ maxLength: 65536 })),
@@ -879,7 +885,9 @@ async function runCodexDeliveryScoped(
             }
           : {}),
         ...(previous?.pushedHead ? { pushedHead: previous.pushedHead } : {}),
-        ...(previous?.pendingPush ? { pendingPush: previous.pendingPush } : {}),
+        ...(previous?.pendingPush
+          ? { pendingPush: previous.pendingPush, pushOutcome: previous.pushOutcome }
+          : {}),
         ...(previous?.pullRequest
           ? { pullRequest: previous.pullRequest }
           : adoptedPullRequest
@@ -1002,10 +1010,16 @@ async function runCodexDeliveryScoped(
           );
           await publishIssueDelivery({
             delivery,
+            retryDeniedPush: input.retryDeniedPush,
+            authorizeRetry: async () => {
+              if (feedbackEvent || input.eventId || deps.schedule || !native.operatorInput)
+                throw new Error('delivery-retry-operator-required');
+              await native.operatorInput(caller!);
+            },
             publication: { ...publication, headSha: head },
             provider,
             git: (argv) => git(found.cwd, argv, signal),
-            push: async (head, ref, remotes) => {
+            push: async (_head, _ref, remotes, argv) => {
               const transport = remotes.flatMap((remote) => {
                 const preferred = githubWorktreeRemote(
                   remote,
@@ -1013,11 +1027,7 @@ async function runCodexDeliveryScoped(
                 );
                 return preferred === remote ? [] : ['-c', `url.${preferred}.insteadOf=${remote}`];
               });
-              await git(
-                found.cwd,
-                [...transport, 'push', '--set-upstream', 'origin', `${head}:${ref}`],
-                signal,
-              );
+              await git(found.cwd, [...transport, ...argv], signal);
             },
             authorize: async () => {
               await authorizePublication();

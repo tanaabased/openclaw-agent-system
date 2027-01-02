@@ -73,6 +73,17 @@ returned task context rather than assembling an action sequence. Exact variants 
 in the [tool schema](./tool-schema.ts); shared behavior and recovery are in the
 [GitHub workflow guide](../../channels/github/README.md).
 
+### Retry after GitHub denies push access
+
+Once write access returns, ask your agent to publish again with your original commit
+and destination. For older deliveries that still report `delivery-push-uncertain`,
+explicitly confirm GitHub rejected that initial push. Your agent can then use
+`retryDeniedPush: true` with `delivery` and `operation: publish` in OpenClaw or
+with `delivery publish` in Codex. Retries can only create missing branches.
+
+Never infer rejection from branch absence or connection loss. Use `reconcile`
+to check uncertain publication without pushing.
+
 ### Saved discovery inspection
 
 Read retained observations without scanning GitHub or running lifecycle reconciliation.

@@ -101,10 +101,10 @@ fall through to repository, global, or system Git identity.
 
 ### `git.policy`
 
-| Field               | Values          | Required | Default | Covers                                                        |
-| ------------------- | --------------- | -------- | ------- | ------------------------------------------------------------- |
-| `delete-remote-ref` | `allow`, `deny` | no       | `deny`  | `--delete`, `-d`, `--prune`, deletion refspecs, and mirroring |
-| `force-push`        | `allow`, `deny` | no       | `deny`  | `--force`, `-f`, `--force-with-lease`, and positive refspecs  |
+| Field               | Values          | Required | Default | Covers                                                                                                                                                    |
+| ------------------- | --------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete-remote-ref` | `allow`, `deny` | no       | `deny`  | `--delete`, `-d`, `--prune`, deletion refspecs, and mirroring                                                                                             |
+| `force-push`        | `allow`, `deny` | no       | `deny`  | `--force`, `-f`, `--force-with-lease`, and positive refspecs. Excludes single create-only pushes with exact empty leases matching their sole destination. |
 
 Omitted fields remain denied. Enable only the required remote effects:
 
