@@ -391,6 +391,26 @@ describe('agent/codex-delivery', () => {
     }
   });
 
+  it('should retry denied initial pushes without replaying uncertain attempts', async () => {
+    const content = { title: 'Authored title', body: 'Authored body.' };
+    await request('prepare', content);
+    await assert.rejects(
+      request('publish', content, {
+        git: async (...args) => {
+          if (args[1].includes('push'))
+            throw Object.assign(new Error('denied'), {
+              providerDiagnostic: { provider: 'git', classification: 'permission' },
+            });
+          return deps.git!(...args);
+        },
+      }),
+      /denied/,
+    );
+    assert.equal(creates, 0);
+    assert.equal((await request('publish', content)).status, 'published');
+    assert.equal(creates, 1);
+  });
+
   it('should reserve one push and pr creation while another delivery and unrelated commit overlap', async () => {
     const content = { title: 'Authored title', body: 'Authored body.' };
     await request('prepare', content);

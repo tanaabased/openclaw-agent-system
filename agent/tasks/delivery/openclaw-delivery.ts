@@ -601,6 +601,11 @@ export default async function openClawDelivery(input: {
     await save();
     await publishIssueDelivery({
       delivery,
+      retryDeniedPush: action.retryDeniedPush,
+      authorizeRetry: async () => {
+        if (!input.operator || input.existingOnly)
+          throw new Error('delivery-retry-operator-required');
+      },
       publication: { ...publication, headSha: head },
       provider,
       git,

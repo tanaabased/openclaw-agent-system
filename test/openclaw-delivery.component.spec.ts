@@ -333,6 +333,34 @@ describe('agent/openclaw-delivery', () => {
       ...input,
       action: { action: 'delivery', id: record.id, operation, ...extra },
     });
+  it('should require operator confirmation before retrying legacy denial', async () => {
+    const content = { title: 'Fix issue', body: 'Closes #3' };
+    const connect = input.connect;
+    input.connect = async () => {
+      const connection = await connect();
+      const git = connection.git;
+      connection.git = async (argv) => {
+        if (argv[0] === 'push') throw new Error('lost');
+        return git(argv);
+      };
+      return connection;
+    };
+    await assert.rejects(request('publish', content), /lost/);
+    input.connect = connect;
+    const retry = { ...content, retryDeniedPush: true };
+    input.operator = true;
+    await assert.rejects(request('publish', retry), /delivery-push-uncertain/);
+    delete record.delivery!.pushOutcome;
+    input.operator = false;
+    await assert.rejects(request('publish', retry), /delivery-retry-operator-required/);
+    input.operator = true;
+    await assert.rejects(request('reconcile'), /delivery-publication-required/);
+    assert.equal(pushes, 0);
+    await request('publish', retry);
+    assert.equal(pushes, 1);
+    assert.equal(creates, 1);
+  });
+
   it('should keep inspections local and refresh feedback at each publication effect', async () => {
     let local: boolean | undefined;
     input.assertLocal = async () => {
